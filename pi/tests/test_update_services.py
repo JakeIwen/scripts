@@ -302,6 +302,27 @@ class UpdateServicesTests(unittest.TestCase):
                          "a manager drop-in is applied by daemon-reload, never a restart")
         self.assertIn("systemctl daemon-reload", calls)
 
+    def assert_dropin_refused(self, owner, name):
+        allowed = self.stage / "services" / "user@1000.service.d"
+        allowed.mkdir(exist_ok=True)
+        (allowed / "cpu-weight.conf").write_text("[Service]\nCPUWeight=1000\n")
+        rogue = self.stage / "services" / owner
+        rogue.mkdir(exist_ok=True)
+        (rogue / name).write_text("[Service]\nExecStart=/bin/false\n")
+        result = self.run_updater()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("outside the allowlist", result.stderr)
+        self.assertFalse((self.live["services"] / owner / name).exists())
+        self.assertFalse((self.live["services"] / "user@1000.service.d").exists())
+        self.assertFalse((self.live["services"] / "new.service").exists())
+        self.assertFalse(self.log.exists() and "daemon-reload" in self.log.read_text())
+
+    def test_dropin_beside_a_backup_unit_is_refused_before_any_write(self):
+        self.assert_dropin_refused("vanpi-icloud-backup.service.d", "override.conf")
+
+    def test_unlisted_file_in_an_allowed_dropin_dir_is_refused(self):
+        self.assert_dropin_refused("user@1000.service.d", "other.conf")
+
     def test_failed_copy_never_leaves_a_live_script_non_executable(self):
         # A live directory the deploying user cannot write makes cp -a fail
         # partway, as a root-owned directory does on the Pi.

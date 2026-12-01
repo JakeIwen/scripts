@@ -51,6 +51,28 @@ staged_units=(
   "$staged_services"/*.timer
 )
 staged_tmpfile_configs=("$staged_tmpfiles"/*.conf)
+
+# Drop-ins ride along only from this allowlist. Backup, package and storage
+# units are owned by their own guarded installers, so an accidentally staged
+# override beside one of them is refused before any live write.
+allowed_dropins=("user@1000.service.d/cpu-weight.conf")
+declare -a staged_dropins=()
+for staged_dropin_dir in "$staged_services"/*.service.d; do
+  [[ -e "$staged_dropin_dir" || -L "$staged_dropin_dir" ]] || continue
+  for staged_dropin in "$staged_dropin_dir"/* "$staged_dropin_dir"/.[!.]*; do
+    [[ -e "$staged_dropin" || -L "$staged_dropin" ]] || continue
+    relative_dropin="${staged_dropin#"$staged_services"/}"
+    permitted=false
+    for allowed in "${allowed_dropins[@]}"; do
+      [[ "$relative_dropin" == "$allowed" ]] && permitted=true
+    done
+    if [[ "$permitted" != true || -L "$staged_dropin" || ! -f "$staged_dropin" ]]; then
+      echo "refusing staged drop-in outside the allowlist: $relative_dropin" >&2
+      exit 1
+    fi
+    staged_dropins+=("$relative_dropin")
+  done
+done
 # Canonical backup and storage exclusions can legitimately empty these roots.
 
 declare -a new_units=()
@@ -125,18 +147,13 @@ for staged_unit in "${staged_units[@]:-}"; do
   sudo install -m 0644 "$staged_unit" "$live_services/${staged_unit##*/}"
 done
 
-# Drop-in directories (<unit>.d/*.conf) ride along with the units. They never
-# add to changed_units: a drop-in can target a manager such as user@1000.service
-# that must not be restarted, and daemon-reload below reapplies resource-control
-# settings (CPUWeight) to running units.
-for staged_dropin_dir in "$staged_services"/*.service.d; do
-  [[ -d "$staged_dropin_dir" && ! -L "$staged_dropin_dir" ]] || continue
-  live_dropin_dir="$live_services/${staged_dropin_dir##*/}"
-  sudo install -d -m 0755 "$live_dropin_dir"
-  for staged_dropin in "$staged_dropin_dir"/*.conf; do
-    [[ -f "$staged_dropin" && ! -L "$staged_dropin" ]] || continue
-    sudo install -m 0644 "$staged_dropin" "$live_dropin_dir/${staged_dropin##*/}"
-  done
+# Allowlisted drop-ins never join changed_units: one may target a manager such
+# as user@1000.service that must not be restarted, and daemon-reload below
+# reapplies resource-control settings (CPUWeight) to running units.
+for relative_dropin in "${staged_dropins[@]:-}"; do
+  [[ -n "$relative_dropin" ]] || continue
+  sudo install -d -m 0755 "$live_services/${relative_dropin%/*}"
+  sudo install -m 0644 "$staged_services/$relative_dropin" "$live_services/$relative_dropin"
 done
 
 # systemd may still have a stale cached unit even when the staged and on-disk
