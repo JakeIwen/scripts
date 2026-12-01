@@ -220,7 +220,11 @@ class RcloneRuntimeTests(unittest.TestCase):
             program = str(root / 'bin' / 'rclone')
             # /bin/sh runs the script named by argv[1], so the process's argv reads
             # exactly like restic's rclone child: <program> serve restic --stdio ...
-            (root / 'serve').write_text("trap '' TERM\nwhile :; do sleep 0.1; done\n")
+            # The loop must not fork: a child between fork and exec shares the server's
+            # command line, so it would match lingering() and show up as a second PID.
+            # Reading a FIFO held open read-write blocks without ever forking.
+            os.mkfifo(root / 'idle')
+            (root / 'serve').write_text("trap '' TERM\nexec 3<>idle\nwhile :; do read line <&3; done\n")
             server = subprocess.Popen([program, 'serve', 'restic', '--stdio', '--append-only', ':smb:s/p'],
                                       executable='/bin/sh', cwd=root, start_new_session=True,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
