@@ -679,9 +679,13 @@ kill_media() {
 vlc_load_launch() {
   local pkg="${VAN_PYTHON_PACKAGES:-/home/pi/scripts/python-packages/current}" part
   vlc_launch=() vlc_unit=""
-  while IFS= read -r -d '' part; do vlc_launch+=("$part"); done < <(
-    cd / && PYTHONPATH="$pkg:$pkg/shared/python" PYTHONDONTWRITEBYTECODE=1 \
-      command python3 -P -m pi.apps.video_library.config 2>/dev/null)
+  local errfile outfile status
+  errfile="$(mktemp "${TMPDIR:-/tmp}/vlc-launch.XXXXXX")" || return 1
+  outfile="$errfile.out"
+  ( cd / && PYTHONPATH="$pkg:$pkg/shared/python" PYTHONDONTWRITEBYTECODE=1 \
+      command python3 -P -m pi.apps.video_library.config >"$outfile" 2>"$errfile" )
+  status=$?
+  while IFS= read -r -d '' part; do vlc_launch+=("$part"); done < "$outfile"
   local weighted=""
   for part in "${vlc_launch[@]}"; do
     case "$part" in
@@ -690,9 +694,17 @@ vlc_load_launch() {
     esac
   done
   if [ -z "$vlc_unit" ] || [ -z "$weighted" ]; then
-    echo "run_vlc: the deployed video library package is older than this .bashrc (no player launch settings); deploy it first with: python3 pi/deploy_python.py --update. Current playback is untouched." >&2
+    if [ "$status" != 0 ] || [ -s "$errfile" ]; then
+      echo "run_vlc: loading the player launch settings failed (python exit $status):" >&2
+      cat "$errfile" >&2
+    else
+      echo "run_vlc: the deployed video library package is older than this .bashrc (no player launch settings); deploy it first with: python3 pi/deploy_python.py --update." >&2
+    fi
+    echo "Current playback is untouched." >&2
+    rm -f -- "$errfile" "$outfile"
     return 1
   fi
+  rm -f -- "$errfile" "$outfile"
 }
 run_vlc() {
   pth="$1"
@@ -760,9 +772,7 @@ run_vlc() {
 
   bash "$HOME/scripts/rear_movie_check.sh" </dev/null >/dev/null 2>&1 &
 
-  # No saved position is not a failed launch.
-  vlc_jump_to_position "$pth" || :
-  return 0
+  vlc_jump_to_position "$pth"
 }
 vlc_jump_to_position() {
   path="$1"
@@ -772,7 +782,13 @@ vlc_jump_to_position() {
   echo "basename: $filename"
   echo "last_position: $last_position"
   sleep 4 # play for a few seconds before jumping to resume position
-  [ -n "$last_position" ] && [ "$last_position" -gt "0" ] && vlcmd Seek int64:"$last_position"
+  # Nothing saved to resume is success; a real failed seek stays nonzero.
+  { [ -n "$last_position" ] && [ "$last_position" -gt "0" ]; } || return 0
+  vlcmd Seek int64:"$last_position" || {
+    local status=$?
+    echo "vlc_jump_to_position: seek to $last_position failed" >&2
+    return $status
+  }
 }
 parse_episode_num() {
   pth=$1

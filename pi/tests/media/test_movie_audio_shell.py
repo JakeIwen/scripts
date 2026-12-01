@@ -84,8 +84,7 @@ class MovieAudioShellTests(unittest.TestCase):
             'uridecode() { echo "$*"; }',
             'mkvmerge() { echo "{}"; }; node() { echo 0; }',
             'vlcnice() { echo vlcnice >> "$EVENTS"; }',
-            # No saved position: nonzero, and must not fail the launch.
-            'vlc_jump_to_position() { return 1; }',
+            'vlc_jump_to_position() { return 0; }',
             *definitions, call + '; status=$?; wait; exit $status',
         ))
         return subprocess.run(
@@ -101,14 +100,54 @@ class MovieAudioShellTests(unittest.TestCase):
     def launched_argv(self):
         return (self.root / 'argv').read_text().splitlines()
 
+    def assert_refused_untouched(self, result):
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Current playback is untouched', result.stderr)
+        self.assertFalse(self.events.exists(), 'nothing was killed, woken or launched')
+
     def test_old_package_fails_before_stopping_playback(self):
-        empty = self.root / 'old-package'
+        # An older package has a config module with no launch settings: exit 0, no output.
+        old = self.root / 'old-package'
+        (old / 'pi/apps/video_library').mkdir(parents=True)
+        for package in (old / 'pi', old / 'pi/apps', old / 'pi/apps/video_library'):
+            (package / '__init__.py').write_text('')
+        (old / 'pi/apps/video_library/config.py').write_text('')
+        self.environment['VAN_PYTHON_PACKAGES'] = str(old)
+        result = self.shell('run_vlc /movie.mp4')
+        self.assert_refused_untouched(result)
+        self.assertIn('older than this .bashrc', result.stderr)
+
+    def test_missing_package_and_invalid_config_report_the_real_error(self):
+        empty = self.root / 'no-package'
         empty.mkdir()
         self.environment['VAN_PYTHON_PACKAGES'] = str(empty)
         result = self.shell('run_vlc /movie.mp4')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('older than this .bashrc', result.stderr)
-        self.assertFalse(self.events.exists(), 'nothing was killed, woken or launched')
+        self.assert_refused_untouched(result)
+        self.assertIn('No module named', result.stderr)
+        self.assertNotIn('older than this .bashrc', result.stderr)
+        self.environment['VAN_PYTHON_PACKAGES'] = str(ROOT)
+        self.environment['VAN_VIDEO_PLAYER_CPU_WEIGHT'] = 'heavy'
+        result = self.shell('run_vlc /movie.mp4')
+        self.assert_refused_untouched(result)
+        self.assertIn('invalid literal', result.stderr)
+        self.assertNotIn('older than this .bashrc', result.stderr)
+
+    def test_jump_returns_success_without_a_saved_position_and_failure_on_a_bad_seek(self):
+        definitions = ('sleep() { :; }', 'vlcmd() { echo "seek:$*" >> "$EVENTS"; return "${SEEK:-0}"; }')
+        real = (ROOT / 'pi/.bashrc').read_text()
+        jump = wiring.DeploymentApiWiringTests._extract_bash_function(real, 'vlc_jump_to_position')
+        def run(position, seek):
+            self.environment['SEEK'] = str(seek)
+            script = '\n'.join((*definitions, jump, f'get_last_position() {{ echo "{position}"; }}',
+                                 'vlc_jump_to_position /m.mkv'))
+            return subprocess.run(['/bin/bash', '-c', script], env=self.environment,
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(run('', 0).returncode, 0)
+        self.assertEqual(run('0', 0).returncode, 0)
+        self.assertEqual(run('90', 0).returncode, 0)
+        failed = run('90', 3)
+        self.assertEqual(failed.returncode, 3)
+        self.assertIn('seek to 90 failed', failed.stderr)
 
     def test_working_directory_cannot_shadow_the_deployed_config(self):
         shadow = self.root / 'media' / 'pi' / 'apps' / 'video_library'
