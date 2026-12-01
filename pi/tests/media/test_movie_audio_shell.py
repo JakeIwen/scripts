@@ -31,6 +31,7 @@ class MovieAudioShellTests(unittest.TestCase):
                      '  fail) printf "%s\\0" --unit=van-video-player --property=CPUWeight=1000; exit 4;;\n'
                      '  empty) exit 0;;\n'
                      '  malformed) printf "%s\\0" --unit=van-video-player; exit 0;;\n'
+                     '  unterminated) printf "%s" --unit=van-video-player; exit 0;;\n'
                      f'esac\nexec {sys.executable} "$@"')
         (self.root / 'tmp').mkdir()
         self.environment['TMPDIR'] = str(self.root / 'tmp')
@@ -128,6 +129,19 @@ class MovieAudioShellTests(unittest.TestCase):
         result = self.shell('run_vlc /movie.mp4')
         self.assert_refused_untouched(result, 'malformed')
         self.assertNotIn('older than this .bashrc', result.stderr)
+
+    def test_unterminated_nonempty_output_is_malformed_not_old_package(self):
+        self.environment['FAKE_LAUNCH'] = 'unterminated'
+        result = self.shell('run_vlc /movie.mp4')
+        self.assert_refused_untouched(result, 'malformed')
+        self.assertNotIn('older than this .bashrc', result.stderr)
+
+    def test_relative_tmpdir_still_launches(self):
+        self.environment['TMPDIR'] = 'tmp'
+        result = self.shell('run_vlc /movie.mp4', cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'--property=CPUWeight={PLAYER_CPU_WEIGHT}', self.launched_argv())
+        self.assertEqual(list((self.root / 'tmp').iterdir()), [])
 
     def test_missing_package_passes_pythons_own_error_through(self):
         empty = self.root / 'no-package'

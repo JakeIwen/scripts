@@ -683,17 +683,21 @@ vlc_load_launch() {
   # straight to ours. Nothing from the output is used unless it exited 0.
   local out status weighted=""
   out="$(mktemp "${TMPDIR:-/tmp}/vlc-launch.XXXXXX")" || return 1
+  # Redirect the subshell, not the command: a relative TMPDIR resolves
+  # before the cd.
   ( cd / && PYTHONPATH="$pkg:$pkg/shared/python" PYTHONDONTWRITEBYTECODE=1 \
-      command python3 -P -m pi.apps.video_library.config >"$out" )
+      command python3 -P -m pi.apps.video_library.config ) >"$out"
   status=$?
   if [ "$status" -ne 0 ]; then
     rm -f -- "$out"
     echo "run_vlc: the player launch settings could not be loaded (python exit $status). Current playback is untouched." >&2
     return 1
   fi
+  local has_output=""
+  [ -s "$out" ] && has_output=1
   while IFS= read -r -d '' part; do vlc_launch+=("$part"); done < "$out"
   rm -f -- "$out"
-  if [ "${#vlc_launch[@]}" -eq 0 ]; then
+  if [ -z "$has_output" ]; then
     echo "run_vlc: the deployed video library package is older than this .bashrc (no player launch settings); deploy it first with: python3 pi/deploy_python.py --update. Current playback is untouched." >&2
     return 1
   fi
