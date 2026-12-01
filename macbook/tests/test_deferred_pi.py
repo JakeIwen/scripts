@@ -8,7 +8,10 @@ from pathlib import Path
 import re
 import stat
 import time
+from types import SimpleNamespace
+from unittest import TestCase, mock
 
+import deferred_pi_remote
 from macbook.tests.deferred_fixture import WarningTopic
 from macbook.tests.deferred_pi_fixture import PiHarness, YESTERDAY
 
@@ -344,6 +347,25 @@ class PromptPathTests(PiHarness):
         self.assertEqual((self.meta(job)["state"], self.meta(job)["attempts"]), ("pending", "0"))
 
 
+class StopPollingTests(TestCase):
+    def test_a_run_that_never_stops_is_polled_for_the_whole_window_then_unconfirmed(self):
+        # A virtual clock that only sleep() advances: the number of polls is then
+        # window / interval whatever the machine load, where a real clock let a
+        # slow launcher call (a subprocess) squeeze the window down to two or three.
+        now = [0.0]
+        reads = []
+        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        running = SimpleNamespace(state="running")
+        with mock.patch.object(deferred_pi_remote, "time", clock), \
+                mock.patch.object(deferred_pi_remote, "launcher"), \
+                mock.patch.object(deferred_pi_remote, "STOP_CONFIRM_WINDOW", 0.5), \
+                mock.patch.object(deferred_pi_remote, "STOP_CONFIRM_INTERVAL", 0.02), \
+                mock.patch.object(deferred_pi_remote, "run_status", side_effect=lambda *a: reads.append(now[0]) or running):
+            self.assertIsNone(deferred_pi_remote.stop_confirmed("run-1", budget=None))
+        self.assertGreaterEqual(len(reads), 24)
+        self.assertLess(reads[-1], 0.5)
+
+
 class CancelTests(PiHarness):
     def test_unlaunched_job_cancels_without_contacting_the_pi(self):
         job = self.add_pi()
@@ -401,7 +423,7 @@ class CancelTests(PiHarness):
         result = self.deferred("cancel", job.name, check=False)
         self.assertEqual(result.returncode, 6)
         self.assertTrue(job.exists())
-        self.assertGreater(len(self.calls("status")), 3)
+        self.assertIn("still shows running", result.stderr)
 
     def test_unreadable_status_while_polling_never_confirms_the_stop(self):
         self.control("stop-lag", "0")
