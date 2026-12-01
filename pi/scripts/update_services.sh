@@ -59,6 +59,12 @@ allowed_dropins=("user@1000.service.d/cpu-weight.conf")
 declare -a staged_dropins=()
 for staged_dropin_dir in "$staged_services"/*.service.d; do
   [[ -e "$staged_dropin_dir" || -L "$staged_dropin_dir" ]] || continue
+  # A linked or non-directory parent could install content from outside the
+  # validated stage, or silently skip the weight.
+  if [[ -L "$staged_dropin_dir" || ! -d "$staged_dropin_dir" ]]; then
+    echo "refusing staged drop-in directory that is not a real directory: ${staged_dropin_dir##*/}" >&2
+    exit 1
+  fi
   for staged_dropin in "$staged_dropin_dir"/* "$staged_dropin_dir"/.[!.]*; do
     [[ -e "$staged_dropin" || -L "$staged_dropin" ]] || continue
     relative_dropin="${staged_dropin#"$staged_services"/}"

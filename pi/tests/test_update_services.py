@@ -317,6 +317,28 @@ class UpdateServicesTests(unittest.TestCase):
         self.assertFalse((self.live["services"] / "new.service").exists())
         self.assertFalse(self.log.exists() and "daemon-reload" in self.log.read_text())
 
+    def assert_parent_refused(self, make_parent):
+        parent = self.stage / "services" / "user@1000.service.d"
+        make_parent(parent)
+        result = self.run_updater()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a real directory", result.stderr)
+        self.assertFalse((self.live["services"] / "user@1000.service.d").exists())
+        self.assertFalse((self.live["services"] / "new.service").exists())
+        self.assertFalse(self.log.exists() and "daemon-reload" in self.log.read_text())
+
+    def test_symlinked_dropin_parent_is_refused_before_any_write(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "cpu-weight.conf").write_text("[Service]\nCPUWeight=1\n")
+        self.assert_parent_refused(lambda parent: parent.symlink_to(outside))
+
+    def test_dangling_dropin_parent_link_is_refused(self):
+        self.assert_parent_refused(lambda parent: parent.symlink_to(self.root / "missing"))
+
+    def test_regular_file_in_place_of_the_dropin_directory_is_refused(self):
+        self.assert_parent_refused(lambda parent: parent.write_text("not a directory\n"))
+
     def test_dropin_beside_a_backup_unit_is_refused_before_any_write(self):
         self.assert_dropin_refused("vanpi-icloud-backup.service.d", "override.conf")
 

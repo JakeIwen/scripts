@@ -117,6 +117,17 @@ stage_backup_scope() {
   [[ -f "$local_stage/.backup-sync/backup_deploy_sync.py" ]] || return 1
 }
 
+# rsync -a keeps links as links, but the scp -r that ships the stage follows
+# them, so a link in pi/services would reach the Pi as a real directory or file.
+refuse_linked_services() {
+  local linked
+  linked="$(/usr/bin/find "$1" -type l -print -quit)" || return 1
+  if [[ -n "$linked" ]]; then
+    echo "refusing to sync: symlink in the staged services: $linked" >&2
+    return 1
+  fi
+}
+
 sync_non_python() {
   local_stage="$(mktemp -d "/tmp/vanpi-sync.XXXXXX")" || return 1
   staged_scripts="$local_stage/scripts"
@@ -155,6 +166,7 @@ sync_non_python() {
     --exclude-from="$local_stage/backup-services.exclude" \
     --exclude-from="$storage_managed" \
     "$services/" "$staged_services/" || return 1
+  refuse_linked_services "$staged_services" || return 1
   /usr/bin/rsync -a --exclude-from="$storage_managed" \
     --exclude-from="$local_stage/backup-tmpfiles.d.exclude" \
     "$tmpfiles/" "$staged_tmpfiles/" || return 1

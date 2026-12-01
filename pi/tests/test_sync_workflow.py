@@ -320,5 +320,23 @@ check_pi_bashrc_known
         self.assertIn("couldn't read", unreachable.stderr)
 
 
+class StagedServiceLinkTests(unittest.TestCase):
+    def test_a_link_in_the_staged_services_is_refused_because_scp_follows_it(self):
+        text = SYNC_SCRIPT.read_text()
+        function = text[text.index("refuse_linked_services() {"):].split("\n}\n")[0] + "\n}\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary) / "services"
+            (stage / "user@1000.service.d").mkdir(parents=True)
+            (stage / "a.service").write_text("[Service]\n")
+            run = lambda: subprocess.run(
+                ["/bin/bash", "-c", function + f"refuse_linked_services {shlex.quote(str(stage))}"],
+                capture_output=True, text=True)
+            self.assertEqual(run().returncode, 0)
+            (stage / "linked.service.d").symlink_to(temporary)
+            refused = run()
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("symlink in the staged services", refused.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
