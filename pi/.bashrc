@@ -679,14 +679,24 @@ kill_media() {
 vlc_load_launch() {
   local pkg="${VAN_PYTHON_PACKAGES:-/home/pi/scripts/python-packages/current}" part
   vlc_launch=() vlc_unit=""
-  local errfile outfile status
-  errfile="$(mktemp "${TMPDIR:-/tmp}/vlc-launch.XXXXXX")" || return 1
-  outfile="$errfile.out"
+  # One mktemp-created file holds the producer's stdout only; its stderr goes
+  # straight to ours. Nothing from the output is used unless it exited 0.
+  local out status weighted=""
+  out="$(mktemp "${TMPDIR:-/tmp}/vlc-launch.XXXXXX")" || return 1
   ( cd / && PYTHONPATH="$pkg:$pkg/shared/python" PYTHONDONTWRITEBYTECODE=1 \
-      command python3 -P -m pi.apps.video_library.config >"$outfile" 2>"$errfile" )
+      command python3 -P -m pi.apps.video_library.config >"$out" )
   status=$?
-  while IFS= read -r -d '' part; do vlc_launch+=("$part"); done < "$outfile"
-  local weighted=""
+  if [ "$status" -ne 0 ]; then
+    rm -f -- "$out"
+    echo "run_vlc: the player launch settings could not be loaded (python exit $status). Current playback is untouched." >&2
+    return 1
+  fi
+  while IFS= read -r -d '' part; do vlc_launch+=("$part"); done < "$out"
+  rm -f -- "$out"
+  if [ "${#vlc_launch[@]}" -eq 0 ]; then
+    echo "run_vlc: the deployed video library package is older than this .bashrc (no player launch settings); deploy it first with: python3 pi/deploy_python.py --update. Current playback is untouched." >&2
+    return 1
+  fi
   for part in "${vlc_launch[@]}"; do
     case "$part" in
       --unit=*) vlc_unit="${part#--unit=}.service" ;;
@@ -694,17 +704,10 @@ vlc_load_launch() {
     esac
   done
   if [ -z "$vlc_unit" ] || [ -z "$weighted" ]; then
-    if [ "$status" != 0 ] || [ -s "$errfile" ]; then
-      echo "run_vlc: loading the player launch settings failed (python exit $status):" >&2
-      cat "$errfile" >&2
-    else
-      echo "run_vlc: the deployed video library package is older than this .bashrc (no player launch settings); deploy it first with: python3 pi/deploy_python.py --update." >&2
-    fi
-    echo "Current playback is untouched." >&2
-    rm -f -- "$errfile" "$outfile"
+    vlc_launch=()
+    echo "run_vlc: the player launch settings are malformed (no unit or CPUWeight). Current playback is untouched." >&2
     return 1
   fi
-  rm -f -- "$errfile" "$outfile"
 }
 run_vlc() {
   pth="$1"

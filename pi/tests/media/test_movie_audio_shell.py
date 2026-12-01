@@ -27,7 +27,13 @@ class MovieAudioShellTests(unittest.TestCase):
             'VAN_PYTHON_PACKAGES': str(ROOT),
             'VAN_VIDEO_SYSTEMD_RUN': str(self.bin / 'systemd-run'),
         }
-        self.command('python3', f'exec {sys.executable} "$@"')
+        self.command('python3', 'case "${FAKE_LAUNCH:-}" in\n'
+                     '  fail) printf "%s\\0" --unit=van-video-player --property=CPUWeight=1000; exit 4;;\n'
+                     '  empty) exit 0;;\n'
+                     '  malformed) printf "%s\\0" --unit=van-video-player; exit 0;;\n'
+                     f'esac\nexec {sys.executable} "$@"')
+        (self.root / 'tmp').mkdir()
+        self.environment['TMPDIR'] = str(self.root / 'tmp')
         self.command('systemctl', 'echo "systemctl:$*" >> "$EVENTS"')
         self.command('systemd-run', 'echo vlc >> "$EVENTS"; printf "%s\\n" "$@" > "$ARGV"')
         self.environment['ARGV'] = str(self.root / 'argv')
@@ -100,37 +106,44 @@ class MovieAudioShellTests(unittest.TestCase):
     def launched_argv(self):
         return (self.root / 'argv').read_text().splitlines()
 
-    def assert_refused_untouched(self, result):
+    def assert_refused_untouched(self, result, message):
         self.assertEqual(result.returncode, 1)
+        self.assertIn(message, result.stderr)
         self.assertIn('Current playback is untouched', result.stderr)
-        self.assertFalse(self.events.exists(), 'nothing was killed, woken or launched')
+        self.assertFalse(self.events.exists(), 'nothing was killed, woken, stopped or launched')
+        self.assertEqual(list((self.root / 'tmp').iterdir()), [], 'temp file left behind')
 
-    def test_old_package_fails_before_stopping_playback(self):
-        # An older package has a config module with no launch settings: exit 0, no output.
-        old = self.root / 'old-package'
-        (old / 'pi/apps/video_library').mkdir(parents=True)
-        for package in (old / 'pi', old / 'pi/apps', old / 'pi/apps/video_library'):
-            (package / '__init__.py').write_text('')
-        (old / 'pi/apps/video_library/config.py').write_text('')
-        self.environment['VAN_PYTHON_PACKAGES'] = str(old)
+    def test_nonzero_producer_with_markers_is_rejected_before_any_use(self):
+        self.environment['FAKE_LAUNCH'] = 'fail'
         result = self.shell('run_vlc /movie.mp4')
-        self.assert_refused_untouched(result)
-        self.assertIn('older than this .bashrc', result.stderr)
+        self.assert_refused_untouched(result, 'could not be loaded (python exit 4)')
 
-    def test_missing_package_and_invalid_config_report_the_real_error(self):
+    def test_empty_output_means_the_old_package(self):
+        self.environment['FAKE_LAUNCH'] = 'empty'
+        result = self.shell('run_vlc /movie.mp4')
+        self.assert_refused_untouched(result, 'older than this .bashrc')
+
+    def test_malformed_output_is_its_own_failure(self):
+        self.environment['FAKE_LAUNCH'] = 'malformed'
+        result = self.shell('run_vlc /movie.mp4')
+        self.assert_refused_untouched(result, 'malformed')
+        self.assertNotIn('older than this .bashrc', result.stderr)
+
+    def test_missing_package_passes_pythons_own_error_through(self):
         empty = self.root / 'no-package'
         empty.mkdir()
         self.environment['VAN_PYTHON_PACKAGES'] = str(empty)
         result = self.shell('run_vlc /movie.mp4')
-        self.assert_refused_untouched(result)
-        self.assertIn('No module named', result.stderr)
-        self.assertNotIn('older than this .bashrc', result.stderr)
-        self.environment['VAN_PYTHON_PACKAGES'] = str(ROOT)
+        self.assert_refused_untouched(result, 'No module named')
+
+    def test_invalid_config_passes_pythons_own_error_through(self):
         self.environment['VAN_VIDEO_PLAYER_CPU_WEIGHT'] = 'heavy'
         result = self.shell('run_vlc /movie.mp4')
-        self.assert_refused_untouched(result)
-        self.assertIn('invalid literal', result.stderr)
-        self.assertNotIn('older than this .bashrc', result.stderr)
+        self.assert_refused_untouched(result, 'invalid literal')
+
+    def test_success_leaves_no_temp_file(self):
+        self.run_run_vlc('/movie.mp4')
+        self.assertEqual(list((self.root / 'tmp').iterdir()), [])
 
     def test_jump_returns_success_without_a_saved_position_and_failure_on_a_bad_seek(self):
         definitions = ('sleep() { :; }', 'vlcmd() { echo "seek:$*" >> "$EVENTS"; return "${SEEK:-0}"; }')
