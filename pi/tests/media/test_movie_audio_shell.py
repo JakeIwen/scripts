@@ -24,7 +24,7 @@ class MovieAudioShellTests(unittest.TestCase):
         self.environment = {
             'HOME': str(self.root), 'PATH': f'{self.bin}:/usr/bin:/bin',
             'XDG_RUNTIME_DIR': str(self.root), 'EVENTS': str(self.events),
-            'PYTHONPATH': str(ROOT),
+            'VAN_PYTHON_PACKAGES': str(ROOT),
             'VAN_VIDEO_SYSTEMD_RUN': str(self.bin / 'systemd-run'),
         }
         self.command('python3', f'exec {sys.executable} "$@"')
@@ -68,29 +68,83 @@ class MovieAudioShellTests(unittest.TestCase):
         self.assertEqual(self.run_check().returncode, 1)
         self.assertIn('Sonos check failed', self.events.read_text())
 
-    def run_run_vlc(self, *arguments):
+    def shell(self, call, cwd=None, definitions=()):
         source = (ROOT / 'pi/.bashrc').read_text()
         extract = wiring.DeploymentApiWiringTests._extract_bash_function
         scripts = self.root / 'scripts'
-        scripts.mkdir()
+        scripts.mkdir(exist_ok=True)
         (scripts / 'rear_movie_check.sh').write_text(
             (ROOT / 'pi/scripts/rear_movie_check.sh').read_text()
         )
         script = '\n'.join((
             extract(source, 'prep_for_media'), extract(source, 'run_vlc'),
+            extract(source, 'vlc_load_launch'), extract(source, 'playf'),
             'kill_media() { echo kill >> "$EVENTS"; }',
             'wake_display() { echo wake >> "$EVENTS"; }',
             'uridecode() { echo "$*"; }',
             'mkvmerge() { echo "{}"; }; node() { echo 0; }',
-            'vlcnice() { echo vlcnice >> "$EVENTS"; }; vlc_jump_to_position() { :; }',
-            'run_vlc ' + ' '.join(arguments), 'wait',
+            'vlcnice() { echo vlcnice >> "$EVENTS"; }',
+            # No saved position: nonzero, and must not fail the launch.
+            'vlc_jump_to_position() { return 1; }',
+            *definitions, call + '; status=$?; wait; exit $status',
         ))
-        result = subprocess.run(
-            ['/bin/bash', '-c', script], env=self.environment,
-            capture_output=True, text=True, timeout=5,
+        return subprocess.run(
+            ['/bin/bash', '-c', script], env=self.environment, cwd=cwd,
+            capture_output=True, text=True, timeout=30,
         )
+
+    def run_run_vlc(self, *arguments, cwd=None):
+        result = self.shell('run_vlc ' + ' '.join(arguments), cwd=cwd)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
+
+    def launched_argv(self):
+        return (self.root / 'argv').read_text().splitlines()
+
+    def test_old_package_fails_before_stopping_playback(self):
+        empty = self.root / 'old-package'
+        empty.mkdir()
+        self.environment['VAN_PYTHON_PACKAGES'] = str(empty)
+        result = self.shell('run_vlc /movie.mp4')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('older than this .bashrc', result.stderr)
+        self.assertFalse(self.events.exists(), 'nothing was killed, woken or launched')
+
+    def test_working_directory_cannot_shadow_the_deployed_config(self):
+        shadow = self.root / 'media' / 'pi' / 'apps' / 'video_library'
+        shadow.mkdir(parents=True)
+        for package in (shadow.parent.parent, shadow.parent, shadow):
+            (package / '__init__.py').write_text('')
+        (shadow / 'config.py').write_text('print("shadow")\n')
+        self.run_run_vlc('/movie.mp4', cwd=self.root / 'media')
+        self.assertIn('--property=CPUWeight=' + str(PLAYER_CPU_WEIGHT), self.launched_argv())
+
+    def test_relative_paths_are_absolutized_and_uris_and_dollars_survive(self):
+        media = self.root / 'media'
+        media.mkdir()
+        self.run_run_vlc('./episode.mkv', cwd=media)
+        self.assertEqual(self.launched_argv()[-1], f'{media.resolve()}/./episode.mkv')
+        self.run_run_vlc("'/a/$HOME and $$.mkv'")
+        self.assertEqual(self.launched_argv()[-1], '/a/$$HOME and $$$$.mkv')
+        self.environment['filepaths'] = 'http://host/a.mkv b.mkv'
+        result = self.shell('run_vlc', cwd=media)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.launched_argv()[-2:],
+                         ['http://host/a.mkv', f'{media.resolve()}/b.mkv'])
+
+    def test_launch_failure_reaches_playf_callers(self):
+        failing = self.shell(
+            'playf movie', definitions=(
+                'media_docs_movies() { echo /m.mkv; }',
+                'run_vlc() { return 1; }',
+            ))
+        self.assertEqual(failing.returncode, 1)
+        passing = self.shell(
+            'playf movie', definitions=(
+                'media_docs_movies() { echo /m.mkv; }',
+                'run_vlc() { return 0; }',
+            ))
+        self.assertEqual(passing.returncode, 0)
 
     def test_legacy_vlc_launch_schedules_check_only_after_start(self):
         self.run_run_vlc('/movie.mp4')

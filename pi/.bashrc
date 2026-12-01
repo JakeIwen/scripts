@@ -642,7 +642,7 @@ play() {
   if [ -n "$epnum" ] && [ -n "$name" ] ; then
     echo "parsed $name $epnum"
     playf "$name" "$epnum"
-    return 0
+    return $?
   elif [[ "$1" == "-r" ]]; then # play random
     shift
     filepaths=`echo "$(media_all)" | shuf`
@@ -672,9 +672,30 @@ kill_media() {
   sleep 2
   pk chrom omxplayer vlc -9
 }
+# Fills vlc_launch (systemd-run argv prefix) and vlc_unit from the DEPLOYED
+# video library package, which owns them. -P and cd / keep the caller's
+# directory (an old checkout, a media folder) off the import path, and the
+# package path is explicit so a shell without the exported PYTHONPATH works.
+vlc_load_launch() {
+  local pkg="${VAN_PYTHON_PACKAGES:-/home/pi/scripts/python-packages/current}" part
+  vlc_launch=() vlc_unit=""
+  while IFS= read -r -d '' part; do vlc_launch+=("$part"); done < <(
+    cd / && PYTHONPATH="$pkg:$pkg/shared/python" PYTHONDONTWRITEBYTECODE=1 \
+      command python3 -P -m pi.apps.video_library.config 2>/dev/null)
+  local weighted=""
+  for part in "${vlc_launch[@]}"; do
+    case "$part" in
+      --unit=*) vlc_unit="${part#--unit=}.service" ;;
+      --property=CPUWeight=*) weighted=1 ;;
+    esac
+  done
+  if [ -z "$vlc_unit" ] || [ -z "$weighted" ]; then
+    echo "run_vlc: the deployed video library package is older than this .bashrc (no player launch settings); deploy it first with: python3 pi/deploy_python.py --update. Current playback is untouched." >&2
+    return 1
+  fi
+}
 run_vlc() {
   pth="$1"
-  prep_for_media
   # subs="--sub-language=en"
 
   # subs="--sub-language=eng --sub-track=$(get_global vlc_sub_track)"
@@ -688,7 +709,11 @@ run_vlc() {
     echo "no path or filepaths provided"
     return 0
   fi
-  
+
+  # Validate the launch definition before stopping the current playback.
+  vlc_load_launch || return 1
+  prep_for_media
+
   trupath="$( [ -L "$pth" ] && readlink "$pth" || echo "$pth" )"
   echo "TRU PATH $trupath"
   json="$(mkvmerge -J "$trupath")"
@@ -703,38 +728,41 @@ run_vlc() {
   # decode flag as the video library's player: its config module owns them.
   # Under user@1000.service the player survives logout and outranks ssh
   # session scopes, which renice could not do across cgroups.
-  local launch=() part unit="" runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-  while IFS= read -r -d '' part; do launch+=("$part"); done \
-    < <(command python3 -m pi.apps.video_library.config)
-  if [ "${#launch[@]}" -eq 0 ]; then
-    echo "run_vlc: could not read the player launch settings" >&2
-    return 1
-  fi
-  for part in "${launch[@]}"; do
-    case "$part" in --unit=*) unit="${part#--unit=}.service" ;; esac
-  done
+  local runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   # One player at a time: the app's unit name is reused, so the app's stop and
   # state checks see this VLC too; systemd-run refuses a name still in use.
-  XDG_RUNTIME_DIR="$runtime" systemctl --user stop "$unit" 2>/dev/null || :
-  XDG_RUNTIME_DIR="$runtime" systemctl --user reset-failed "$unit" 2>/dev/null || :
+  XDG_RUNTIME_DIR="$runtime" systemctl --user stop "$vlc_unit" 2>/dev/null || :
+  XDG_RUNTIME_DIR="$runtime" systemctl --user reset-failed "$vlc_unit" 2>/dev/null || :
 
   # Display rotation: an old comment here said --avcodec-hw "seems to remedy"
   # VLC ignoring the 180-degree rotation (the --qt-minimal-view workaround
   # predated it). That was seen on the Xwayland launch; confirm the rotation
   # on the real screen under this Wayland launch.
-  local vlcpaths=("$decoded")
+  local vlcpaths=("$decoded") i
   if [[ "$#" != "1" ]]; then
     # assuming multiple $filepaths are space-delimited (paths contain no individual spaces)
     vlcpaths=($decoded)
   fi # a single path may contain spaces (ie /incomplete, playp()), so it stays whole
-  XDG_RUNTIME_DIR="$runtime" "${launch[@]}" $ctrl $subs $audio "${vlcpaths[@]}" || {
+  for i in "${!vlcpaths[@]}"; do
+    # The unit starts in $HOME, not here: absolutize relative local paths
+    # (URIs and absolute paths stay). systemd also expands $ in unit
+    # arguments, so a literal $ is doubled.
+    case "${vlcpaths[$i]}" in
+      /* | *://*) ;;
+      *) vlcpaths[$i]="$PWD/${vlcpaths[$i]}" ;;
+    esac
+    vlcpaths[$i]="${vlcpaths[$i]//\$/\$\$}"
+  done
+  XDG_RUNTIME_DIR="$runtime" "${vlc_launch[@]}" $ctrl $subs $audio "${vlcpaths[@]}" || {
     echo "run_vlc: systemd-run could not start VLC" >&2
     return 1
   }
 
   bash "$HOME/scripts/rear_movie_check.sh" </dev/null >/dev/null 2>&1 &
 
-  vlc_jump_to_position "$pth"
+  # No saved position is not a failed launch.
+  vlc_jump_to_position "$pth" || :
+  return 0
 }
 vlc_jump_to_position() {
   path="$1"
@@ -770,11 +798,11 @@ playf() {
   elif [ "$2" = "-r" ]; then
     filepaths=`media_all | command grep --color=auto -i "$name" | shuf`
     run_vlc
-    return 0
+    return $?
   elif [ -z "$2" ]; then # movie
     filepaths=`media_docs_movies | command grep --color=auto -i "$name" | sort`
     run_vlc
-    return 0
+    return $?
   fi
   
   ep=$2 # episode number eg 304 (parsed from S03E04) or flag -a, -r
@@ -790,7 +818,7 @@ playf() {
     if [[ "${ep_from_path,,}" == *"${ep,,}"* ]]; then # case-insensitive match
       filepaths="${match_arr[*]:$idx}" # slice to the end of the array
       run_vlc
-      return 0
+      return $?
     fi
   done
 }
