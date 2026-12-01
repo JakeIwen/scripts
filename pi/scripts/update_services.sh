@@ -125,6 +125,20 @@ for staged_unit in "${staged_units[@]:-}"; do
   sudo install -m 0644 "$staged_unit" "$live_services/${staged_unit##*/}"
 done
 
+# Drop-in directories (<unit>.d/*.conf) ride along with the units. They never
+# add to changed_units: a drop-in can target a manager such as user@1000.service
+# that must not be restarted, and daemon-reload below reapplies resource-control
+# settings (CPUWeight) to running units.
+for staged_dropin_dir in "$staged_services"/*.service.d; do
+  [[ -d "$staged_dropin_dir" && ! -L "$staged_dropin_dir" ]] || continue
+  live_dropin_dir="$live_services/${staged_dropin_dir##*/}"
+  sudo install -d -m 0755 "$live_dropin_dir"
+  for staged_dropin in "$staged_dropin_dir"/*.conf; do
+    [[ -f "$staged_dropin" && ! -L "$staged_dropin" ]] || continue
+    sudo install -m 0644 "$staged_dropin" "$live_dropin_dir/${staged_dropin##*/}"
+  done
+done
+
 # systemd may still have a stale cached unit even when the staged and on-disk
 # files match (for example, after an earlier copy that missed daemon-reload).
 sudo systemctl daemon-reload

@@ -288,6 +288,20 @@ class UpdateServicesTests(unittest.TestCase):
         self.assertIn("systemctl restart changed.service", calls)
         self.assertFalse(self.stage.exists(), "staging directory is cleaned up")
 
+    def test_dropins_install_without_restarting_their_unit(self):
+        dropin_dir = self.stage / "services" / "user@1000.service.d"
+        dropin_dir.mkdir()
+        (dropin_dir / "cpu-weight.conf").write_text("[Service]\nCPUWeight=1000\n")
+        result = self.run_updater()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        live = self.live["services"] / "user@1000.service.d" / "cpu-weight.conf"
+        self.assertEqual(live.read_text(), "[Service]\nCPUWeight=1000\n")
+        self.assertEqual(mode(live), 0o644)
+        calls = self.log.read_text().splitlines()
+        self.assertFalse([call for call in calls if "user@1000" in call],
+                         "a manager drop-in is applied by daemon-reload, never a restart")
+        self.assertIn("systemctl daemon-reload", calls)
+
     def test_failed_copy_never_leaves_a_live_script_non_executable(self):
         # A live directory the deploying user cannot write makes cp -a fail
         # partway, as a root-owned directory does on the Pi.

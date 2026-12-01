@@ -8,7 +8,9 @@ Type=oneshot
 User=root
 UMask=0077
 ExecStart=/bin/bash /home/pi/scripts/backup/icloud_backup.sh --run
+# Nice= ranks only within this unit's cgroup; CPUWeight is what yields to other units.
 Nice=15
+CPUWeight=5
 IOSchedulingClass=idle
 KillMode=control-group
 # The worker enforces no-progress and local-backup-window limits.
