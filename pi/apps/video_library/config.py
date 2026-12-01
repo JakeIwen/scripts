@@ -66,6 +66,13 @@ SESSION_BUS = os.environ.get(
     "VAN_VIDEO_SESSION_BUS", f"unix:path={RUNTIME_DIR}/bus"
 )
 PLAYER_UNIT = os.environ.get("VAN_VIDEO_PLAYER_UNIT", "van-video-player.service")
+# Between cgroups only cpu.weight ranks work (Nice= and renice rank only within
+# one cgroup), so the player unit carries a weight far above the default 100 of
+# ssh session scopes and batch units.
+PLAYER_CPU_WEIGHT = int(os.environ.get("VAN_VIDEO_PLAYER_CPU_WEIGHT", "1000"))
+# "any" rather than a module name: an unmatched name silently software-decodes
+# (this build's module is drm_avcodec).
+VLC_HW_DECODE_ARG = "--avcodec-hw=any"
 
 VLC = os.environ.get("VAN_VIDEO_VLC", "/usr/bin/vlc")
 SYSTEMD_RUN = os.environ.get("VAN_VIDEO_SYSTEMD_RUN", "/usr/bin/systemd-run")
@@ -126,3 +133,33 @@ DEFAULT_FAVORITES = (
     ("Metalocalypse", True),
     ("Gospel", True),
 )
+
+
+def player_launch_prefix() -> list[str]:
+    """Argv that starts VLC as the transient player user unit.
+
+    The web app and `run_vlc` in pi/.bashrc (via `python3 -m
+    pi.apps.video_library.config`) both build their launch from this, so the
+    unit name, Wayland environment and CPU weight cannot drift apart.
+    """
+    return [
+        SYSTEMD_RUN,
+        "--user",
+        f"--unit={PLAYER_UNIT.removesuffix('.service')}",
+        "--collect",
+        "--quiet",
+        "--service-type=exec",
+        f"--property=CPUWeight={PLAYER_CPU_WEIGHT}",
+        f"--setenv=DISPLAY={DISPLAY}",
+        f"--setenv=WAYLAND_DISPLAY={WAYLAND_DISPLAY}",
+        f"--setenv=QT_QPA_PLATFORM={QT_QPA_PLATFORM}",
+        f"--setenv=XDG_RUNTIME_DIR={RUNTIME_DIR}",
+        f"--setenv=DBUS_SESSION_BUS_ADDRESS={SESSION_BUS}",
+        VLC,
+        VLC_HW_DECODE_ARG,
+    ]
+
+
+if __name__ == "__main__":
+    # NUL-separated so a shell can read it into an array without word splitting.
+    print("\0".join(player_launch_prefix()), end="\0")

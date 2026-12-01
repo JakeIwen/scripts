@@ -1,10 +1,12 @@
 """Execute the shell playback/check boundaries with temporary command fakes."""
 
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from pi.apps.video_library.config import PLAYER_CPU_WEIGHT, player_launch_prefix
 from pi.tests.media import test_video_api_wiring as wiring
 
 
@@ -22,7 +24,13 @@ class MovieAudioShellTests(unittest.TestCase):
         self.environment = {
             'HOME': str(self.root), 'PATH': f'{self.bin}:/usr/bin:/bin',
             'XDG_RUNTIME_DIR': str(self.root), 'EVENTS': str(self.events),
+            'PYTHONPATH': str(ROOT),
+            'VAN_VIDEO_SYSTEMD_RUN': str(self.bin / 'systemd-run'),
         }
+        self.command('python3', f'exec {sys.executable} "$@"')
+        self.command('systemctl', 'echo "systemctl:$*" >> "$EVENTS"')
+        self.command('systemd-run', 'echo vlc >> "$EVENTS"; printf "%s\\n" "$@" > "$ARGV"')
+        self.environment['ARGV'] = str(self.root / 'argv')
         self.command('flock', 'exit "${FLOCK_STATUS:-0}"')
         self.command('sleep', 'echo "sleep:$*" >> "$EVENTS"')
         self.command('timeout', 'echo "timeout:$*" >> "$EVENTS"; shift 2; exec "$@"')
@@ -60,7 +68,7 @@ class MovieAudioShellTests(unittest.TestCase):
         self.assertEqual(self.run_check().returncode, 1)
         self.assertIn('Sonos check failed', self.events.read_text())
 
-    def test_legacy_vlc_launch_schedules_check_only_after_start(self):
+    def run_run_vlc(self, *arguments):
         source = (ROOT / 'pi/.bashrc').read_text()
         extract = wiring.DeploymentApiWiringTests._extract_bash_function
         scripts = self.root / 'scripts'
@@ -74,19 +82,42 @@ class MovieAudioShellTests(unittest.TestCase):
             'wake_display() { echo wake >> "$EVENTS"; }',
             'uridecode() { echo "$*"; }',
             'mkvmerge() { echo "{}"; }; node() { echo 0; }',
-            'nohup() { echo vlc >> "$EVENTS"; }',
-            'vlcnice() { :; }; vlc_jump_to_position() { :; }',
-            'run_vlc /movie.mp4', 'wait',
+            'vlcnice() { echo vlcnice >> "$EVENTS"; }; vlc_jump_to_position() { :; }',
+            'run_vlc ' + ' '.join(arguments), 'wait',
         ))
         result = subprocess.run(
             ['/bin/bash', '-c', script], env=self.environment,
             capture_output=True, text=True, timeout=5,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_legacy_vlc_launch_schedules_check_only_after_start(self):
+        self.run_run_vlc('/movie.mp4')
         events = self.events.read_text().splitlines()
         self.assertEqual(events[:2], ['kill', 'wake'])
         self.assertLess(events.index('vlc'), events.index('sns:ensure_rear_movie'))
         self.assertEqual(events.count('sns:ensure_rear_movie'), 1)
+
+    def test_shell_vlc_launches_like_the_app_player_unit(self):
+        self.run_run_vlc('/movie.mp4')
+        argv = (self.root / 'argv').read_text().splitlines()
+        prefix = player_launch_prefix()[1:]  # systemd-run itself is the fake
+        self.assertEqual(argv[:len(prefix)], prefix)
+        self.assertIn(f'--property=CPUWeight={PLAYER_CPU_WEIGHT}', argv)
+        self.assertEqual(argv[len(prefix):][-1], '/movie.mp4')
+        self.assertIn('--control=dbus', argv)
+        self.assertIn('--sub-track=0', argv)
+        events = self.events.read_text().splitlines()
+        self.assertIn('systemctl:--user stop van-video-player.service', events)
+        self.assertLess(events.index('systemctl:--user stop van-video-player.service'),
+                        events.index('vlc'))
+        self.assertNotIn('vlcnice', events)
+
+    def test_shell_vlc_keeps_a_single_path_with_spaces_whole(self):
+        self.run_run_vlc("'/my movie.mp4'")
+        argv = (self.root / 'argv').read_text().splitlines()
+        self.assertEqual(argv[-1], '/my movie.mp4')
 
     def test_ensure_wrapper_is_quiet_skips_mixer_and_execs_python(self):
         self.command('amixer', 'echo mixer >> "$EVENTS"; exit 99')

@@ -698,23 +698,42 @@ run_vlc() {
   subs="--sub-track=$subtrack"
   audio="--audio-language=en"
   ctrl="--control=dbus"
-  av="--avcodec-hw=v4l2-request"
-  
-  # so --qt-minimal-view was a workaround to enforce the 180 rotation since the display
-  # preference was being unrespected by VLC. $av seems to remedy this
-  # nohup vlc --qt-minimal-view $ctrl $subs $audio $av "$decoded" &
-  if [[ "$#" = "1" ]]; then # shitty workaround here
-    # handles spaces in filename ie /incomplete, playp()
-    nohup vlc $ctrl $subs $audio $av "$decoded" &
-  else
-    # assuming multiple $filepaths are space-delimited (paths contain no individual spaces)
-    nohup vlc $ctrl $subs $audio $av $decoded &
-  fi
 
-  
+  # Same transient user unit, Wayland environment, CPU weight and hardware
+  # decode flag as the video library's player: its config module owns them.
+  # Under user@1000.service the player survives logout and outranks ssh
+  # session scopes, which renice could not do across cgroups.
+  local launch=() part unit="" runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  while IFS= read -r -d '' part; do launch+=("$part"); done \
+    < <(command python3 -m pi.apps.video_library.config)
+  if [ "${#launch[@]}" -eq 0 ]; then
+    echo "run_vlc: could not read the player launch settings" >&2
+    return 1
+  fi
+  for part in "${launch[@]}"; do
+    case "$part" in --unit=*) unit="${part#--unit=}.service" ;; esac
+  done
+  # One player at a time: the app's unit name is reused, so the app's stop and
+  # state checks see this VLC too; systemd-run refuses a name still in use.
+  XDG_RUNTIME_DIR="$runtime" systemctl --user stop "$unit" 2>/dev/null || :
+  XDG_RUNTIME_DIR="$runtime" systemctl --user reset-failed "$unit" 2>/dev/null || :
+
+  # Display rotation: an old comment here said --avcodec-hw "seems to remedy"
+  # VLC ignoring the 180-degree rotation (the --qt-minimal-view workaround
+  # predated it). That was seen on the Xwayland launch; confirm the rotation
+  # on the real screen under this Wayland launch.
+  local vlcpaths=("$decoded")
+  if [[ "$#" != "1" ]]; then
+    # assuming multiple $filepaths are space-delimited (paths contain no individual spaces)
+    vlcpaths=($decoded)
+  fi # a single path may contain spaces (ie /incomplete, playp()), so it stays whole
+  XDG_RUNTIME_DIR="$runtime" "${launch[@]}" $ctrl $subs $audio "${vlcpaths[@]}" || {
+    echo "run_vlc: systemd-run could not start VLC" >&2
+    return 1
+  }
+
   bash "$HOME/scripts/rear_movie_check.sh" </dev/null >/dev/null 2>&1 &
 
-  vlcnice -12 # give process priority to VLC
   vlc_jump_to_position "$pth"
 }
 vlc_jump_to_position() {

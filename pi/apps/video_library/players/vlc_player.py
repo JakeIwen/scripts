@@ -23,16 +23,13 @@ from ..config import (
     MPRIS_ROOT,
     PKILL,
     PLAYER_UNIT,
-    QT_QPA_PLATFORM,
     RUNTIME_DIR,
-    SESSION_BUS,
     SYSTEMCTL,
-    SYSTEMD_RUN,
-    VLC,
     VLC_FIXED_VOLUME,
     WAYLAND_DISPLAY,
     WLOPM,
     XSET,
+    player_launch_prefix,
 )
 
 from .sonos_check import RearMovieCheck
@@ -295,13 +292,10 @@ class VlcController:
             self._stop_existing()
             self._wake_display()
             command = [
-                VLC,
+                *player_launch_prefix(),
                 "--control=dbus",
                 "--audio-language=eng,en",
                 "--sub-language=eng,en",
-                # "any" rather than a module name: an unmatched name silently
-                # software-decodes (this build's module is drm_avcodec).
-                "--avcodec-hw=any",
                 "--no-video-title-show",
                 f"--volume={round(VLC_FIXED_VOLUME * 256)}",
                 "--no-volume-save",
@@ -314,21 +308,7 @@ class VlcController:
                 if subtitle_index is not None:
                     command.append(f"--sub-track={subtitle_index}")
             command.extend(paths)
-            launch = [
-                SYSTEMD_RUN,
-                "--user",
-                f"--unit={PLAYER_UNIT.removesuffix('.service')}",
-                "--collect",
-                "--quiet",
-                "--service-type=exec",
-                f"--setenv=DISPLAY={DISPLAY}",
-                f"--setenv=WAYLAND_DISPLAY={WAYLAND_DISPLAY}",
-                f"--setenv=QT_QPA_PLATFORM={QT_QPA_PLATFORM}",
-                f"--setenv=XDG_RUNTIME_DIR={RUNTIME_DIR}",
-                f"--setenv=DBUS_SESSION_BUS_ADDRESS={SESSION_BUS}",
-                *command,
-            ]
-            result = self._command(launch, timeout=15)
+            result = self._command(command, timeout=15)
             if result.returncode:
                 message = (result.stderr or result.stdout or "systemd-run failed").strip()
                 raise RuntimeError(message)
