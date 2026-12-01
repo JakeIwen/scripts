@@ -1,15 +1,19 @@
 """Pure display identity and plug-in decisions."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import re
 
 MONITOR_NAME = "Q24h-10"
 MONITOR_VENDOR = 12462
 MONITOR_MODEL = 26280
+# EDID AlphanumericSerialNumber of Jacob's own Q24h-10: only this unit dims the
+# cab, not any monitor of the same model. Its numeric EDID serial is 0.
+MONITOR_SERIAL = "U5HFC5NF"
 MIRROR_NAME = "mirror"
 WAKE_SETTLE_SECONDS = 5.0
 _DISPLAY_NUMBER_SUFFIX = re.compile(r" \(\d+\)$")
 DisplayKey = tuple[int, int, int]
+EdidIdentity = tuple[int, int, str]  # vendor, model, alphanumeric serial
 
 
 class DimOutcome(str, Enum):
@@ -40,6 +44,7 @@ class DisplayInfo:
     model: int
     unit: int
     serial: int = 0
+    edid_serial: str | None = ""  # None: unknown (see with_edid_serials)
 
     @property
     def key(self) -> DisplayKey:
@@ -47,7 +52,9 @@ class DisplayInfo:
 
     @property
     def matches_target(self) -> bool:
-        return not self.built_in and (self.vendor, self.model) == (MONITOR_VENDOR, MONITOR_MODEL)
+        return (not self.built_in
+                and (self.vendor, self.model) == (MONITOR_VENDOR, MONITOR_MODEL)
+                and self.edid_serial == MONITOR_SERIAL)
 
     @property
     def label(self) -> str:
@@ -56,6 +63,45 @@ class DisplayInfo:
 
 def display_name_matches(name: str) -> bool:
     return _DISPLAY_NUMBER_SUFFIX.sub("", name) == MONITOR_NAME
+
+
+def with_edid_serials(displays: list[DisplayInfo],
+                      edids: list[EdidIdentity]) -> list[DisplayInfo]:
+    """Give each external display the EDID serial of the one EDID with its model.
+
+    IOKit's EDID records carry no CoreGraphics display id, so a serial is paired
+    only when exactly one external display and one EDID share a vendor and model.
+    Otherwise (no EDID yet, or identical-model monitors) the serial is None:
+    unknown, which is not the same as a different unit.
+    """
+    def count(pairs, wanted):
+        return sum(1 for pair in pairs if pair == wanted)
+
+    external = [(d.vendor, d.model) for d in displays if not d.built_in]
+    edid_models = [(vendor, model) for vendor, model, _serial in edids]
+    paired = []
+    for display in displays:
+        wanted = (display.vendor, display.model)
+        serial: str | None = ""
+        if not display.built_in:
+            serial = None
+            if count(external, wanted) == 1 and count(edid_models, wanted) == 1:
+                serial = next(s for v, m, s in edids if (v, m) == wanted)
+        paired.append(replace(display, edid_serial=serial))
+    return paired
+
+
+def target_identity_unknown(displays: list[DisplayInfo]) -> bool:
+    """True when a monitor of the target model is online but its unit is unknown.
+
+    Such a reading must not move the plug-in baseline: treating the target as
+    absent would make the next identified reading look like a plug-in.
+    """
+    return any(
+        not d.built_in and (d.vendor, d.model) == (MONITOR_VENDOR, MONITOR_MODEL)
+        and d.edid_serial is None
+        for d in displays
+    )
 
 
 def matching_snapshot(displays: list[DisplayInfo]) -> frozenset[DisplayKey]:

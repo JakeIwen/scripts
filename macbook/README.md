@@ -512,7 +512,7 @@ reads those as PrintScreen, ScrollLock and Pause, so its shortcuts never fire.
 
 ## Dim cab lights when the monitor is plugged in
 
-`scripts/display_cab_dimmer.py` watches for the external Lenovo Q24h-10 monitor
+`scripts/display_cab_dimmer.py` watches for Jacob's external Lenovo Q24h-10 monitor
 and dims the van's cab Wiz lights to the configured brightness once, only for
 cab lights that are already on, through the Pi dashboard API at
 `http://vanpi:8788` (`GET /api/lights` and `POST
@@ -524,7 +524,14 @@ plug-in: the baseline is frozen while asleep, but a monitor plugged in during
 sleep does fire. Turning the monitor off and on counts as a plug-in when macOS
 drops the display. Monitors are recognised by their EDID vendor and model, not
 the screen name, so a Q24h-10 that is mirroring another display still counts as
-connected and switching mirroring off is not a plug-in. A cable or dock that
+connected and switching mirroring off is not a plug-in. Only the one unit whose
+EDID alphanumeric serial is `MONITOR_SERIAL` in `cab_dimmer/model.py`
+(`U5HFC5NF`) counts: `displays.py` reads serials from IOKit (`ioreg`) and pairs
+one with a display only when exactly one external display has its model, so two
+identical-model monitors connected together match neither. A Q24h-10 that is
+online with no readable serial is an unreliable reading, not an absence: the
+check is skipped and the baseline kept, and the agent retries its first reading
+in-process every 5 s instead of exiting. A cable or dock that
 drops both monitors for longer than the settle time does count.
 
 The stable script remains the LaunchAgent and automation entry. Its pure display

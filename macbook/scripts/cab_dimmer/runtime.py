@@ -4,10 +4,11 @@ import time
 
 import tool_settings
 
-from .model import MONITOR_NAME, PlugTracker
+from .model import MONITOR_NAME, PlugTracker, target_identity_unknown
 
 TOOL = "display-cab-dimmer"
 FALLBACK_POLL_SECONDS = 20.0
+INITIAL_RETRY_SECONDS = 5.0
 RUN_LOOP_SECONDS = 1.0
 BEGIN_CONFIGURATION_FLAG = 1
 
@@ -27,6 +28,45 @@ def _reload_settings(reloader, settings, ignored_error, logger):
     return result.values, None
 
 
+class UnreliableReading(RuntimeError):
+    """A display reading that must not be compared with the baseline."""
+
+
+def reliable_displays(online_displays):
+    displays = online_displays()
+    if target_identity_unknown(displays):
+        raise UnreliableReading(f"{MONITOR_NAME} is online but its EDID serial is unknown")
+    return displays
+
+
+class SkipLog:
+    """Log a repeated skip reason once, until a reading succeeds."""
+
+    def __init__(self, logger):
+        self._logger = logger
+        self._last = None
+
+    def skipped(self, message: str) -> None:
+        if message != self._last:
+            self._logger(message)
+            self._last = message
+
+    def recovered(self) -> None:
+        self._last = None
+
+
+def initial_displays(online_displays, logger, *, sleep=time.sleep,
+                     retry_seconds=INITIAL_RETRY_SECONDS):
+    """Retry in-process until a reliable baseline reading, so launchd never crash-loops."""
+    skips = SkipLog(logger)
+    while True:
+        try:
+            return reliable_displays(online_displays)
+        except Exception as error:
+            skips.skipped(f"baseline display check failed, retrying: {type(error).__name__}: {error}")
+        sleep(retry_seconds)
+
+
 def watch(*, online_displays, matching_snapshot, matching_monitor_names,
           update_state, handle_plug_in, logger):
     import Quartz
@@ -35,9 +75,9 @@ def watch(*, online_displays, matching_snapshot, matching_monitor_names,
 
     reloader = tool_settings.Reloader(TOOL)
     settings = reloader.poll().values
-    initial_displays = online_displays()
-    initial_snapshot = matching_snapshot(initial_displays)
-    monitors = matching_monitor_names(initial_displays)
+    baseline_displays = initial_displays(online_displays, logger)
+    initial_snapshot = matching_snapshot(baseline_displays)
+    monitors = matching_monitor_names(baseline_displays)
     tracker = PlugTracker(initial_snapshot)
     runtime = {"settle_seconds": float(settings["settle_seconds"])}
     started_at = time.time()
@@ -68,6 +108,7 @@ def watch(*, online_displays, matching_snapshot, matching_monitor_names,
         raise RuntimeError(f"display callback registration failed with error {callback_error}")
 
     ignored_error = None
+    skips = SkipLog(logger)
     next_poll = time.monotonic() + FALLBACK_POLL_SECONDS
     logger(f"watching for {MONITOR_NAME}; baseline has {len(initial_snapshot)} matching display(s)")
     try:
@@ -84,13 +125,15 @@ def watch(*, online_displays, matching_snapshot, matching_monitor_names,
             if tracker.asleep:
                 continue
             try:
-                displays = online_displays()
+                displays = reliable_displays(online_displays)
                 snapshot = matching_snapshot(displays)
                 current_monitors = matching_monitor_names(displays)
             except Exception as error:
+                # The baseline stays put; the next fallback poll compares again.
                 tracker.abandon_pending_check()
-                logger(f"display check skipped: {type(error).__name__}: {error}")
+                skips.skipped(f"display check skipped: {type(error).__name__}: {error}")
                 continue
+            skips.recovered()
             plugged_in = tracker.evaluate(snapshot, now, fallback=fallback)
             if current_monitors != monitors:
                 monitors = current_monitors

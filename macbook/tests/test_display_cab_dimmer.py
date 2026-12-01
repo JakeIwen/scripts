@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 import tool_automation
+from cab_dimmer import runtime
 
 SOURCE = Path(__file__).resolve().parents[1] / "scripts/display_cab_dimmer.py"
 SPEC = importlib.util.spec_from_file_location("display_cab_dimmer", SOURCE)
@@ -22,8 +23,9 @@ dimmer = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = dimmer  # dataclasses resolve annotations through sys.modules
 SPEC.loader.exec_module(dimmer)
 
-TARGET_ONE = dimmer.DisplayInfo(2, "Q24h-10 (1)", False, 12462, 26280, 1)
-TARGET_TWO = dimmer.DisplayInfo(3, "Q24h-10 (2)", False, 12462, 26280, 2)
+SERIAL = dimmer.MONITOR_SERIAL
+TARGET_ONE = dimmer.DisplayInfo(2, "Q24h-10 (1)", False, 12462, 26280, 1, edid_serial=SERIAL)
+TARGET_TWO = dimmer.DisplayInfo(3, "Q24h-10 (2)", False, 12462, 26280, 2, edid_serial=SERIAL)
 BUILT_IN = dimmer.DisplayInfo(1, "Built-in Retina Display", True, 1552, 41055, 1)
 TV = dimmer.DisplayInfo(4, "SAMSUNG", False, 19501, 1, 1)
 
@@ -91,23 +93,49 @@ class PlugTrackerTests(unittest.TestCase):
 
 class DisplayMatchingTests(unittest.TestCase):
     def test_monitors_match_by_edid_identity_not_screen_name(self):
-        renamed = dimmer.DisplayInfo(5, "Some other name", False, 12462, 26280, 3)
-        lookalike = dimmer.DisplayInfo(6, "Q24h-10", False, 19501, 1, 4)
+        renamed = dimmer.DisplayInfo(5, "Some other name", False, 12462, 26280, 3, edid_serial=SERIAL)
+        lookalike = dimmer.DisplayInfo(6, "Q24h-10", False, 19501, 1, 4, edid_serial=SERIAL)
         self.assertEqual(dimmer.matching_snapshot([renamed, lookalike]), frozenset({renamed.key}))
 
+    def test_only_the_pinned_unit_matches(self):
+        other_unit = dimmer.DisplayInfo(5, "Q24h-10", False, 12462, 26280, 3, edid_serial="V1ABCDEF")
+        unpaired = dimmer.DisplayInfo(6, "Q24h-10", False, 12462, 26280, 4)
+        self.assertEqual(dimmer.matching_snapshot([other_unit, unpaired]), frozenset())
+
+    def test_edid_serial_pairs_with_the_one_display_of_its_model(self):
+        bare = dimmer.DisplayInfo(3, "Q24h-10", False, 12462, 26280, 2)
+        builtin = dimmer.DisplayInfo(1, "Built-in Retina Display", True, 1552, 41055, 0)
+        paired = dimmer.with_edid_serials(
+            [builtin, bare, TV], [(1552, 41055, ""), (12462, 26280, SERIAL)])
+        self.assertEqual([d.edid_serial for d in paired], ["", SERIAL, None])
+        self.assertEqual(dimmer.matching_snapshot(paired), frozenset({bare.key}))
+
+    def test_identical_models_stay_unpaired(self):
+        first = dimmer.DisplayInfo(3, "Q24h-10 (1)", False, 12462, 26280, 2)
+        second = dimmer.DisplayInfo(4, "Q24h-10 (2)", False, 12462, 26280, 3)
+        paired = dimmer.with_edid_serials(
+            [first, second], [(12462, 26280, SERIAL), (12462, 26280, "V1ABCDEF")])
+        self.assertEqual([d.edid_serial for d in paired], [None, None])
+        self.assertTrue(dimmer.target_identity_unknown(paired))
+
     def test_builtin_display_never_enters_snapshot(self):
-        builtin_with_target_ids = dimmer.DisplayInfo(5, "Q24h-10", True, 12462, 26280, 3)
+        builtin_with_target_ids = dimmer.DisplayInfo(5, "Q24h-10", True, 12462, 26280, 3, edid_serial=SERIAL)
         self.assertEqual(dimmer.matching_snapshot([builtin_with_target_ids]), frozenset())
 
     def test_turning_mirroring_off_is_not_a_plug_in(self):
         # A mirrored monitor has no NSScreen name; when mirroring stops it gains one.
-        mirrored = dimmer.DisplayInfo(2, dimmer.MIRROR_NAME, False, 12462, 26280, 1)
-        tracker = dimmer.PlugTracker(dimmer.matching_snapshot([BUILT_IN, mirrored, TARGET_TWO]))
+        edids = [(12462, 26280, SERIAL)]
+        mirrored = dimmer.with_edid_serials(
+            [BUILT_IN, dimmer.DisplayInfo(2, dimmer.MIRROR_NAME, False, 12462, 26280, 1)], edids)
+        extended = dimmer.with_edid_serials(
+            [BUILT_IN, dimmer.DisplayInfo(2, "Q24h-10", False, 12462, 26280, 1)], edids)
+        tracker = dimmer.PlugTracker(dimmer.matching_snapshot(mirrored))
+        self.assertTrue(dimmer.matching_snapshot(mirrored))
         tracker.schedule(0, 3)
-        self.assertFalse(tracker.evaluate(dimmer.matching_snapshot([BUILT_IN, TARGET_ONE, TARGET_TWO]), 3))
+        self.assertFalse(tracker.evaluate(dimmer.matching_snapshot(extended), 3))
 
     def test_mirror_is_labelled_with_the_monitor_name(self):
-        mirrored = dimmer.DisplayInfo(2, dimmer.MIRROR_NAME, False, 12462, 26280, 1)
+        mirrored = dimmer.DisplayInfo(2, dimmer.MIRROR_NAME, False, 12462, 26280, 1, edid_serial=SERIAL)
         self.assertEqual(dimmer.matching_monitor_names([TARGET_TWO, mirrored]), ["Q24h-10 (2)", "Q24h-10 (mirror)"])
 
     def test_matching_monitor_names_are_sorted(self):
@@ -115,6 +143,52 @@ class DisplayMatchingTests(unittest.TestCase):
             dimmer.matching_monitor_names([TARGET_TWO, BUILT_IN, TARGET_ONE]),
             ["Q24h-10 (1)", "Q24h-10 (2)"],
         )
+
+
+class UnknownIdentityTests(unittest.TestCase):
+    """A target-model monitor whose EDID is unreadable never moves the baseline."""
+
+    BARE = dimmer.DisplayInfo(3, "Q24h-10", False, 12462, 26280, 2)
+
+    def reading(self, edids):
+        return dimmer.with_edid_serials([BUILT_IN, self.BARE], edids)
+
+    def test_missing_edid_reading_is_unreliable_not_absent(self):
+        unknown = self.reading([])
+        self.assertTrue(dimmer.target_identity_unknown(unknown))
+        with self.assertRaises(runtime.UnreliableReading):
+            runtime.reliable_displays(lambda: unknown)
+        self.assertFalse(dimmer.target_identity_unknown(self.reading([(12462, 26280, "OTHER")])))
+        self.assertFalse(dimmer.target_identity_unknown([BUILT_IN, TV]))
+
+    def test_known_then_unknown_then_known_does_not_fire(self):
+        known = self.reading([(12462, 26280, SERIAL)])
+        tracker = dimmer.PlugTracker(dimmer.matching_snapshot(runtime.reliable_displays(lambda: known)))
+        tracker.schedule(0, 1)
+        with self.assertRaises(runtime.UnreliableReading):  # the watch loop abandons this check
+            runtime.reliable_displays(lambda: self.reading([]))
+        tracker.abandon_pending_check()
+        self.assertFalse(tracker.evaluate(dimmer.matching_snapshot(known), 20, fallback=True))
+
+    def test_initial_reading_retries_until_reliable_and_logs_each_reason_once(self):
+        known = self.reading([(12462, 26280, SERIAL)])
+        readings = iter([OSError("ioreg timed out"), OSError("ioreg timed out"),
+                         self.reading([]), known])
+
+        def online():
+            item = next(readings)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        logged, slept = [], []
+        result = runtime.initial_displays(online, logged.append, sleep=slept.append,
+                                          retry_seconds=2)
+        self.assertEqual(result, known)
+        self.assertEqual(slept, [2, 2, 2])
+        self.assertEqual(len(logged), 2)
+        self.assertIn("OSError: ioreg timed out", logged[0])
+        self.assertIn("UnreliableReading", logged[1])
 
 
 class _DashboardHandler(BaseHTTPRequestHandler):
@@ -507,7 +581,7 @@ class ToolEnvironmentTests(unittest.TestCase):
         rendered = output.getvalue()
         self.assertIn("id=1 name='Built-in Retina Display' built-in", rendered)
         self.assertIn("id=3 name='Q24h-10 (2)' external", rendered)
-        self.assertIn("vendor=12462 model=26280 unit=2 matches=yes", rendered)
+        self.assertIn("vendor=12462 model=26280 unit=2 edid_serial=U5HFC5NF matches=yes", rendered)
 
 
 class AutomationDeclarationTests(unittest.TestCase):

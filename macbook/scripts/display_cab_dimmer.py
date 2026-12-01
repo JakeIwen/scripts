@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dim lit cab lights when a Lenovo Q24h-10 display is plugged in.
+"""Dim lit cab lights when Jacob's Lenovo Q24h-10 (EDID serial U5HFC5NF) is plugged in.
 
 Runs as the LaunchAgent com.jacobr.display-cab-dimmer from its own venv. Display
 callbacks are settled before the online display set is compared, with polling as
@@ -27,8 +27,10 @@ from cab_dimmer.dashboard import (
     dim_cab_lights as _dim_cab_lights,
 )
 from cab_dimmer.model import (
-    DimOutcome, DimResult, DisplayInfo, MIRROR_NAME, MONITOR_NAME, PlugTracker, RunTrigger,
+    DimOutcome, DimResult, DisplayInfo, MIRROR_NAME, MONITOR_NAME, MONITOR_SERIAL, PlugTracker,
+    RunTrigger,
     display_name_matches, matching_monitor_names, matching_snapshot,
+    target_identity_unknown, with_edid_serials,
 )
 from cab_dimmer.state_store import STATE_DIR_ENV, read_state, update_state
 from cab_dimmer.runtime import watch as watch_runtime
@@ -48,7 +50,7 @@ def list_displays() -> None:
         print(
             f"id={display.display_id} name={display.name!r} {kind} "
             f"vendor={display.vendor} model={display.model} unit={display.unit} "
-            f"matches={match}"
+            f"edid_serial={display.edid_serial or '-'} matches={match}"
         )
 
 
