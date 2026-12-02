@@ -3,7 +3,6 @@ answer is reused between calls or across a fork."""
 import fcntl
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import threading

@@ -4,7 +4,6 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
-import shutil
 import stat
 import tempfile
 import unittest
@@ -113,8 +112,3 @@ class ReaderTestCase(unittest.TestCase):
 def require_unprivileged(case):
     if os.geteuid() == 0:
         case.skipTest('permission rows need an unprivileged owner; root bypasses file modes')
-
-
-def copy_policyctl(destination):
-    shutil.copy2(POLICYCTL, destination)
-    return Path(destination)
