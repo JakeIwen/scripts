@@ -1,6 +1,5 @@
 """The disk-policy reader's single deadline, its timeout latch, and that no
 answer is reused between calls or across a fork."""
-import fcntl
 import json
 import os
 import subprocess
@@ -13,65 +12,8 @@ from unittest import mock
 import disk_policy
 import icloud_backup as backup
 from pi.tests.backup.disk_policy_fixtures import (
-    POLICYCTL, CountingOpener, ReaderTestCase, RecordingCapture, cli_answer, outcome, policy_text)
-
-DEADLINE = 20  # check_parked's COMMAND_TIMEOUT_SECONDS
-
-
-class FakeClock:
-    """A monotonic clock that only the reader's own sleeps advance."""
-
-    def __init__(self):
-        self.now = 1000.0
-        self.lock = threading.Lock()
-
-    def __call__(self):
-        with self.lock:
-            return self.now
-
-    def sleep(self, seconds):
-        with self.lock:
-            self.now += seconds
-
-    def advance(self, seconds):
-        self.sleep(seconds)
-
-
-class DeadlineFixture(ReaderTestCase):
-    def setUp(self):
-        self.policy_dir = self.directory()
-        self.policy_dir.write(policy_text(True))
-        self.use_environment(self.policy_dir)
-        self.clock = FakeClock()
-
-    def reader(self, opener=None, clock=None):
-        clock = clock or self.clock
-        return disk_policy.DiskPolicyReader(script=str(POLICYCTL), clock=clock,
-                                            sleep=getattr(clock, 'sleep', time.sleep),
-                                            opener=opener or CountingOpener())
-
-    def hold_exclusive(self):
-        """An exclusive writer on the policy lock, released by the returned callable."""
-        descriptor = os.open(self.policy_dir.lock, os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        released = []
-
-        def release():
-            if not released:
-                released.append(True)
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-                os.close(descriptor)
-        self.addCleanup(release)
-        return release
-
-    def assert_refuses_without_reading(self, reader):
-        opener, capture = CountingOpener(), RecordingCapture()
-        reader.opener = opener
-        with mock.patch.object(disk_policy.os, 'lstat', side_effect=AssertionError('read after the latch')):
-            with self.assertRaises(subprocess.TimeoutExpired) as caught:
-                reader.disks_enabled(capture, DEADLINE)
-        self.assertEqual((sum(opener.paths.values()), capture.calls), (0, []))
-        self.assertEqual((caught.exception.cmd, caught.exception.timeout), ([str(POLICYCTL), 'read'], DEADLINE))
+    DEADLINE, POLICYCTL, CountingOpener, DeadlineFixture, RecordingCapture, cli_answer, outcome,
+    policy_text)
 
 
 class DeadlineAndLatchTests(DeadlineFixture):
@@ -87,13 +29,7 @@ class DeadlineAndLatchTests(DeadlineFixture):
         self.assertGreaterEqual(self.clock() - started, DEADLINE)
         self.assertEqual(capture.calls, [])
         # A real writer now waits behind the held lock; the caller checks again.
-        mountinfo = self.policy_dir.root / 'mountinfo'
-        mountinfo.write_text('24 1 179:2 / / rw,relatime - ext4 /dev/mmcblk0p2 rw\n')
-        writer = subprocess.Popen([str(POLICYCTL), '--no-reconcile', 'disks', 'off'],
-                                  env={**os.environ, 'VANPI_POLICY_MOUNTINFO_PATH': str(mountinfo)},
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        self.addCleanup(writer.stderr.close)
-        self.addCleanup(writer.kill)
+        writer = self.start_writer()
         self.assert_refuses_without_reading(reader)
         release()
         self.assertEqual(writer.wait(timeout=30), 0, writer.stderr.read())

@@ -1,11 +1,15 @@
 """Shared fixtures for the disk-policy reader tests: policy directories, script
 copies, route recording and outcome classes compared with the real CLI."""
 from collections import Counter
+import fcntl
 import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -14,6 +18,7 @@ import icloud_backup as backup
 
 REPO = Path(__file__).resolve().parents[3]
 POLICYCTL = REPO / 'pi/scripts/policyctl'
+DEADLINE = 20  # check_parked's COMMAND_TIMEOUT_SECONDS
 
 
 def policy_text(disks=True, torrents=True, version=2, **extra):
@@ -24,6 +29,13 @@ def policy_text(disks=True, torrents=True, version=2, **extra):
 def legacy_text(disks=True):
     return json.dumps({'version': 1, 'disks_enabled': disks, 'torrents_enabled': True,
                        'allow_starlink_torrents': False})
+
+
+def tighten_read_policy(source):
+    original = ('def read_policy():\n    with policy_lock(exclusive=False):\n'
+                '        return read_policy_unlocked()\n')
+    assert original in source
+    return source.replace(original, 'def read_policy():\n    raise PolicyError("tightened read")\n')
 
 
 class RecordingCapture:
@@ -112,3 +124,70 @@ class ReaderTestCase(unittest.TestCase):
 def require_unprivileged(case):
     if os.geteuid() == 0:
         case.skipTest('permission rows need an unprivileged owner; root bypasses file modes')
+
+
+class FakeClock:
+    """A monotonic clock that only the reader's own sleeps advance."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.lock = threading.Lock()
+
+    def __call__(self):
+        with self.lock:
+            return self.now
+
+    def sleep(self, seconds):
+        with self.lock:
+            self.now += seconds
+
+    def advance(self, seconds):
+        self.sleep(seconds)
+
+
+class DeadlineFixture(ReaderTestCase):
+    def setUp(self):
+        self.policy_dir = self.directory()
+        self.policy_dir.write(policy_text(True))
+        self.use_environment(self.policy_dir)
+        self.clock = FakeClock()
+
+    def reader(self, opener=None, clock=None):
+        clock = clock or self.clock
+        return disk_policy.DiskPolicyReader(script=str(POLICYCTL), clock=clock,
+                                            sleep=getattr(clock, 'sleep', time.sleep),
+                                            opener=opener or CountingOpener())
+
+    def hold_exclusive(self):
+        """An exclusive writer on the policy lock, released by the returned callable."""
+        descriptor = os.open(self.policy_dir.lock, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        released = []
+
+        def release():
+            if not released:
+                released.append(True)
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+                os.close(descriptor)
+        self.addCleanup(release)
+        return release
+
+    def start_writer(self):
+        """A real `policyctl disks off` writer, which takes the exclusive policy lock."""
+        mountinfo = self.policy_dir.root / 'mountinfo'
+        mountinfo.write_text('24 1 179:2 / / rw,relatime - ext4 /dev/mmcblk0p2 rw\n')
+        writer = subprocess.Popen([str(POLICYCTL), '--no-reconcile', 'disks', 'off'],
+                                  env={**os.environ, 'VANPI_POLICY_MOUNTINFO_PATH': str(mountinfo)},
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(writer.stderr.close)
+        self.addCleanup(writer.kill)
+        return writer
+
+    def assert_refuses_without_reading(self, reader):
+        opener, capture = CountingOpener(), RecordingCapture()
+        reader.opener = opener
+        with mock.patch.object(disk_policy.os, 'lstat', side_effect=AssertionError('read after the latch')):
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                reader.disks_enabled(capture, DEADLINE)
+        self.assertEqual((sum(opener.paths.values()), capture.calls), (0, []))
+        self.assertEqual((caught.exception.cmd, caught.exception.timeout), ([str(POLICYCTL), 'read'], DEADLINE))

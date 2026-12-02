@@ -14,7 +14,7 @@ import threading
 import disk_policy
 from pi.tests.backup.disk_policy_fixtures import (
     POLICYCTL, CountingOpener, ReaderTestCase, RecordingCapture, cli_answer, legacy_text, outcome,
-    policy_text, require_unprivileged)
+    policy_text, require_unprivileged, tighten_read_policy)
 
 CLI_TIMEOUT = 10  # covers interpreter start and macOS's first-run check of fresh script copies
 FIFO_TIMEOUT = 2  # the CLI blocks on a policy FIFO with no writer until this expires
@@ -88,13 +88,6 @@ def lock_mode(mode):
 
 def policy(text, encoding='utf-8'):
     return lambda case, d: d.write(text, encoding)
-
-
-def tighten_read_policy(source):
-    original = ('def read_policy():\n    with policy_lock(exclusive=False):\n'
-                '        return read_policy_unlocked()\n')
-    assert original in source
-    return source.replace(original, 'def read_policy():\n    raise PolicyError("tightened read")\n')
 
 
 def without_validate_policy(marker):
