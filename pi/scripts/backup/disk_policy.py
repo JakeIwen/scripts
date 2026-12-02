@@ -66,8 +66,8 @@ class Abandoned(Exception):
 class SharedLockHolder:
     """The fast path's policy-lock descriptor, shared with the supervising thread.
 
-    The old `subprocess.run` freed the shared flock when its timeout reaped
-    the reader; a stalled thread cannot be reaped, so on a missed deadline the
+    When the CLI times out, `subprocess.run` reaps it and so frees its shared
+    flock; a stalled thread cannot be reaped, so on a missed deadline the
     caller releases the lock itself. Only non-blocking calls (fstat, fchmod,
     flock with LOCK_NB, close) touch the descriptor, each under `mutex` and
     only while the read is not abandoned; the blocking work (the policy open
