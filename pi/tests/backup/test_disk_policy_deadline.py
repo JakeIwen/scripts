@@ -91,6 +91,24 @@ class DeadlineAndLatchTests(DeadlineFixture):
         capture.assert_called_once_with([str(POLICYCTL), 'read'], timeout=5)
 
 
+    def test_a_read_thread_that_cannot_start_falls_through_to_the_cli_with_the_time_left(self):
+        clock = self.clock
+
+        class Unstartable(threading.Thread):
+            def start(self):
+                clock.advance(5)  # spent before the failure, so the CLI gets the rest
+                raise RuntimeError("can't start new thread")
+        reader = self.reader(thread=Unstartable)
+        capture = mock.Mock(return_value='1 1 0\n')
+        self.assertTrue(reader.disks_enabled(capture, DEADLINE))
+        capture.assert_called_once_with([str(POLICYCTL), 'read'], timeout=DEADLINE - 5)
+        # The real CLI answers, and a failed start does not latch the reader.
+        self.policy_dir.replace(policy_text(False))
+        capture = RecordingCapture()
+        self.assertFalse(reader.disks_enabled(capture, DEADLINE))
+        self.assertEqual(capture.calls, [[str(POLICYCTL), 'read']])
+
+
 class NoReuseTests(DeadlineFixture):
     def test_a_policy_change_between_two_calls_is_read(self):
         reader = self.reader()

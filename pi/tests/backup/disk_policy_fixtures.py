@@ -50,10 +50,11 @@ class RecordingCapture:
 
 
 class CountingOpener:
-    """The reader's os.open seam, counting opens per path."""
+    """The reader's os.open seam, counting opens per path and keeping the last descriptor."""
 
     def __init__(self, before=None):
         self.paths = Counter()
+        self.descriptors = {}
         self.before = before
 
     def __call__(self, path, flags, mode=0o777):
@@ -61,7 +62,8 @@ class CountingOpener:
         self.paths[path] += 1
         if self.before is not None:
             self.before(path)
-        return os.open(path, flags, mode)
+        self.descriptors[path] = os.open(path, flags, mode)
+        return self.descriptors[path]
 
 
 def cli_answer(script, timeout):
@@ -121,6 +123,15 @@ class ReaderTestCase(unittest.TestCase):
             return None
 
 
+def wait_until(condition, message, timeout=10):
+    """Poll `condition` until it holds; the tests wait on conditions, never fixed sleeps."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f'timed out waiting until {message}')
+        time.sleep(0.01)
+
+
 def require_unprivileged(case):
     if os.geteuid() == 0:
         case.skipTest('permission rows need an unprivileged owner; root bypasses file modes')
@@ -152,11 +163,11 @@ class DeadlineFixture(ReaderTestCase):
         self.use_environment(self.policy_dir)
         self.clock = FakeClock()
 
-    def reader(self, opener=None, clock=None):
+    def reader(self, opener=None, clock=None, **seams):
         clock = clock or self.clock
         return disk_policy.DiskPolicyReader(script=str(POLICYCTL), clock=clock,
                                             sleep=getattr(clock, 'sleep', time.sleep),
-                                            opener=opener or CountingOpener())
+                                            opener=opener or CountingOpener(), **seams)
 
     def hold_exclusive(self):
         """An exclusive writer on the policy lock, released by the returned callable."""
