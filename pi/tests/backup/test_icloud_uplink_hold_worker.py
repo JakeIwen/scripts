@@ -65,11 +65,13 @@ class WorkerHoldFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.flag = self.root / 'ignition'
-        self.policy = '1 1 1'
+        self.disks_enabled = True
         self.verdicts, self.probes = [], []
         self.enterContext(mock.patch.dict(os.environ, {'VANPI_ICLOUD_IGNITION_FLAG': str(self.flag)}))
         self.enterContext(mock.patch.object(icloud_uplink_hold, 'RECHECK_SECONDS', 0.05))
         self.enterContext(mock.patch.object(backup, 'capture', side_effect=self.capture))
+        self.enterContext(mock.patch.object(backup.disk_policy, 'disks_enabled',
+                                            side_effect=lambda capture, timeout: self.disks_enabled))
         self.enterContext(mock.patch.object(backup, 'decide', side_effect=lambda value, consumer_id:
                                             decide(value, now=1000, consumer_id=consumer_id)))
         self.enterContext(mock.patch.object(backup.priority, 'policy', return_value=backup.priority.PriorityMode.NORMAL))
@@ -85,8 +87,6 @@ class WorkerHoldFixture(unittest.TestCase):
                     'no_progress_timeout_seconds': 30}
 
     def capture(self, args, timeout=None):
-        if args[0] == '/home/pi/scripts/policyctl':
-            return self.policy
         self.probes.append(time.monotonic())
         step = self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
         if callable(step):
@@ -126,9 +126,9 @@ class WorkerHoldTests(WorkerHoldFixture):
 
     def test_ignition_or_hdd_policy_change_during_the_final_probe_starts_nothing(self):
         for name, change in (('ignition', lambda: self.flag.touch()),
-                             ('policy', lambda: setattr(self, 'policy', '0 1 1'))):
+                             ('policy', lambda: setattr(self, 'disks_enabled', False))):
             with self.subTest(name):
-                self.flag.unlink(missing_ok=True); self.policy = '1 1 1'; self.probes.clear()
+                self.flag.unlink(missing_ok=True); self.disks_enabled = True; self.probes.clear()
                 def final():
                     change()
                     return OK
@@ -229,7 +229,7 @@ class WorkerHoldTests(WorkerHoldFixture):
                 backup.require_cloud_ready(self.cfg)
 
     def test_manual_paths_never_hold_or_check_parking(self):
-        self.flag.touch(); self.policy = '0 0 0'
+        self.flag.touch(); self.disks_enabled = False
         self.verdicts = [OK]
         self.enterContext(mock.patch.object(backup, 'credentials_ready', return_value=True))
         result = backup.preflight(self.cfg)

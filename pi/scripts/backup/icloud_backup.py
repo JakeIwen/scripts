@@ -25,6 +25,7 @@ import uuid
 
 import backup_locks
 import backup_admission as admission
+import disk_policy
 from icloud_uplink import decide, uplink_unknown, ADMIT_TIMEOUT_SECONDS, HELPER_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS
 import icloud_uplink_hold as uplink_hold
 from icloud_uplink_hold import GRACE_KEY, RESTART_EXITS, UplinkHold, UplinkLost, apply_grace
@@ -246,8 +247,9 @@ def uplink_proof(evidence):
 def check_parked():
     if Path(os.environ['VANPI_ICLOUD_IGNITION_FLAG']).exists():
         raise Deferred('ignition is on')
-    policy = capture(['/home/pi/scripts/policyctl', 'read']).strip()
-    if not re.fullmatch(r'1 [01] [01]', policy):
+    # In-process for a pinned policyctl on ordinary files; otherwise the real CLI
+    # through capture(), with its exceptions and the same overall timeout.
+    if not disk_policy.disks_enabled(capture, COMMAND_TIMEOUT_SECONDS):
         raise Deferred('HDD policy is off or unavailable')
 
 
