@@ -9,46 +9,49 @@ import hashlib
 import os
 from pathlib import Path
 import stat
-import threading
+import subprocess
+import sys
 
 import disk_policy
 from pi.tests.backup.disk_policy_fixtures import (
     POLICYCTL, CountingOpener, ReaderTestCase, RecordingCapture, cli_answer, legacy_text, outcome,
-    policy_text, require_unprivileged, tighten_read_policy)
+    policy_text, require_unprivileged, tighten_read_policy, wait_until)
 
 CLI_TIMEOUT = 10  # covers interpreter start and macOS's first-run check of fresh script copies
 FIFO_TIMEOUT = 2  # the CLI blocks on a policy FIFO with no writer until this expires
+# Announces on stdout that its next system call is the FIFO open, then makes it.
+FIFO_WRITER = ('import os, sys\n'
+               'path, data = sys.argv[1], sys.argv[2].encode()\n'
+               'os.write(1, b"r")\n'
+               'descriptor = os.open(path, os.O_WRONLY)\n'
+               'os.write(descriptor, data)\n')
 
 
 def valid_on(case, d):
     d.write(policy_text())
 
 
+def sleeping(pid):
+    """Whether the process is in an interruptible wait (ps state S, or I on macOS after 20 s)."""
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout
+    return state.strip()[:1] in ('S', 'I')
+
+
 def fifo_writer(case, d):
-    """A one-shot writer already blocked in open() before the read starts."""
+    """A one-shot writer already blocked in open() before the read starts.
+
+    The writer process announces that its next system call is the open, then
+    makes it; once it has announced and is asleep, the only call it can be
+    asleep in is that open, waiting for a reader.
+    """
     os.mkfifo(d.policy)
-    data, started = policy_text().encode(), threading.Event()
-
-    def write():
-        started.set()
-        try:
-            with open(d.policy, 'wb') as handle:
-                handle.write(data)
-        except OSError:
-            pass  # released by cleanup after a failed row
-
-    thread = threading.Thread(target=write, daemon=True)
-    thread.start()
-    started.wait(5)
-
-    def release():
-        if thread.is_alive():
-            try:
-                os.close(os.open(d.policy, os.O_RDONLY | os.O_NONBLOCK))
-            except OSError:
-                pass
-        thread.join(5)
-    case.addCleanup(release)
+    writer = subprocess.Popen([sys.executable, '-c', FIFO_WRITER, str(d.policy), policy_text()],
+                              stdout=subprocess.PIPE)
+    case.addCleanup(writer.wait, 10)
+    case.addCleanup(writer.kill)
+    case.addCleanup(writer.stdout.close)
+    case.assertEqual(writer.stdout.read(1), b'r')
+    wait_until(lambda: sleeping(writer.pid), 'the FIFO writer is blocked in open()')
 
 
 def lock_symlink(case, d):
@@ -169,6 +172,19 @@ ROWS = (
 ROW_TIMEOUTS = {'policy FIFO with no writer': FIFO_TIMEOUT}
 
 
+def cli_timeout_does_not_latch(case, directory, reader):
+    """The same reader after the CLI's own TimeoutExpired answers the next call."""
+    directory.policy.unlink()
+    directory.write(policy_text(False))
+    capture = RecordingCapture()
+    case.assertEqual(outcome(lambda: reader.disks_enabled(capture, CLI_TIMEOUT)), 'off')
+    case.assertEqual(capture.calls, [])
+
+
+# Second calls on the reader a row used, for rows whose claim spans calls.
+ROW_FOLLOW_UPS = {'policy FIFO with no writer': cli_timeout_does_not_latch}
+
+
 class DifferentialTableTests(ReaderTestCase):
     def build(self, setup):
         directory = self.directory()
@@ -208,7 +224,8 @@ class DifferentialTableTests(ReaderTestCase):
             unopened |= {str(reader_dir.policy), str(reader_dir.lock)}
         opened = {path: opener.paths[path] for path in unopened}
         self.assertEqual(opened, dict.fromkeys(opened, 0), 'the reader opened a path it must leave to the CLI')
-        return reader_dir
+        if name in ROW_FOLLOW_UPS:
+            ROW_FOLLOW_UPS[name](self, reader_dir, reader)
 
     def test_each_row_matches_the_real_cli_and_its_route(self):
         for name, route, setup, expected in ROWS:
