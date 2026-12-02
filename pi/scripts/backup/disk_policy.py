@@ -1,0 +1,243 @@
+"""The cloud workers' HDD policy check, read in-process when that is provably
+the answer executing the deployed `policyctl read` would give.
+
+`icloud_backup.check_parked` runs on every guard tick and on the verifier's
+0.25 s idle loops, and each `policyctl read` launch costs about 166 ms of CPU
+on the Pi. The check keeps uploads off the metered uplink, so it fails closed:
+an answer is computed in-process only for a `policyctl` whose bytes hash to a
+version in KNOWN_POLICYCTL_SHA256, and only when the policy and lock are
+ordinary files. Every other case runs the real CLI on the calling thread, so
+each failure keeps the exception type executing the CLI raises. One deadline
+bounds the whole call; a missed deadline raises TimeoutExpired and latches
+the reader. Nothing is reused between calls except which script bytes were
+examined, a file identity and never a policy answer.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import threading
+import time
+
+POLICYCTL = '/home/pi/scripts/policyctl'
+# policyctl versions whose `read` this reader reproduces (shared flock on the
+# lock opened O_RDWR|O_CREAT, strict UTF-8 JSON, validate_policy). Adding a
+# digest means re-checking those semantics against the new version first.
+KNOWN_POLICYCTL_SHA256 = frozenset({
+    'e4f485db8ece627214dc4112d376453bd1c7ba3738386732688a69d69d6a96bc',
+})
+# policyctl derives its paths from these when its module body runs, so they
+# are part of what a classification was examined against.
+PATH_ENVIRONMENT = ('VANPI_POLICY_PATH', 'VANPI_POLICY_LOCK_PATH')
+MAX_POLICY_BYTES = 64 * 1024
+# Far above policyctl's size; a larger script is not one this reader knows.
+MAX_SCRIPT_BYTES = 1024 * 1024
+LOCK_POLL_SECONDS = 0.05
+# How often the caller rechecks the deadline while the fast path runs.
+WAIT_SLICE_SECONDS = 0.05
+# The output check check_parked has always applied to `policyctl read`.
+DISKS_ON_OUTPUT = re.compile(r'1 [01] [01]')
+
+
+class PinnedPolicyctl:
+    """Helpers compiled from bytes whose digest is pinned, never re-read from the path."""
+
+    def __init__(self, namespace):
+        self.validate_policy = namespace['validate_policy']
+        self.ensure_state_directory = namespace['ensure_state_directory']
+        self.policy_path = os.fspath(namespace['POLICY_PATH'])
+        self.lock_path = os.fspath(namespace['LOCK_PATH'])
+
+
+class FastPathAttempt:
+    """One run of the in-process read on its own thread; the caller reads it after `done`."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.answer = None  # True or False; None leaves the call to the CLI
+        self.finished_at = None
+
+
+class DiskPolicyReader:
+    def __init__(self, script=POLICYCTL, clock=time.monotonic, sleep=time.sleep, opener=os.open):
+        self.script = script
+        self.clock, self.sleep, self.opener = clock, sleep, opener
+        # (classification key, PinnedPolicyctl or None when not eligible) for the
+        # script bytes last examined, replaced as one value so a key never pairs
+        # with another key's helpers.
+        self.classified = (None, None)
+        self.latched = False
+
+    def command(self):
+        return [self.script, 'read']
+
+    def disks_enabled(self, capture, timeout):
+        """Whether `policyctl read` reports disks on, within `timeout` seconds overall.
+
+        `capture(args, timeout=...)` runs the CLI (icloud_backup.capture) for
+        every case the fast path does not answer, with its real exceptions.
+        """
+        if self.latched:
+            raise subprocess.TimeoutExpired(self.command(), timeout)
+        deadline = self.clock() + timeout
+        attempt = FastPathAttempt()
+        threading.Thread(target=self.run_fast_path, args=(attempt, deadline), daemon=True,
+                         name='disk-policy-read').start()
+        if not self.wait(attempt, deadline) or attempt.finished_at > deadline:
+            raise self.latch(timeout)
+        if attempt.answer is not None:
+            return attempt.answer
+        remaining = deadline - self.clock()
+        if remaining <= 0:
+            raise self.latch(timeout)
+        output = capture(self.command(), timeout=remaining)
+        return DISKS_ON_OUTPUT.fullmatch(output.strip()) is not None
+
+    def latch(self, timeout):
+        # A fast path that missed its deadline may still be blocked; never start
+        # another, and never accept an answer from this process again.
+        self.latched = True
+        return subprocess.TimeoutExpired(self.command(), timeout)
+
+    def wait(self, attempt, deadline):
+        while not attempt.done.is_set():
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return attempt.done.is_set()
+            attempt.done.wait(min(remaining, WAIT_SLICE_SECONDS))
+        return True
+
+    def run_fast_path(self, attempt, deadline):
+        try:
+            pinned = self.classify()
+            if pinned is not None:
+                attempt.answer = self.read_ordinary_files(pinned, deadline)
+        except Exception:
+            attempt.answer = None
+        finally:
+            attempt.finished_at = self.clock()
+            attempt.done.set()
+
+    def classify(self):
+        """The pinned helpers for the script at the path now, or None (use the CLI)."""
+        try:
+            info = os.lstat(self.script)
+        except OSError:
+            self.classified = (None, None)
+            return None
+        environment = tuple(os.environ.get(name) for name in PATH_ENVIRONMENT)
+        key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+               info.st_mode, *environment)
+        examined, pinned = self.classified
+        if key != examined:
+            pinned = self.load_pinned(info) if stat.S_ISREG(info.st_mode) else None
+            if tuple(os.environ.get(name) for name in PATH_ENVIRONMENT) != environment:
+                return None  # the paths changed while the helpers were derived
+            self.classified = (key, pinned)
+        return pinned
+
+    def load_pinned(self, info):
+        try:
+            descriptor = self.opener(self.script, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            return None
+        try:
+            if not same_regular_file(os.fstat(descriptor), info):
+                return None
+            data = read_bounded(descriptor, MAX_SCRIPT_BYTES)
+        except OSError:
+            return None
+        finally:
+            os.close(descriptor)
+        if data is None or not os.access(self.script, os.X_OK):
+            return None
+        if hashlib.sha256(data).hexdigest() not in KNOWN_POLICYCTL_SHA256:
+            return None
+        namespace = {'__name__': 'pinned_policyctl', '__file__': self.script}
+        try:
+            exec(compile(data, self.script, 'exec'), namespace)
+            return PinnedPolicyctl(namespace)
+        except Exception:
+            return None
+
+    def read_ordinary_files(self, pinned, deadline):
+        """policyctl's `read` on regular files only, or None for anything else."""
+        try:
+            lock_info = os.lstat(pinned.lock_path)
+        except FileNotFoundError:
+            lock_info = None  # created below exactly as policyctl creates it
+        if lock_info is not None and not stat.S_ISREG(lock_info.st_mode):
+            return None
+        policy_info = os.lstat(pinned.policy_path)
+        if not stat.S_ISREG(policy_info.st_mode):
+            return None
+        pinned.ensure_state_directory()
+        lock = self.opener(pinned.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                           0o600)
+        try:
+            opened = os.fstat(lock)
+            if not stat.S_ISREG(opened.st_mode) or (
+                    lock_info is not None and not same_regular_file(opened, lock_info)):
+                return None
+            os.fchmod(lock, 0o600)
+            if not self.share_lock(lock, deadline):
+                return None
+            try:
+                return self.read_policy(pinned, policy_info)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+        finally:
+            os.close(lock)
+
+    def share_lock(self, lock, deadline):
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                remaining = deadline - self.clock()
+                if remaining <= 0:
+                    return False
+                self.sleep(min(LOCK_POLL_SECONDS, remaining))
+
+    def read_policy(self, pinned, policy_info):
+        descriptor = self.opener(pinned.policy_path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            if not same_regular_file(os.fstat(descriptor), policy_info):
+                return None
+            data = read_bounded(descriptor, MAX_POLICY_BYTES)
+        finally:
+            os.close(descriptor)
+        if data is None:
+            return None
+        value = pinned.validate_policy(json.loads(data.decode('utf-8')))
+        return value['disks_enabled']
+
+
+def same_regular_file(opened, examined):
+    return stat.S_ISREG(opened.st_mode) and (opened.st_dev, opened.st_ino) == (examined.st_dev, examined.st_ino)
+
+
+def read_bounded(descriptor, limit):
+    """The whole file, or None when it is larger than `limit` bytes."""
+    chunks, size = [], 0
+    while True:
+        chunk = os.read(descriptor, limit + 1 - size)
+        if not chunk:
+            return b''.join(chunks)
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > limit:
+            return None
+
+
+# One reader per process, so a latched timeout refuses every later check.
+READER = DiskPolicyReader()
+
+
+def disks_enabled(capture, timeout):
+    """Whether the HDD policy has disks on, as the deployed `policyctl read` reports it."""
+    return READER.disks_enabled(capture, timeout)

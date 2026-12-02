@@ -40,7 +40,8 @@ class DeploymentPlanTests(DeploymentTestCase):
                     ('offsite_locks.py', 'offsite_backup.py'),
                     ('offsite_snapshot.py', 'offsite_backup.sh'),
                     ('offsite_mounts.sh', 'offsite_backup.sh'),
-                    ('offsite_backup.py', 'offsite_backup.sh')]:
+                    ('offsite_backup.py', 'offsite_backup.sh'),
+                    ('disk_policy.py', 'icloud_backup.py')]:
                 names = [Path(name).name for name in sources]
                 self.assertLess(names.index(dependency), names.index(consumer))
             # Keep runtime dependencies early; initial-rollout safety is proved

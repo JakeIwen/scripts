@@ -74,6 +74,7 @@ BACKUP_DEPLOY_PLAN=(
   'both|pi/scripts/backup/icloud_stage.py|/home/pi/scripts/backup/icloud_stage.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/icloud_uplink.py|/home/pi/scripts/backup/icloud_uplink.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/icloud_uplink_hold.py|/home/pi/scripts/backup/icloud_uplink_hold.py|revision|pi:pi|750|new'
+  'both|pi/scripts/backup/disk_policy.py|/home/pi/scripts/backup/disk_policy.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/icloud_backup_control.py|/home/pi/scripts/backup/icloud_backup_control.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/mac_capture_control.py|/home/pi/scripts/backup/mac_capture_control.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/backup_priority_control.py|/home/pi/scripts/backup/backup_priority_control.py|revision|pi:pi|750|new'

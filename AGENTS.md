@@ -1288,7 +1288,13 @@ compare it with this checkout. Deployed files may differ from the repository.
   classify". `icloud_uplink_hold.py` owns the bounded hold on those (grace
   setting, deadline, restart policy for killed commands, the `uplink_hold`
   heartbeat reporter and the run's durable-advancement flag); `icloud_backup`
-  wires it into worker paths only. `icloud_progress.RetentionProgress` owns the Time
+  wires it into worker paths only. `disk_policy.py` owns `check_parked`'s HDD
+  policy read: in-process only for a `policyctl` whose SHA-256 is in
+  `KNOWN_POLICYCTL_SHA256` and only on regular policy/lock files, otherwise the
+  real `policyctl read`, all within one 20 s deadline whose miss latches the
+  process into refusing. It never caches an answer. A `policyctl` edit fails
+  `test_disk_policy_differential.py` until its `read` semantics are re-checked
+  and the new digest is added; until then the Pi uses the CLI at full cost. `icloud_progress.RetentionProgress` owns the Time
   Machine worker's advisory `retention_progress` record, and
   `icloud_progress.COMPLETIONS` the per-command rclone completion records
   (`RcloneStats.drain` reads them after a client is reaped).
