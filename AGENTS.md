@@ -1293,7 +1293,9 @@ compare it with this checkout. Deployed files may differ from the repository.
   `KNOWN_POLICYCTL_SHA256` and only on regular policy/lock files, otherwise the
   real `policyctl read`, all within one 20 s deadline whose miss releases the
   shared policy lock and latches the process into refusing. It never caches
-  an answer. A `policyctl` edit fails
+  an answer, and it requires the policy and lock files on a local
+  filesystem (a stalled filesystem call there is outside its guarantee, as
+  it is for the CLI). A `policyctl` edit fails
   `test_disk_policy_differential.py` until its `read` semantics are re-checked
   and the new digest is added; until then the Pi uses the CLI at full cost. `icloud_progress.RetentionProgress` owns the Time
   Machine worker's advisory `retention_progress` record, and
