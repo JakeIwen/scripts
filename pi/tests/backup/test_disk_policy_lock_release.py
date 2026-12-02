@@ -1,7 +1,7 @@
 """A read that misses its deadline releases the shared policy lock while it is
-still stalled, as the old `subprocess.run` timeout did by reaping the reader,
-and the stalled thread never later acts on a descriptor number the process
-has reused."""
+still stalled, as reaping a timed-out CLI does; only the read thread closes
+the lock descriptor, so no descriptor number is closed while the stalled
+thread may still act on it; and abandoned work starts no filesystem mutation."""
 import fcntl
 import json
 import os
@@ -13,7 +13,8 @@ import unittest
 from unittest import mock
 
 import disk_policy
-from pi.tests.backup.disk_policy_fixtures import DEADLINE, CountingOpener, DeadlineFixture, RecordingCapture
+from pi.tests.backup.disk_policy_fixtures import (
+    DEADLINE, POLICYCTL, CountingOpener, DeadlineFixture, RecordingCapture)
 
 READ_THREAD = 'disk-policy-read'
 TRY_EXCLUSIVE = ('import fcntl, os, sys\n'
@@ -30,6 +31,45 @@ def exclusive_lock_available(path):
 
 def read_threads():
     return {thread for thread in threading.enumerate() if thread.name == READ_THREAD}
+
+
+def refers_to(descriptor, path):
+    """Whether `descriptor` is open on the file at `path`."""
+    try:
+        return os.fstat(descriptor).st_ino == os.stat(path).st_ino
+    except OSError:
+        return False
+
+
+class HandoffMutex:
+    """The holder's mutex seam. Once armed, the read thread's next release of
+    it waits until the supervising thread has given up acquiring it, so the
+    read resumes, outside the mutex, after the supervisor's whole attempt."""
+
+    def __init__(self, on_armed_release):
+        self.real, self.armed = threading.Lock(), False
+        self.gave_up = threading.Event()
+        self.on_armed_release = on_armed_release
+
+    def acquire(self, blocking=True, timeout=-1):
+        acquired = self.real.acquire(blocking, timeout)
+        if not acquired:
+            self.gave_up.set()
+        return acquired
+
+    def release(self):
+        if self.armed and threading.current_thread().name == READ_THREAD:
+            self.armed = False
+            self.on_armed_release()
+            self.gave_up.wait(30)
+        self.real.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
 
 
 class LockReleaseTests(DeadlineFixture):
@@ -77,23 +117,16 @@ class LockReleaseTests(DeadlineFixture):
         self.assertFalse(json.loads(self.policy_dir.policy.read_text())['disks_enabled'])
         self.finish(thread)
 
-    def test_the_late_read_never_touches_a_reused_descriptor_number(self):
+    def test_only_the_late_read_closes_the_lock_descriptor(self):
+        # The caller unlocks but never closes, so the number cannot be reused
+        # while the stalled read may still act on it; the read closes it.
         reader, opener = self.stall_opening(self.policy)
         thread = self.time_out(reader)
         number = opener.descriptors[self.lock]
         self.assertTrue(exclusive_lock_available(self.lock))
-        # The process reuses the number for an unrelated file and locks it.
-        unrelated_path = self.policy_dir.root / 'unrelated'
-        unrelated_path.write_text('')
-        unrelated = os.open(unrelated_path, os.O_RDWR)
-        if unrelated != number:
-            os.dup2(unrelated, number)
-            os.close(unrelated)
-        self.addCleanup(os.close, number)
-        fcntl.flock(number, fcntl.LOCK_EX)
+        self.assertTrue(refers_to(number, self.lock), 'the caller closed the descriptor')
         self.finish(thread)
-        self.assertEqual(os.fstat(number).st_ino, unrelated_path.stat().st_ino, 'the late read closed it')
-        self.assertFalse(exclusive_lock_available(unrelated_path), 'the late read unlocked it')
+        self.assertFalse(refers_to(number, self.lock), 'the late read left the descriptor open')
 
     def test_a_lock_open_that_returns_after_the_deadline_is_closed_without_a_flock(self):
         real_flock, read_thread_flocks = fcntl.flock, []
@@ -133,6 +166,98 @@ class LockReleaseTests(DeadlineFixture):
             self.assertFalse(exclusive_lock_available(self.lock))
             self.finish(thread)
         self.assertTrue(exclusive_lock_available(self.lock))
+
+    def test_a_read_resuming_after_the_caller_gave_up_on_the_mutex_releases_and_stops(self):
+        # The shared flock succeeds and the read passes its in-mutex check;
+        # the deadline passes before it leaves the mutex, and it resumes only
+        # after the caller set `abandoned` and gave up waiting for the mutex.
+        mutex = HandoffMutex(on_armed_release=lambda: self.clock.advance(DEADLINE + 1))
+        real_flock = fcntl.flock
+
+        def flock(descriptor, operation):
+            result = real_flock(descriptor, operation)
+            if threading.current_thread().name == READ_THREAD and operation == fcntl.LOCK_SH | fcntl.LOCK_NB:
+                mutex.armed = True
+            return result
+        opener = CountingOpener()
+        with mock.patch.object(disk_policy.fcntl, 'flock', flock):
+            thread = self.time_out(self.reader(opener, mutex=lambda: mutex))
+            self.finish(thread)
+        self.assertTrue(mutex.gave_up.is_set())
+        self.assertEqual(opener.paths[self.policy], 0, 'the read entered the policy read after abandonment')
+        self.assertFalse(refers_to(opener.descriptors[self.lock], self.lock))
+        self.assertTrue(exclusive_lock_available(self.lock))
+
+    def test_a_stalled_close_in_the_read_does_not_delay_the_timeout(self):
+        # The read finished and is closing the lock when the deadline passes.
+        real_close, opener = disk_policy.close_quietly, CountingOpener()
+
+        def close(descriptor):
+            if threading.current_thread().name == READ_THREAD and descriptor == opener.descriptors.get(self.lock):
+                self.clock.advance(DEADLINE + 1)
+                self.gate.wait(30)
+            real_close(descriptor)
+        with mock.patch.object(disk_policy, 'close_quietly', close):
+            thread = self.time_out(self.reader(opener))
+            # The read unlocked before its close stalled.
+            self.assertTrue(exclusive_lock_available(self.lock))
+            self.finish(thread)
+
+    def test_a_stalled_unlock_by_the_caller_holds_the_timeout_documented_limit(self):
+        # Documented exception (d): the caller's own LOCK_UN on a missed
+        # deadline has no bound, as `subprocess.run`'s wait for a killed CLI
+        # stuck in the kernel has none; a lock on a local filesystem does not
+        # stall there.
+        caller, entered = 'disk-policy-caller', threading.Event()
+        real_unlock = disk_policy.unlock_quietly
+
+        def unlock(descriptor):
+            if threading.current_thread().name == caller:
+                entered.set()
+                self.gate.wait(30)
+            real_unlock(descriptor)
+        reader, opener = self.stall_opening(self.policy)
+        outcome = []
+
+        def call():
+            try:
+                reader.disks_enabled(RecordingCapture(), DEADLINE)
+            except subprocess.TimeoutExpired as exc:
+                outcome.append(exc)
+        with mock.patch.object(disk_policy, 'unlock_quietly', unlock):
+            calling = threading.Thread(target=call, name=caller)
+            calling.start()
+            self.assertTrue(entered.wait(10))
+            self.assertTrue(calling.is_alive(), 'no TimeoutExpired while the unlock is stalled')
+            self.assertEqual(outcome, [])
+            self.gate.set()
+            calling.join(10)
+        self.assertEqual(len(outcome), 1)
+        self.assertTrue(reader.latched)
+
+
+class NoMutationAfterAbandonTests(DeadlineFixture):
+    def test_a_classification_stall_past_the_deadline_creates_no_lock_or_directory(self):
+        lock_dir = self.policy_dir.root / 'state'
+        lock = lock_dir / 'policy.lock'
+        self.enterContext(mock.patch.dict(os.environ, {'VANPI_POLICY_LOCK_PATH': str(lock)}))
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def before(path):
+            if path == str(POLICYCTL):
+                self.clock.advance(DEADLINE + 1)
+                gate.wait(30)
+        opener = CountingOpener(before=before)
+        before_call = read_threads()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.reader(opener).disks_enabled(RecordingCapture(), DEADLINE)
+        (thread,) = read_threads() - before_call
+        gate.set()
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(opener.paths[str(lock)], 0)
+        self.assertFalse(lock_dir.exists(), 'abandoned work created the lock directory')
 
 
 if __name__ == '__main__':

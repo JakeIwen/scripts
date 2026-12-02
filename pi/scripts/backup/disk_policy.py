@@ -12,6 +12,13 @@ bounds the whole call; a missed deadline releases the policy lock the read
 may still hold, raises TimeoutExpired and latches the reader. Nothing is
 reused between calls except which script bytes were examined, a file identity
 and never a policy answer.
+
+Outside the guarantee, on both routes: a kernel-level stall of flock, fstat,
+fchmod or close on the filesystem holding the lock or policy file. The CLI
+route's `subprocess.run` kills the timed-out CLI and then waits for it with no
+deadline, so a CLI stuck in an uninterruptible call blocks the caller; here
+the caller's own unlock of the lock on a missed deadline is the one such call.
+The files must be on a local filesystem (on the Pi, the ext4 root).
 """
 import fcntl
 import hashlib
@@ -40,7 +47,7 @@ LOCK_POLL_SECONDS = 0.05
 # How often the caller rechecks the deadline while the fast path runs.
 WAIT_SLICE_SECONDS = 0.05
 # How long a caller that missed the deadline waits for the read thread to
-# leave a (non-blocking) call on the lock descriptor before leaving the close
+# leave a (non-blocking) call on the lock descriptor before leaving the unlock
 # to that thread; only a lock call stalled in the kernel takes longer.
 ABANDON_WAIT_SECONDS = 0.05
 # The output check check_parked has always applied to `policyctl read`.
@@ -68,92 +75,99 @@ class SharedLockHolder:
 
     When the CLI times out, `subprocess.run` reaps it and so frees its shared
     flock; a stalled thread cannot be reaped, so on a missed deadline the
-    caller releases the lock itself. Only non-blocking calls (fstat, fchmod,
-    flock with LOCK_NB, close) touch the descriptor, each under `mutex` and
-    only while the read is not abandoned; the blocking work (the policy open
-    and read) never touches it. So the caller can close it while the read is
-    stalled elsewhere, and the read never later acts on a descriptor number
-    the process has since reused.
+    caller unlocks the lock itself. The read thread performs only non-blocking
+    calls (fstat, fchmod, flock with LOCK_NB) on the descriptor under `mutex`,
+    each only while the read is not abandoned, and checks `abandoned` again
+    after leaving the mutex, before any blocking work or new filesystem
+    mutation. Only the read thread closes the descriptor, after taking it out
+    of the holder under the mutex, so the caller never touches a closed (and
+    possibly reused) descriptor number, and a stalled close never delays the
+    caller.
     """
 
-    def __init__(self):
-        self.mutex = threading.Lock()
+    def __init__(self, mutex=None):
+        self.mutex = mutex if mutex is not None else threading.Lock()
         self.descriptor = None
         self.abandoned = False
 
     def adopt(self, descriptor):
         """Take the lock descriptor the read just opened; a late open is closed unlocked."""
         with self.mutex:
-            if self.abandoned:
-                close_quietly(descriptor)
-                raise Abandoned
-            self.descriptor = descriptor
+            if not self.abandoned:
+                self.descriptor = descriptor
+                return
+        close_quietly(descriptor)
+        raise Abandoned
 
     def apply(self, operation, *args):
         """`operation(descriptor, *args)` under the mutex, unless the read was abandoned."""
+        result = None
         with self.mutex:
-            self.close_if_abandoned()
-            try:
-                return operation(self.descriptor, *args)
-            finally:
-                # The deadline passed during this call and the caller could
-                # not take the mutex to close: the close happens here instead.
-                self.close_if_abandoned()
+            if not self.abandoned:
+                result = operation(self.descriptor, *args)
+        self.check()
+        return result
+
+    def check(self):
+        """Stop, releasing the lock, if the caller gave up; called outside the mutex.
+
+        This check after leaving the mutex is what makes the handoff complete.
+        The caller sets `abandoned` before it tries the mutex. If it obtained
+        the mutex, it unlocked the lock itself. If it gave up waiting, the read
+        thread held the mutex after the flag was set, so this check, made after
+        that hold ends, sees the flag. A flag set after this check finds the
+        mutex free, since blocking work and mutations run outside it.
+        """
+        if self.abandoned:
+            self.release()
+            raise Abandoned
 
     def release(self):
-        """The read's own unlock and close, once it is done with the lock."""
+        """The read's own unlock and close, outside the mutex once the descriptor is its alone."""
         with self.mutex:
-            self.close_locked()
+            descriptor, self.descriptor = self.descriptor, None
+        if descriptor is not None:
+            # Unlock before closing: a descriptor duplicated into a child
+            # forked meanwhile shares the open file description, and only
+            # LOCK_UN drops the flock for every copy.
+            unlock_quietly(descriptor)
+            close_quietly(descriptor)
 
     def abandon(self):
-        """Called by the supervising thread on a missed deadline: drop the lock now.
+        """Called by the supervising thread on a missed deadline: unlock now.
 
-        The flag is set before taking the mutex, so a read thread stalled
-        inside a call under the mutex closes the descriptor itself as soon as
-        that call returns; the caller waits only briefly for the mutex and
-        raises its timeout either way.
+        Only the unlock, the one call a waiting writer needs; the read thread
+        closes the descriptor when it next runs. The flag is set before taking
+        the mutex (see `check`), and the caller waits for the mutex at most
+        ABANDON_WAIT_SECONDS, so a read call stalled under it cannot hold the
+        caller past its deadline. The unlock itself is the one call on the
+        lock's filesystem the caller makes (documented in the module docstring).
         """
         self.abandoned = True
         if self.mutex.acquire(timeout=ABANDON_WAIT_SECONDS):
             try:
-                self.close_locked()
+                if self.descriptor is not None:
+                    unlock_quietly(self.descriptor)
             finally:
                 self.mutex.release()
-
-    def close_if_abandoned(self):
-        if self.abandoned:
-            self.close_locked()
-            raise Abandoned
-
-    def close_locked(self):
-        # Unlock before closing: a descriptor duplicated into a child forked
-        # meanwhile shares the open file description, and only LOCK_UN drops
-        # the flock for every copy. Both calls are non-blocking.
-        descriptor, self.descriptor = self.descriptor, None
-        if descriptor is not None:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-            except OSError:
-                pass  # closing below still drops this descriptor's lock
-            close_quietly(descriptor)
 
 
 class FastPathAttempt:
     """One run of the in-process read on its own thread; the caller reads it after `done`."""
 
-    def __init__(self):
+    def __init__(self, mutex=None):
         self.done = threading.Event()
         self.answer = None  # True or False; None leaves the call to the CLI
         self.finished_at = None
-        self.lock = SharedLockHolder()
+        self.lock = SharedLockHolder(mutex)
 
 
 class DiskPolicyReader:
     def __init__(self, script=POLICYCTL, clock=time.monotonic, sleep=time.sleep, opener=os.open,
-                 access=os.access, thread=threading.Thread):
+                 access=os.access, thread=threading.Thread, mutex=threading.Lock):
         self.script = script
         self.clock, self.sleep, self.opener = clock, sleep, opener
-        self.access, self.thread = access, thread
+        self.access, self.thread, self.mutex = access, thread, mutex
         # (classification key, PinnedPolicyctl or None when not eligible) for the
         # script bytes last examined, replaced as one value so a key never pairs
         # with another key's helpers.
@@ -183,7 +197,7 @@ class DiskPolicyReader:
 
     def fast_answer(self, deadline, timeout):
         """The fast path's answer, None to use the CLI, or TimeoutExpired raised."""
-        attempt = FastPathAttempt()
+        attempt = FastPathAttempt(self.mutex())
         try:
             self.thread(target=self.run_fast_path, args=(attempt, deadline), daemon=True,
                         name='disk-policy-read').start()
@@ -298,7 +312,11 @@ class DiskPolicyReader:
         policy_info = os.lstat(pinned.policy_path)
         if not stat.S_ISREG(policy_info.st_mode):
             return None
+        # Classification and routing may have stalled past the deadline: start
+        # no filesystem mutation (directories, a missing lock file) after it.
+        holder.check()
         pinned.ensure_state_directory()
+        holder.check()
         # The open itself can block (it runs outside the holder's mutex); a
         # descriptor it returns after the caller gave up is closed unlocked.
         holder.adopt(self.opener(pinned.lock_path,
@@ -309,7 +327,9 @@ class DiskPolicyReader:
             holder.apply(os.fchmod, 0o600)
             if not self.share_lock(holder, deadline):
                 return None
-            # Blocking work: outside the mutex, never touching the lock descriptor.
+            # Blocking work: outside the mutex, never touching the lock
+            # descriptor, and only after the last apply's check showed the
+            # read was not abandoned.
             return self.read_policy(pinned, policy_info)
         finally:
             holder.release()
@@ -348,6 +368,13 @@ def try_shared_flock(lock):
         return True
     except BlockingIOError:
         return False
+
+
+def unlock_quietly(descriptor):
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    except OSError:
+        pass  # closing the descriptor still drops its lock
 
 
 def close_quietly(descriptor):
