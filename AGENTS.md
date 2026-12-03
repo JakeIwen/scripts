@@ -1490,7 +1490,7 @@ the interface, and retain the CAN-transmission safeguards below.
   2026-12-02: 1080p H.264 through `run_vlc` played smoothly and right way up
   under Wayland, with VLC at 20% of a core while a borg upload step used 87%.
 - The Pi sets `fs.protected_regular=2`: root's `O_CREAT` open of an existing
-  pi-owned file in a sticky world-writable directory such as `/tmp` fails, so
+  pi-owned file in root-owned, sticky `/tmp` fails, so
   a `sudo strace -o` or `sudo tee` target goes in a fresh pi-owned directory
   (`mktemp -d`). A cgroup's `cpu.stat`
   `usage_usec` delta over W seconds is `delta / (W * 10000)` percent of a core.
