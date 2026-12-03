@@ -1483,15 +1483,16 @@ the interface, and retain the CAN-transmission safeguards below.
   `cpu-weight.conf` drop-in that `update_services.sh` installs, and both iCloud
   upload units run at 5 (their unit files install only through the guarded
   backup installers).
-- VLC decodes in hardware only with `--avcodec-hw=any` (the log says `Using DRM
-  Video Accel`); `v4l2-request` matches no module on the Pi's build and falls
-  back to software. Its `digital pass-through stream connection failure` log
+- `--avcodec-hw=any` selects the Pi's hardware decoder (the log says `Using
+  DRM Video Accel`); `v4l2-request` matches no module on the Pi's build and
+  falls back to software. Its `digital pass-through stream connection failure` log
   lines are the normal fall back to decoded audio. Verified with Jacob on
   2026-12-02: 1080p H.264 through `run_vlc` played smoothly and right way up
   under Wayland, with VLC at 20% of a core while a borg upload step used 87%.
-- The Pi sets `fs.protected_regular=2`: root cannot open a pi-owned file in a
-  sticky directory such as `/tmp`, so a `sudo strace -o` or `sudo tee` target
-  goes in a fresh pi-owned directory (`mktemp -d`). A cgroup's `cpu.stat`
+- The Pi sets `fs.protected_regular=2`: root's `O_CREAT` open of an existing
+  pi-owned file in a sticky world-writable directory such as `/tmp` fails, so
+  a `sudo strace -o` or `sudo tee` target goes in a fresh pi-owned directory
+  (`mktemp -d`). A cgroup's `cpu.stat`
   `usage_usec` delta over W seconds is `delta / (W * 10000)` percent of a core.
 
 ## Pi Python package deployment
