@@ -29,8 +29,20 @@ def exclusive_lock_available(path):
     return attempt.returncode == 0
 
 
-def read_threads():
-    return {thread for thread in threading.enumerate() if thread.name == READ_THREAD}
+class RecordingThreads:
+    """The reader's thread-class seam, keeping each read thread it creates.
+
+    A reference taken at creation stays valid however soon the thread ends,
+    unlike a scan of live threads after the call.
+    """
+
+    def __init__(self):
+        self.created = []
+
+    def __call__(self, *args, **kwargs):
+        thread = threading.Thread(*args, **kwargs)
+        self.created.append(thread)
+        return thread
 
 
 def refers_to(descriptor, path):
@@ -80,13 +92,13 @@ class LockReleaseTests(DeadlineFixture):
         self.addCleanup(self.gate.set)
 
     def time_out(self, reader):
-        """One call that raises TimeoutExpired; returns the read thread it left behind."""
-        before = read_threads()
+        """One call that raises TimeoutExpired; returns the read thread it started."""
+        reader.thread = threads = RecordingThreads()
         started = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
             reader.disks_enabled(RecordingCapture(), DEADLINE)
         self.assertLess(time.monotonic() - started, 5, 'the caller must not wait on the stalled read')
-        (thread,) = read_threads() - before
+        (thread,) = threads.created
         return thread
 
     def stall_opening(self, stalled_path, on_stall=lambda: None):
@@ -249,10 +261,10 @@ class NoMutationAfterAbandonTests(DeadlineFixture):
                 self.clock.advance(DEADLINE + 1)
                 gate.wait(30)
         opener = CountingOpener(before=before)
-        before_call = read_threads()
+        threads = RecordingThreads()
         with self.assertRaises(subprocess.TimeoutExpired):
-            self.reader(opener).disks_enabled(RecordingCapture(), DEADLINE)
-        (thread,) = read_threads() - before_call
+            self.reader(opener, thread=threads).disks_enabled(RecordingCapture(), DEADLINE)
+        (thread,) = threads.created
         gate.set()
         thread.join(10)
         self.assertFalse(thread.is_alive())
