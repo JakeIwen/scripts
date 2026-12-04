@@ -1664,8 +1664,17 @@ Setup is `brew install lima`; from the checkout root:
   and `--timeout` pass through. shared/claude-mods is left out because its
   suites run through the Mac's `claude plugin test` and its codexclean build
   needs Node >= 22.13; the Pi only receives built copies.
-- `status`, `shell` (a shell in the VM checkout), `stop` (it otherwise stays
-  running) and `destroy` (deletes the VM and disk, for a clean start).
+- `status`, `shell` (a shell in the VM checkout), `stop` and `destroy`
+  (deletes the VM and disk, for a clean start).
+- The VM stops itself after 10 idle minutes: `up`, `test` and `shell` record
+  their use in `~/.local/state/linux-test-lane/last-used` and, before any VM
+  work, arm one detached `reap` process (log: `reaper.log` beside it), so even
+  a killed run leaves it armed. The reaper never stops the VM under a lane
+  command (it takes the lane lock), retries when `limactl` fails, and checks
+  every minute for a `limactl shell` into the lane, restarting the idle
+  window while one is open. That shell check is best effort for shells opened
+  outside the wrapper. Restarting costs about 6 s, so nothing should keep the
+  VM running between runs.
 
 Lane tests always set `OFFSITE_RESTIC` and `OFFSITE_REST_SERVER` to
 `/home/pi/linux-test-lane/venv/bin/offsite-restic` and `offsite-rest-server`.

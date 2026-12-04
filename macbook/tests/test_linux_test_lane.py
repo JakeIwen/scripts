@@ -4,7 +4,7 @@ rsync's filter semantics and the VM itself are exercised by running the lane
 (`macbook/linux_test_lane/linux-test-lane test`); macOS ships openrsync, which
 does not implement the GNU rsync rules the VM applies.
 """
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -14,9 +14,9 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from macbook.linux_test_lane import cli, lima, sync
+from macbook.linux_test_lane import cli, idle, lima, sync
 from macbook.linux_test_lane.pins import PINS_FILE, parse_pins, read_pins
 from tests.run_tests_fixture import RunnerCase
 
@@ -338,6 +338,137 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli.parser().parse_args(['test', '--jobs', 'many'])
+
+
+class IdleTests(unittest.TestCase):
+    """The reaper stops the VM only after the idle window, never under a run or shell."""
+
+    START = 100_000.0
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        state = Path(temp.name)
+        paths = dict(STATE_DIR=state, LAST_USED=state / 'last-used',
+                     REAPER_LOCK=state / 'reaper.lock', REAPER_LOG=state / 'reaper.log')
+        for name, value in paths.items():
+            patcher = patch.object(idle, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.lane_lock = state / 'lock'
+        self.clock = [self.START]
+        self.after_sleep = lambda: None
+        self.info = [{'status': 'Running'}]
+        self.shell = False
+        self.stop = Mock()
+        for target, attribute, fake in ((lima, 'instance_info', self.instance_info),
+                                        (lima, 'stop', self.stop),
+                                        (idle, 'lane_shell_open', lambda: self.shell)):
+            patcher = patch.object(target, attribute, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def instance_info(self):
+        result = self.info.pop(0) if len(self.info) > 1 else self.info[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def now(self):
+        return self.clock[0]
+
+    def sleep(self, seconds):
+        self.clock[0] += seconds
+        self.after_sleep()
+
+    def reap(self):
+        with redirect_stdout(io.StringIO()):
+            return idle.reap(self.lane_lock, idle_seconds=1800, now=self.now, sleep=self.sleep)
+
+    def test_stops_running_vm_only_after_the_idle_window(self):
+        idle.mark_used(now=lambda: self.START - 600)
+        self.reap()
+        self.stop.assert_called_once_with()
+        self.assertEqual(self.clock[0], self.START + 1200)
+
+    def test_use_during_the_wait_postpones_the_stop(self):
+        idle.mark_used(now=self.now)
+        used = []
+        def use_once():
+            if not used:
+                used.append(self.clock[0])
+                idle.mark_used(now=self.now)
+        self.after_sleep = use_once
+        self.reap()
+        self.stop.assert_called_once_with()
+        self.assertEqual(self.clock[0], used[0] + 1800)
+
+    def test_open_shell_restarts_the_window_when_it_closes(self):
+        self.shell = True
+        closed_at = self.START + 300
+        def close_shell():
+            if self.clock[0] >= closed_at:
+                self.shell = False
+        self.after_sleep = close_shell
+        self.reap()
+        self.stop.assert_called_once_with()
+        self.assertGreaterEqual(self.clock[0], closed_at + 1800 - idle.POLL_SECONDS)
+
+    def test_waits_out_a_held_lane_lock(self):
+        with open(self.lane_lock, 'a') as held:
+            self.assertTrue(idle.try_lock(held))
+            self.after_sleep = held.close
+            self.reap()
+        self.stop.assert_called_once_with()
+        self.assertEqual(self.clock[0], self.START + idle.POLL_SECONDS)
+
+    def test_transient_limactl_failure_retries_instead_of_disarming(self):
+        self.info = [subprocess.CalledProcessError(1, ['limactl', 'list']), {'status': 'Running'}]
+        self.reap()
+        self.stop.assert_called_once_with()
+        self.assertEqual(self.clock[0], self.START + idle.POLL_SECONDS)
+
+    def test_stopped_vm_and_second_reaper_leave_it_alone(self):
+        self.info = [{'status': 'Stopped'}]
+        self.assertEqual(self.reap(), 0)
+        self.info = [{'status': 'Running'}]
+        idle.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with open(idle.REAPER_LOCK, 'a') as other:
+            self.assertTrue(idle.try_lock(other))
+            self.assertEqual(self.reap(), 0)
+        self.stop.assert_not_called()
+
+    def test_shell_detection_matches_this_instance_with_any_flags(self):
+        for command, expected in (('limactl shell linux-test-lane', True),
+                                  ('/opt/homebrew/bin/limactl --debug shell --workdir /x linux-test-lane', True),
+                                  ('limactl shell linux-test-lane-other', False),
+                                  ('limactl list linux-test-lane', False),
+                                  ('vim limactl shell linux-test-lane', False)):
+            with self.subTest(command=command):
+                self.assertEqual(idle.is_lane_shell(command.split()), expected)
+
+    def test_lane_commands_arm_the_reaper_before_vm_work(self):
+        args = cli.parser().parse_args(['up'])
+        with patch.object(cli, 'LOCK_FILE', self.lane_lock), patch.object(cli, 'up') as up, \
+                patch.object(subprocess, 'Popen') as popen:
+            def armed_first(*_args, **_kwargs):
+                popen.assert_called_once()
+                self.assertGreater(idle.last_used(), 0)
+            up.side_effect = armed_first
+            self.assertEqual(cli.dispatch(args, read_pins()), 0)
+        up.assert_called_once()
+        self.assertEqual(popen.call_args.args[0], [str(cli.LAUNCHER), 'reap'])
+        self.assertTrue(popen.call_args.kwargs['start_new_session'])
+        self.assertTrue(cli.LAUNCHER.exists())
+
+    def test_failed_reaper_spawn_keeps_the_lane_result(self):
+        args = cli.parser().parse_args(['test'])
+        with patch.object(cli, 'LOCK_FILE', self.lane_lock), patch.object(cli, 'up'), \
+                patch.object(cli, 'sync'), patch.object(cli, 'run_tests', return_value=7), \
+                patch.object(subprocess, 'Popen', side_effect=OSError('no fork')), \
+                redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(cli.dispatch(args, read_pins()), 7)
+        self.assertIn('could not arm the idle reaper', stderr.getvalue())
 
 
 if __name__ == '__main__':

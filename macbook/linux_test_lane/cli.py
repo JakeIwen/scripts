@@ -11,7 +11,7 @@ import sys
 import time
 
 from run_tests import repository_paths
-from . import lima
+from . import idle, lima
 from .pins import HERE, PINS_FILE, read_pins
 from .sync import (destination_command, filter_rules, git_dirs, git_mirror_command, git_state_command,
                    source_mount, synced_paths, tree_command)
@@ -21,7 +21,8 @@ PROVISION = HERE / 'provision.sh'
 REQUIREMENTS = HERE / 'requirements.txt'
 OFFSITE_INSTALLERS = (ROOT / 'pi/scripts/backup/install_restic.sh',
                       ROOT / 'synology/offsite/binaries.py')
-LOCK_FILE = Path.home() / '.local/state/linux-test-lane/lock'
+LAUNCHER = HERE / 'linux-test-lane'
+LOCK_FILE = idle.STATE_DIR / 'lock'
 STAMP_FILE = '/var/lib/linux-test-lane/provisioned'
 # The lane covers code that runs on Linux: the Pi, shared modules and the
 # Synology receiver, plus the runner and lane regressions. shared/claude-mods is excluded:
@@ -61,6 +62,22 @@ def lane_lock():
             log('waiting for another lane command to finish...')
             fcntl.flock(stream, fcntl.LOCK_EX)
         yield
+
+
+@contextmanager
+def lane_use():
+    """Hold the lane lock, record the use and arm the idle reaper before any VM work.
+
+    Arming first means a run killed by SIGTERM or SIGHUP, which skips `finally`,
+    still leaves a reaper to stop the VM it started.
+    """
+    with lane_lock():
+        idle.mark_used()
+        idle.spawn_reaper(LAUNCHER)
+        try:
+            yield
+        finally:
+            idle.mark_used()
 
 
 @contextmanager
@@ -184,8 +201,11 @@ def parser():
     test.add_argument('--timeout', type=float, help='per-command deadline in seconds')
     commands.add_parser('status', help='instance state, provisioning and VM load')
     commands.add_parser('shell', help='open a shell in the VM checkout')
-    commands.add_parser('stop', help='stop the VM (it otherwise keeps running between runs)')
+    commands.add_parser('stop', help=f'stop the VM now (it stops itself after '
+                        f'{idle.IDLE_SECONDS // 60} idle minutes)')
     commands.add_parser('destroy', help='delete the VM and its disk')
+    commands.add_parser('reap', help='wait for the lane to go idle, then stop the VM '
+                        '(up, test and shell start one)')
     return root
 
 
@@ -196,18 +216,22 @@ def dispatch(args, pins):
             return status(pins)
         if args.command == 'shell':
             checkout, _ = vm_paths(pins)
-            with lane_lock():
+            with lane_use():
                 ensure_instance(pins, timings)
             os.execvp(lima.LIMACTL, [lima.LIMACTL, 'shell', '--workdir', checkout, lima.INSTANCE])
-        with lane_lock():
-            if args.command == 'stop':
+        if args.command == 'reap':
+            return idle.reap(LOCK_FILE)
+        if args.command == 'stop':
+            with lane_lock():
                 if lima.instance_info() is not None:
                     lima.stop()
-                return 0
-            if args.command == 'destroy':
+            return 0
+        if args.command == 'destroy':
+            with lane_lock():
                 if lima.instance_info() is not None:
                     lima.delete()
-                return 0
+            return 0
+        with lane_use():
             with phase('up', timings):
                 up(pins, timings, repair=args.command == 'up' and args.repair)
             if args.command == 'up':
