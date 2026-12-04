@@ -618,7 +618,10 @@ compare it with this checkout. Deployed files may differ from the repository.
   their plist. First user: the iTerm font follower (`iterm-screen-fonts`). The
   display cab dimmer (`macbook/scripts/display_cab_dimmer.py`, LaunchAgent
   `com.jacobr.display-cab-dimmer`) dims only cab Wiz lights that are on through
-  the dashboard API and never alerts; its settings (including `enabled`) are
+  the dashboard API and never alerts: those on at a plug-in, and, while the
+  monitor stays connected, each one that comes on (from off or unavailable;
+  `cab_dimmer/light_watch.py` polls `/api/lights` every 5 s, and lights already
+  on keep their brightness); its settings (including `enabled`) are
   declaration-driven like `iterm-screen-fonts`, and it is the first automation.
   The stable script owns CLI/status wiring;
   `macbook/scripts/cab_dimmer/model.py` owns display records and plug-in rules,

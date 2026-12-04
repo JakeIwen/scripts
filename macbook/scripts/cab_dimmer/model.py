@@ -26,6 +26,14 @@ class DimOutcome(str, Enum):
 class RunTrigger(str, Enum):
     PLUG_IN = "plug-in"
     MANUAL = "manual"
+    LIGHT_ON = "light-on"
+
+
+@dataclass(frozen=True)
+class CabLight:
+    entity_id: str
+    on: bool | None  # None: the dashboard reported an unknown state
+    brightness: int | None
 
 
 @dataclass(frozen=True)
@@ -138,6 +146,11 @@ class PlugTracker:
         self._asleep = False
         self.schedule(now, max(settle_seconds, WAKE_SETTLE_SECONDS))
 
+    @property
+    def pending(self) -> bool:
+        """A display reconfiguration is waiting to settle and be checked."""
+        return self._deadline is not None
+
     def due(self, now: float) -> bool:
         return not self._asleep and self._deadline is not None and now >= self._deadline
 
@@ -157,3 +170,57 @@ class PlugTracker:
 
     def abandon_pending_check(self) -> None:
         self._deadline = None
+
+
+
+LIGHT_ON_ATTEMPTS = 3
+
+
+class LightOnTracker:
+    """Pick the cab lights that came on since the previous reading.
+
+    The first reading (after the monitor connects, the agent starts or wakes,
+    dimming is re-enabled or a plug-in dim) is only a baseline, so a light already
+    on keeps whatever brightness Jacob gave it. A light counts as coming on when a
+    reading shows it on after one that showed it off or unavailable. A light
+    missing from a reading, or whose state is unknown (on is None), keeps its last
+    known state: neither says anything about its power.
+
+    A failed dim is retried on the next readings while the light stays on at the
+    brightness it had when the dim failed, at most LIGHT_ON_ATTEMPTS attempts per
+    time it comes on. Any other brightness means someone (or a write whose reply
+    was lost) changed it, so the retry is dropped.
+    """
+
+    def __init__(self):
+        self._on: dict[str, bool] | None = None
+        self._retries: dict[str, tuple[int, int | None]] = {}  # failures, brightness seen
+
+    def reset(self) -> None:
+        self._on = None
+        self._retries = {}
+
+    def observe(self, lights: list[CabLight]) -> list[CabLight]:
+        known = [light for light in lights if light.on is not None]
+        if self._on is None:
+            self._on = {light.entity_id: light.on for light in known}
+            return []
+        picked = []
+        for light in known:
+            was_on = self._on.get(light.entity_id)
+            self._on[light.entity_id] = light.on
+            if not light.on:
+                self._retries.pop(light.entity_id, None)
+            elif was_on is False:
+                picked.append(light)
+            elif light.entity_id in self._retries:
+                failures, seen = self._retries[light.entity_id]
+                if light.brightness == seen and failures < LIGHT_ON_ATTEMPTS:
+                    picked.append(light)
+                else:
+                    del self._retries[light.entity_id]
+        return picked
+
+    def dim_failed(self, light: CabLight) -> None:
+        failures = self._retries.get(light.entity_id, (0, None))[0] + 1
+        self._retries[light.entity_id] = (failures, light.brightness)

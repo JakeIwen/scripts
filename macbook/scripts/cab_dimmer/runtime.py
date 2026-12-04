@@ -67,7 +67,7 @@ def initial_displays(online_displays, logger, *, sleep=time.sleep,
         sleep(retry_seconds)
 
 
-def _observe_sleep(tracker, runtime):
+def _observe_sleep(tracker, runtime, light_watch):
     """Pause plug-in checks across system sleep; return what to unregister."""
     from AppKit import NSWorkspace
     from Foundation import NSObject
@@ -75,6 +75,7 @@ def _observe_sleep(tracker, runtime):
     class WorkspaceObserver(NSObject):
         def sleep_(self, _notification):
             tracker.will_sleep()
+            light_watch.reset()
 
         def wake_(self, _notification):
             tracker.did_wake(time.monotonic(), runtime["settle_seconds"])
@@ -89,7 +90,7 @@ def _observe_sleep(tracker, runtime):
 
 
 def watch(*, online_displays, matching_snapshot, matching_monitor_names,
-          update_state, handle_plug_in, logger):
+          update_state, handle_plug_in, light_watch, logger):
     import Quartz
 
     reloader = tool_settings.Reloader(TOOL)
@@ -98,6 +99,7 @@ def watch(*, online_displays, matching_snapshot, matching_monitor_names,
     initial_snapshot = matching_snapshot(baseline_displays)
     monitors = matching_monitor_names(baseline_displays)
     tracker = PlugTracker(initial_snapshot)
+    connected = bool(initial_snapshot)
     runtime = {"settle_seconds": float(settings["settle_seconds"])}
     started_at = time.time()
     update_state({"agent": {"pid": os.getpid(), "started_at": started_at},
@@ -108,7 +110,7 @@ def watch(*, online_displays, matching_snapshot, matching_monitor_names,
             return
         tracker.schedule(time.monotonic(), runtime["settle_seconds"])
 
-    observer, notifications = _observe_sleep(tracker, runtime)
+    observer, notifications = _observe_sleep(tracker, runtime, light_watch)
     callback_error = Quartz.CGDisplayRegisterReconfigurationCallback(reconfigured, None)
     if callback_error != 0:
         notifications.removeObserver_(observer)
@@ -124,6 +126,10 @@ def watch(*, online_displays, matching_snapshot, matching_monitor_names,
             settings, ignored_error = _reload_settings(reloader, settings, ignored_error, logger)
             runtime["settle_seconds"] = float(settings["settle_seconds"])
             now = time.monotonic()
+            # Only a settled, reliable reading showing the monitor authorizes light writes.
+            active = connected and not tracker.pending and not tracker.asleep
+            light_watch.tick(now, active=active and bool(settings["enabled"]),
+                             brightness=int(settings["brightness"]))
             fallback = now >= next_poll
             if not tracker.due(now) and not fallback:
                 continue
@@ -138,15 +144,18 @@ def watch(*, online_displays, matching_snapshot, matching_monitor_names,
             except Exception as error:
                 # The baseline stays put; the next fallback poll compares again.
                 tracker.abandon_pending_check()
+                connected = False
                 skips.skipped(f"display check skipped: {type(error).__name__}: {error}")
                 continue
             skips.recovered()
             plugged_in = tracker.evaluate(snapshot, now, fallback=fallback)
+            connected = bool(snapshot)
             if current_monitors != monitors:
                 monitors = current_monitors
                 update_state({"monitors": monitors, "monitors_at": time.time()})
             if plugged_in:
                 handle_plug_in(settings)
+                light_watch.reset()  # lights on now were just dimmed; take a fresh baseline
     finally:
         Quartz.CGDisplayRemoveReconfigurationCallback(reconfigured, None)
         notifications.removeObserver_(observer)

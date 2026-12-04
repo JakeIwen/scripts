@@ -4,11 +4,13 @@ from urllib import parse
 
 from van_dashboard_http import DASHBOARD_URL, DashboardError, dashboard_json
 
-from .model import DimOutcome, DimResult
+from .model import CabLight, DimOutcome, DimResult
 
 DASHBOARD_URL_ENV = "DISPLAY_CAB_DIMMER_DASHBOARD_URL"
 CAB_GROUP = "cab"
 HTTP_TIMEOUT_SECONDS = 8.0
+# "unavailable" counts as off: a Wiz bulb whose power was cut reads unavailable.
+_KNOWN_STATES = {"on": True, "off": False, "unavailable": False}
 
 
 def _cab_lights(payload: dict) -> list[dict]:
@@ -25,6 +27,32 @@ def _cab_lights(payload: dict) -> list[dict]:
                 raise DashboardError("cab lights response is invalid")
             return lights
     raise DashboardError("cab light group is unavailable")
+
+
+def _base(dashboard_url: str | None) -> str:
+    return (dashboard_url or os.environ.get(DASHBOARD_URL_ENV, DASHBOARD_URL)).rstrip("/")
+
+
+def read_cab_lights(*, dashboard_url: str | None = None,
+                    timeout: float = HTTP_TIMEOUT_SECONDS) -> list[CabLight]:
+    """Cab lights with an entity id; on/off/unavailable are known, other states unknown."""
+    lights = []
+    for light in _cab_lights(dashboard_json(f"{_base(dashboard_url)}/api/lights", timeout=timeout)):
+        if not isinstance(light, dict):
+            continue
+        entity_id = light.get("entity_id")
+        if not isinstance(entity_id, str) or not entity_id:
+            continue
+        brightness = light.get("brightness")
+        lights.append(CabLight(entity_id, _KNOWN_STATES.get(light.get("state")),
+                               brightness if type(brightness) is int else None))
+    return lights
+
+
+def set_light_brightness(entity_id: str, brightness: int, *, dashboard_url: str | None = None,
+                         timeout: float = HTTP_TIMEOUT_SECONDS) -> None:
+    body = parse.urlencode({"entity": entity_id, "brightness": brightness}).encode("ascii")
+    dashboard_json(f"{_base(dashboard_url)}/api/lights/brightness", data=body, timeout=timeout)
 
 
 def dim_cab_lights(brightness: int, *, dashboard_url: str | None = None,
