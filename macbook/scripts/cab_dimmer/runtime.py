@@ -67,11 +67,30 @@ def initial_displays(online_displays, logger, *, sleep=time.sleep,
         sleep(retry_seconds)
 
 
+def _observe_sleep(tracker, runtime):
+    """Pause plug-in checks across system sleep; return what to unregister."""
+    from AppKit import NSWorkspace
+    from Foundation import NSObject
+
+    class WorkspaceObserver(NSObject):
+        def sleep_(self, _notification):
+            tracker.will_sleep()
+
+        def wake_(self, _notification):
+            tracker.did_wake(time.monotonic(), runtime["settle_seconds"])
+
+    observer = WorkspaceObserver.alloc().init()
+    notifications = NSWorkspace.sharedWorkspace().notificationCenter()
+    notifications.addObserver_selector_name_object_(
+        observer, "sleep:", "NSWorkspaceWillSleepNotification", None)
+    notifications.addObserver_selector_name_object_(
+        observer, "wake:", "NSWorkspaceDidWakeNotification", None)
+    return observer, notifications
+
+
 def watch(*, online_displays, matching_snapshot, matching_monitor_names,
           update_state, handle_plug_in, logger):
     import Quartz
-    from AppKit import NSWorkspace
-    from Foundation import NSObject
 
     reloader = tool_settings.Reloader(TOOL)
     settings = reloader.poll().values
@@ -89,19 +108,7 @@ def watch(*, online_displays, matching_snapshot, matching_monitor_names,
             return
         tracker.schedule(time.monotonic(), runtime["settle_seconds"])
 
-    class WorkspaceObserver(NSObject):
-        def sleep_(self, _notification):
-            tracker.will_sleep()
-
-        def wake_(self, _notification):
-            tracker.did_wake(time.monotonic(), runtime["settle_seconds"])
-
-    observer = WorkspaceObserver.alloc().init()
-    notifications = NSWorkspace.sharedWorkspace().notificationCenter()
-    notifications.addObserver_selector_name_object_(
-        observer, "sleep:", "NSWorkspaceWillSleepNotification", None)
-    notifications.addObserver_selector_name_object_(
-        observer, "wake:", "NSWorkspaceDidWakeNotification", None)
+    observer, notifications = _observe_sleep(tracker, runtime)
     callback_error = Quartz.CGDisplayRegisterReconfigurationCallback(reconfigured, None)
     if callback_error != 0:
         notifications.removeObserver_(observer)
