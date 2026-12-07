@@ -3,6 +3,11 @@
 # The last valid snapshot is replaced atomically; any failure leaves it intact.
 set -euo pipefail
 . /home/pi/scripts/backup/backup_conf.sh
+# A revision using the older deploy plan can restore the old configuration
+# without replacing this exporter.
+unreachable_stamp=${UBNT_BACKUP_UNREACHABLE_STAMP:-$STAMP_DIR/ubnt_unreachable_since}
+failed_stamp=${UBNT_BACKUP_FAILED_STAMP:-$STAMP_DIR/ubnt_export_failed}
+unreachable_status=${UBNT_BACKUP_UNREACHABLE_STATUS:-75}
 
 log() { echo "[$(date '+%F %T')] UBNT backup: $*"; }
 fail() { log "ERROR: $1" >&2; exit 1; }
@@ -14,13 +19,22 @@ umask 077
 exec 8<"$UBNT_SNAPSHOT_DIR"
 /usr/bin/flock -n 8 || fail "another antenna export is active or the export lock is unavailable"
 
-unreachable_since=
-if [[ -f "$UBNT_BACKUP_UNREACHABLE_STAMP" && -r "$UBNT_BACKUP_UNREACHABLE_STAMP" ]]; then
-	unreachable_since=$(<"$UBNT_BACKUP_UNREACHABLE_STAMP") || unreachable_since=
+# Block suppression before attempting the export so an interrupted attempt
+# cannot hide a stale backup. A timeout clears only its own pending blocker;
+# only a verified export can clear one left by an earlier failure.
+prior_failure=0
+if [[ -e "$failed_stamp" || -L "$failed_stamp" ]]; then
+	prior_failure=1
+elif ! (set -C; : > "$failed_stamp"); then
+	/bin/rm -f -- "$unreachable_stamp" || true
+	fail "could not record that the antenna export started"
 fi
-# During an attempt, after an interruption, or after a different failure, the
-# previous connection failure is no longer evidence for suppressing alerts.
-/bin/rm -f -- "$UBNT_BACKUP_UNREACHABLE_STAMP" || fail "could not clear old unreachable evidence"
+
+unreachable_since=
+if [[ -f "$unreachable_stamp" && ! -L "$unreachable_stamp" && -r "$unreachable_stamp" ]]; then
+	unreachable_since=$(<"$unreachable_stamp") || unreachable_since=
+fi
+/bin/rm -f -- "$unreachable_stamp" || fail "could not clear old unreachable evidence"
 
 for required_file in "$UBNT_BACKUP_KEY" "$UBNT_BACKUP_KNOWN_HOSTS"; do
 	[ -r "$required_file" ] || fail "required SSH file is unreadable: $required_file"
@@ -94,13 +108,16 @@ if (( rc != 0 )); then
 		if ! [[ "$unreachable_since" =~ ^[1-9][0-9]{0,11}$ ]] || (( unreachable_since > attempt_time )); then
 			unreachable_since=$attempt_time
 		fi
-		stamp_tmp=$(/usr/bin/mktemp "$UBNT_BACKUP_UNREACHABLE_STAMP.XXXXXX") \
+		stamp_tmp=$(/usr/bin/mktemp "$unreachable_stamp.XXXXXX") \
 			|| fail "could not create unreachable stamp workspace"
 		printf '%s\n' "$unreachable_since" > "$stamp_tmp" &&
-			/bin/mv -f -- "$stamp_tmp" "$UBNT_BACKUP_UNREACHABLE_STAMP" \
+			/bin/mv -f -- "$stamp_tmp" "$unreachable_stamp" \
 			|| fail "could not record antenna unreachable evidence"
+		if (( ! prior_failure )); then
+			/bin/rm -f -- "$failed_stamp" || fail "could not clear the pending export marker"
+		fi
 		log "antenna unreachable; keeping the last valid snapshot"
-		exit "$UBNT_BACKUP_UNREACHABLE_STATUS"
+		exit "$unreachable_status"
 	fi
 	fail "device export failed with status $rc; keeping the last valid snapshot"
 fi
@@ -154,5 +171,6 @@ profile_count=$(/usr/bin/awk '
 /bin/chmod 0600 "$incoming"
 /bin/mv -f "$incoming" "$UBNT_SNAPSHOT_FILE"
 /bin/date '+%F %T' > "$UBNT_BACKUP_STAMP"
+/bin/rm -f -- "$failed_stamp" || fail "could not clear the antenna export failure marker"
 snapshot_size=$(/usr/bin/du -h "$UBNT_SNAPSHOT_FILE" | /usr/bin/cut -f1)
 log "saved and verified $profile_count profiles in $UBNT_SNAPSHOT_FILE ($snapshot_size)"

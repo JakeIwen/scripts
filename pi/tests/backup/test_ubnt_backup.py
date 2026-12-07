@@ -22,12 +22,13 @@ class UbntBackupTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        self.snapshot = self.root / 'ubnt' / 'latest.tar.gz'
+        self.snapshot = self.root / 'ubnt' / 'ubnt-persistent-latest.tar.gz'
         self.snapshot.parent.mkdir()
         self.snapshot.write_bytes(b'last verified snapshot')
         self.good = self.root / 'ubnt_ok'
         self.good.write_text('last verified stamp\n')
         self.unreachable = self.root / 'ubnt_unreachable_since'
+        self.failed = self.root / 'ubnt_export_failed'
         self.tar = self.root / 'device.tar.gz'
         self.notify_log = self.root / 'ntfy.log'
         self.now = 1796650000
@@ -56,7 +57,8 @@ class UbntBackupTests(unittest.TestCase):
         config = self.root / 'backup_conf.sh'
         values = {'UBNT_SNAPSHOT_DIR': self.snapshot.parent, 'UBNT_SNAPSHOT_FILE': self.snapshot,
                   'UBNT_BACKUP_STAMP': self.good, 'UBNT_BACKUP_UNREACHABLE_STAMP': self.unreachable,
-                  'UBNT_BACKUP_UNREACHABLE_STATUS': 75, 'UBNT_BACKUP_HOST': 'ubnt@fixture',
+                  'UBNT_BACKUP_FAILED_STAMP': self.failed, 'UBNT_BACKUP_UNREACHABLE_STATUS': 75,
+                  'UBNT_BACKUP_HOST': 'ubnt@fixture',
                   'UBNT_BACKUP_KEY': self.root / 'key', 'UBNT_BACKUP_KNOWN_HOSTS': self.root / 'known_hosts',
                   'UBNT_BACKUP_MAX_BYTES': 16 * 1024 * 1024, 'STAMP_DIR': self.root,
                   'IGNITION_FLAG': self.root / 'ignition', 'SNAP_DIR': self.root / 'saved',
@@ -140,6 +142,7 @@ exit "$FIXTURE_SSH_RC"''')
                               timeout=30)
 
     def test_connection_errors_keep_snapshot_and_original_unreachable_time(self):
+        old_observation = self.good.stat().st_mtime - 48 * 3600
         for offset, error in enumerate(('Connection timed out', 'No route to host',
                                         'Connection refused', 'Network is unreachable')):
             with self.subTest(error=error):
@@ -148,6 +151,9 @@ exit "$FIXTURE_SSH_RC"''')
                 self.assertEqual(result.returncode, 75, result.stderr)
                 self.assertIn(error, result.stderr)
                 self.assertEqual(self.unreachable.read_text(), f'{self.now}\n')
+                self.assertFalse(self.failed.exists())
+                self.assertGreater(self.unreachable.stat().st_mtime, old_observation)
+                os.utime(self.unreachable, (old_observation, old_observation))
                 self.assertEqual(self.good.read_text(), 'last verified stamp\n')
                 self.assertEqual(self.snapshot.read_bytes(), b'last verified snapshot')
 
@@ -163,7 +169,58 @@ exit "$FIXTURE_SSH_RC"''')
                 result = self.run_script(self.exporter, rc, log, stderr)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertFalse(self.unreachable.exists())
+                self.assertTrue(self.failed.exists())
                 self.assertEqual(self.snapshot.read_bytes(), b'last verified snapshot')
+
+    def test_timeout_cannot_erase_a_failure_since_the_last_verified_export(self):
+        timeout_message = CONNECT_ERROR + 'Connection timed out\r\n'
+        for status, diagnostic in ((255, 'Permission denied (publickey).\n'),
+                                   (255, 'Host key verification failed.\n'), (0, '')):
+            with self.subTest(diagnostic=diagnostic):
+                self.make_device_archive()
+                good = self.run_script(self.exporter, 0)
+                self.assertEqual(good.returncode, 0, good.stderr)
+                self.assertFalse(self.failed.exists())
+                if status == 0:
+                    self.tar.write_bytes(b'corrupt export')
+                failure = self.run_script(self.exporter, status, diagnostic)
+                self.assertEqual(failure.returncode, 1, failure.stderr)
+                timeout = self.run_script(self.exporter, 255, timeout_message)
+                self.assertEqual(timeout.returncode, 75, timeout.stderr)
+                self.assertTrue(self.failed.exists())
+                self.assertEqual(self.unreachable.read_text(), f'{self.now}\n')
+
+        self.make_device_archive()
+        success = self.run_script(self.exporter, 0)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        timeout = self.run_script(self.exporter, 255, timeout_message)
+        self.assertEqual(timeout.returncode, 75, timeout.stderr)
+        self.assertFalse(self.failed.exists())
+
+    def test_exporter_can_run_after_a_rollback_to_the_pre_ubnt_contract_config(self):
+        # Pin the actual Git revision before the guarded cohort owned the exporter.
+        old_config = subprocess.check_output(['/usr/bin/git', '-C', str(BACKUP), 'show',
+                                              '490c85df:pi/scripts/backup/backup_conf.sh'], text=True)
+        for original, replacement in {
+            '/home/pi/backups/stamps': str(self.root),
+            '/home/pi/backups/snapshots': str(self.root),
+            '/home/pi/.ssh/id_rsa': str(self.root / 'key'),
+            '/home/pi/.ssh/known_hosts': str(self.root / 'known_hosts'),
+            '. "$BACKUP_CONF_DIR/backup_deploy_state.sh" || return 1': ':',
+            '. "$BACKUP_CONF_DIR/backup_locks.sh"': ':',
+            '/etc/vanpi-backup-settings.json': str(self.root / 'unused-settings.json'),
+            '/home/pi/': str(self.root) + '/',
+        }.items():
+            old_config = old_config.replace(original, replacement)
+        self.config.write_text(old_config)
+        timeout = self.run_script(self.exporter, 255, CONNECT_ERROR + 'Connection timed out\r\n')
+        self.assertEqual(timeout.returncode, 75, timeout.stderr)
+        self.assertEqual(self.unreachable.read_text(), f'{self.now}\n')
+        self.assertFalse(self.failed.exists())
+        success = self.run_script(self.exporter, 0)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertFalse(self.unreachable.exists())
+        self.assertEqual(self.snapshot.read_bytes(), self.tar.read_bytes())
 
     def test_verified_export_clears_unreachable_evidence(self):
         self.unreachable.write_text(f'{self.now}\n')
@@ -174,6 +231,9 @@ exit "$FIXTURE_SSH_RC"''')
         self.assertEqual(self.snapshot.read_bytes(), self.tar.read_bytes())
 
     def test_borg_alerts_on_auth_failure_not_confirmed_unreachability(self):
+        # Also exercise the caller's status fallback under an older configuration.
+        self.config.write_text('\n'.join(line for line in self.config.read_text().splitlines()
+                                         if not line.startswith('UBNT_BACKUP_UNREACHABLE_STATUS=')) + '\n')
         result = self.run_script(self.borg, 255, CONNECT_ERROR + 'Connection refused\r\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('UBNT unreachable; keeping the last valid snapshot', result.stdout)

@@ -52,13 +52,17 @@ OpenWrt snapshots.
 
 `ubnt_unreachable_since`, beside `ubnt_ok` in `/home/pi/backups/stamps/`,
 records the first failed connection in the current sequence of unreachable
-attempts. It exists only when the most recent attempt confirmed unreachability;
-a successful or otherwise failed pull clears it.
+attempts. Its modification time records the latest confirmed failure to connect.
+`ubnt_export_failed` blocks the stale-alert exception during an export and
+retains evidence of any non-connection failure or interrupted attempt, even
+if a later attempt is unreachable. Only a verified export clears that evidence.
 
 `backup_watchdog.sh` reports a missing verified export or one older than
-`UBNT_BACKUP_STALE_HOURS`. If the export is stale and the unreachable stamp
-is valid and at or after the last verified export, the watchdog shows the
-unreachable-since date in its status without alerting for UBNT staleness.
+`UBNT_BACKUP_STALE_HOURS`. For a stale export it shows the unreachable-since
+date without alerting only if the streak began at or after the last verified
+export, no subsequent attempt failed for another reason, and the antenna was
+confirmed unreachable within 36 hours. This allows a late nightly run without
+letting a missed night indefinitely conceal a stale backup.
 
 Both guarded cloud backup installers ship the export together with the Borg
 caller, watchdog, and shared configuration.

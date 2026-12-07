@@ -254,7 +254,7 @@ if run /home/pi/scripts/backup/ubnt_backup.sh; then
   log "UBNT persistent snapshot verified"
 else
   rc=$?
-  if (( rc == UBNT_BACKUP_UNREACHABLE_STATUS )); then
+  if [[ "$rc" == "${UBNT_BACKUP_UNREACHABLE_STATUS:-75}" ]]; then
     log "UBNT unreachable; keeping the last valid snapshot"
   else
     notify "vanpi backup" \

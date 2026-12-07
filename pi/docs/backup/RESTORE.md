@@ -233,9 +233,11 @@ resumed on retry and is never treated as a completed restore point.
 
 `backup_watchdog.sh` (daily root cron) sends ntfy alerts when: no successful Borg
 or EXFAT512 snapshot exists within 48h, the `hdd1tb` target is absent, no
-verified OpenWrt or UBNT snapshot exists or either is stale, a clone exceeds 2×
-its interval, a card was never cloned, bigboi is unmounted, or free space <
-100GB. It also warns before root usage outgrows the bootable clone cards.
+verified OpenWrt or UBNT snapshot exists, either is stale (see the
+[unreachable UBNT exception](../../scripts/backup/UBNT_BACKUP.md#schedule-and-monitoring)),
+a clone exceeds 2× its interval, a card was never cloned, bigboi is unmounted,
+or free space is below 100GB.
+The watchdog also warns before root usage outgrows the bootable clone cards.
 Configure their nominal capacity from the Backups pane using the
 32/64/128/256GB selector. The dashboard stores that validated selection in
 `/home/pi/backups/clone_card_nominal_gb`; `CLONE_CARD_NOMINAL_GB` in

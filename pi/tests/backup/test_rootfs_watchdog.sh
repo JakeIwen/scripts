@@ -184,7 +184,6 @@ OPENWRT_BACKUP_STAMP=$test_root/no-openwrt-stamp
 OPENWRT_BACKUP_STALE_HOURS=72
 UBNT_SNAPSHOT_FILE=$test_root/ubnt-snapshot
 UBNT_BACKUP_STAMP=$test_root/ubnt-ok
-UBNT_BACKUP_UNREACHABLE_STAMP=$test_root/ubnt-unreachable-since
 UBNT_BACKUP_STALE_HOURS=72
 CLONE_TARGETS=(fixture-clone:7)
 CLONE_STALE_FACTOR=2
@@ -221,8 +220,17 @@ exit 1
 EOF
 cat > "$fake_bin/stat" <<'EOF'
 #!/bin/bash
-[[ $1 == -c && $2 == %Y && $3 == */ubnt-ok ]] || exit 1
-printf '%s\n' "$TEST_UBNT_GOOD_EPOCH"
+[[ $1 == -c && $2 == %Y ]] || exit 1
+case "$3" in
+  */ubnt-ok) printf '%s\n' "$TEST_UBNT_GOOD_EPOCH" ;;
+  */ubnt_unreachable_since)
+    if [[ $(uname -s) == Darwin ]]; then
+      exec /usr/bin/stat -f %m "$3"
+    else
+      exec /usr/bin/stat "$@"
+    fi ;;
+  *) exit 1 ;;
+esac
 EOF
 cat > "$fake_bin/date" <<'EOF'
 #!/bin/bash
@@ -261,7 +269,16 @@ grep -Fq "$expected_context" "$message_file" ||
 
 # Suppression requires both a verified export and valid evidence that the last
 # attempt was unreachable. Missing, invalid and contradictory records alert.
-printf '%s\n' "$((TEST_UBNT_GOOD_EPOCH + 1))" > "$test_root/ubnt-unreachable-since"
+unreachable_stamp="$test_root/watchdog-stamps/ubnt_unreachable_since"
+failed_stamp="$test_root/watchdog-stamps/ubnt_export_failed"
+set_ubnt_observed() {
+  local time_text
+  time_text=$(TZ=UTC "$fake_bin/date" -d "@$1" '+%Y%m%d%H%M.%S') || fail 'could not format fixture observation time'
+  TZ=UTC touch -t "$time_text" "$unreachable_stamp" || fail 'could not set fixture observation time'
+}
+stale_ubnt='last good UBNT snapshot was 96h ago (limit 72h)'
+printf '%s\n' "$((TEST_UBNT_GOOD_EPOCH + 1))" > "$unreachable_stamp"
+set_ubnt_observed "$TEST_WATCHDOG_NOW"
 run_watchdog
 grep -Fq 'no verified UBNT snapshot recorded yet' "$message_file" ||
   fail 'unreachability suppressed the missing UBNT snapshot alert'
@@ -275,15 +292,27 @@ if grep -Fq 'last good UBNT snapshot' "$message_file"; then
   fail 'watchdog alerted on UBNT staleness while the latest attempt was unreachable'
 fi
 
+# Keep the same contents as the successful case; only the last observation ages.
+set_ubnt_observed "$((TEST_WATCHDOG_NOW - 36 * 3600 - 1))"
+run_watchdog
+grep -Fq "$stale_ubnt" "$message_file" || fail 'watchdog suppressed UBNT staleness with an expired observation'
+
+set_ubnt_observed "$TEST_WATCHDOG_NOW"
+: > "$failed_stamp"
+run_watchdog
+grep -Fq "$stale_ubnt" "$message_file" || fail 'recent timeout concealed an intervening export failure'
+rm -f "$failed_stamp"
+
 for invalid in invalid "$((TEST_UBNT_GOOD_EPOCH - 1))" "$((TEST_WATCHDOG_NOW + 1))"; do
-  printf '%s\n' "$invalid" > "$test_root/ubnt-unreachable-since"
+  printf '%s\n' "$invalid" > "$unreachable_stamp"
+  set_ubnt_observed "$TEST_WATCHDOG_NOW"
   run_watchdog
-  grep -Fq 'last good UBNT snapshot was 96h ago (limit 72h)' "$message_file" ||
+  grep -Fq "$stale_ubnt" "$message_file" ||
     fail "watchdog suppressed UBNT staleness with invalid evidence: $invalid"
 done
-rm -f "$test_root/ubnt-unreachable-since"
+rm -f "$unreachable_stamp"
 run_watchdog
-grep -Fq 'last good UBNT snapshot was 96h ago (limit 72h)' "$message_file" ||
+grep -Fq "$stale_ubnt" "$message_file" ||
   fail 'watchdog suppressed UBNT staleness without unreachable evidence'
 
 echo "PASS: rootfs growth, budgets, history, and alert context"

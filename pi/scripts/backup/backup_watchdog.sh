@@ -68,10 +68,16 @@ if [[ -s "$UBNT_SNAPSHOT_FILE" && -f "$UBNT_BACKUP_STAMP" && -r "$UBNT_BACKUP_ST
   age_h=$(( (now - ubnt_last_good) / 3600 ))
   status+="ubnt: ${age_h}h ago"
   if (( age_h > UBNT_BACKUP_STALE_HOURS )); then
-    unreachable_stamp=${UBNT_BACKUP_UNREACHABLE_STAMP:-}
-    if [[ -f "$unreachable_stamp" && -r "$unreachable_stamp" ]] &&
+    unreachable_stamp=${UBNT_BACKUP_UNREACHABLE_STAMP:-$STAMP_DIR/ubnt_unreachable_since}
+    failed_stamp=${UBNT_BACKUP_FAILED_STAMP:-$STAMP_DIR/ubnt_export_failed}
+    # The export is nightly; 36 hours allows a late run but expires the
+    # exception if a night's export is missed.
+    if [[ -f "$unreachable_stamp" && ! -L "$unreachable_stamp" && -r "$unreachable_stamp" ]] &&
        unreachable_since=$(<"$unreachable_stamp") && [[ "$unreachable_since" =~ ^[1-9][0-9]{0,11}$ ]] &&
-       (( unreachable_since >= ubnt_last_good && unreachable_since <= now )) &&
+       unreachable_seen=$(stat -c %Y "$unreachable_stamp") && [[ "$unreachable_seen" =~ ^[1-9][0-9]{0,11}$ ]] &&
+       (( ubnt_last_good <= unreachable_since && unreachable_since <= unreachable_seen &&
+          unreachable_seen <= now && now - unreachable_seen <= 36 * 3600 )) &&
+       [[ ! -e "$failed_stamp" && ! -L "$failed_stamp" ]] &&
        unreachable_date=$(date -d "@$unreachable_since" '+%F %T'); then
       status+=" (unreachable since $unreachable_date)"
     else
