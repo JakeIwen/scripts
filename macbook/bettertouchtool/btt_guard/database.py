@@ -10,7 +10,7 @@ import sqlite3
 import time
 from typing import Any
 
-from ..btt_common import MEDIA, TRASH, connect, current_database
+from ..btt_common import MEDIA, TRASH, app_scopes, connect, current_database, entity_ids
 from .model import ConfigSnapshot, Finding, FindingKind, RecordState, SCHEMA_VERSION
 
 REQUIRED_COLUMNS = {
@@ -351,65 +351,6 @@ def _action_ranks(rows: list[sqlite3.Row]) -> dict[int, int]:
     return ranks
 
 
-def _quoted_identifier(value: str) -> str:
-    if not re.fullmatch(r'[A-Z0-9_]+', value):
-        raise ValueError('Unsupported BTT relationship schema identifier.')
-    return '"'+value+'"'
-
-
-def _relationship_entity(column: str) -> int | None:
-    match = re.match(r'^Z_(\d+)', column)
-    return int(match.group(1)) if match else None
-
-
-def _entity_ids(connection: sqlite3.Connection) -> dict[str, int]:
-    metadata_columns = {row['name'] for row in connection.execute('PRAGMA table_info(Z_PRIMARYKEY)')}
-    if not {'Z_ENT', 'Z_NAME'} <= metadata_columns:
-        raise ValueError('Unsupported BTT app-scope metadata schema.')
-    entities = {str(row['Z_NAME']).upper(): int(row['Z_ENT'])
-                for row in connection.execute('SELECT Z_ENT,Z_NAME FROM Z_PRIMARYKEY')}
-    if 'APP' not in entities or 'GESTURE' not in entities:
-        raise ValueError('Unsupported BTT app/gesture entity metadata.')
-    return entities
-
-
-def _app_relationship(connection: sqlite3.Connection, entities: dict[str, int]) -> tuple[str, str, str]:
-    candidates = []
-    for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'"):
-        table = row['name']
-        if 'APPS' not in table or 'GESTURES' not in table:
-            continue
-        columns = [item['name'] for item in
-                   connection.execute('PRAGMA table_info('+_quoted_identifier(table)+')')]
-        app = [name for name in columns if _relationship_entity(name) == entities['APP']]
-        gesture = [name for name in columns if _relationship_entity(name) == entities['GESTURE']]
-        if len(columns) == 2 and len(app) == 1 and len(gesture) == 1:
-            candidates.append((table, app[0], gesture[0]))
-    if len(candidates) != 1:
-        raise ValueError('Unsupported or ambiguous BTT app-scope relationship schema.')
-    return candidates[0]
-
-
-def _app_scopes(connection: sqlite3.Connection, entities: dict[str, int]) -> dict[int, list[str]]:
-    table, app_column, trigger_column = _app_relationship(connection, entities)
-    table_q, app_q, trigger_q = map(_quoted_identifier, (table, app_column, trigger_column))
-    invalid = connection.execute(f'''SELECT COUNT(*) FROM {table_q} relationship
-        LEFT JOIN ZBTTBASEENTITY app ON app.Z_PK=relationship.{app_q}
-        LEFT JOIN ZBTTBASEENTITY trigger ON trigger.Z_PK=relationship.{trigger_q}
-        WHERE app.Z_PK IS NULL OR trigger.Z_PK IS NULL OR app.Z_ENT<>(
-            SELECT Z_ENT FROM Z_PRIMARYKEY WHERE UPPER(Z_NAME)='APP')
-        OR trigger.Z_ENT<>(SELECT Z_ENT FROM Z_PRIMARYKEY WHERE UPPER(Z_NAME)='GESTURE')
-        OR app.ZBUNDLEIDENTIFIER IS NULL OR app.ZBUNDLEIDENTIFIER='' ''').fetchone()[0]
-    if invalid:
-        raise ValueError('Invalid BTT app-scope relationship data.')
-    scopes: dict[int, set[str]] = {}
-    for row in connection.execute(f'''SELECT relationship.{trigger_q} trigger_pk,
-            app.ZBUNDLEIDENTIFIER bundle FROM {table_q} relationship
-            JOIN ZBTTBASEENTITY app ON app.Z_PK=relationship.{app_q}'''):
-        scopes.setdefault(int(row['trigger_pk']), set()).add(row['bundle'])
-    return {pk: sorted(bundles) for pk, bundles in scopes.items()}
-
-
 def _read_rows(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     columns = {row['name'] for row in connection.execute('PRAGMA table_info(ZBTTBASEENTITY)')}
     missing = REQUIRED_COLUMNS - columns
@@ -448,15 +389,15 @@ def read_snapshot(
             by_uuid = {row['ZUNIQUEIDENTIFIER']: row for row in rows if row['ZUNIQUEIDENTIFIER']}
             by_pk = {row['Z_PK']: row for row in rows}
             action_ranks = _action_ranks(rows)
-            entities = _entity_ids(connection)
-            app_scopes = _app_scopes(connection, entities)
+            entities = entity_ids(connection)
+            scopes = app_scopes(connection, entities)
             selected, effective_ids, findings = _select_graph(requested_roots, rows, by_uuid)
             findings.extend(_unassigned_findings(effective_ids, rows))
-            watched, scope_findings = _watched_triggers(rows, entities['GESTURE'], app_scopes)
+            watched, scope_findings = _watched_triggers(rows, entities['GESTURE'], scopes)
             selected |= _descendants(watched, rows)
             findings.extend(scope_findings)
             selected.update(by_uuid[uuid]['Z_PK'] for uuid in requested_ids if uuid in by_uuid)
-            records = {row['ZUNIQUEIDENTIFIER']: _record(row, by_pk, action_ranks, app_scopes) for row in rows
+            records = {row['ZUNIQUEIDENTIFIER']: _record(row, by_pk, action_ranks, scopes) for row in rows
                        if row['Z_PK'] in selected}
             preset_ids = ({record['preset'] for record in records.values() if record['preset']}
                           | requested_presets)

@@ -38,7 +38,8 @@ def inspect(database, plan):
     print(f"{state:9s} {plan[0]['BTTGestureNotes']} ({TRIGGER})")
     if record:
         errors = triggers.saved_errors(database, plan, int(state == 'enabled'))
-        print('saved     ' + ('; '.join(errors) if errors else 'key, action, condition presence and enabled state verified'))
+        print('saved     ' + ('; '.join(errors) if errors else
+                              'application scope, key, action, condition presence and enabled state verified'))
     for uid in triggers.conflicts(database, plan):
         print('conflict  another enabled shortcut uses F16: ' + uid)
 
@@ -59,8 +60,7 @@ def main(argv=None):
         print('Verified saved Van TV key.' if touched else 'Van TV key already installed, saved and enabled.')
     elif args.disable:
         touched = triggers.set_enabled(plan, 0)
-        if TRIGGER in records(database):
-            triggers.wait_saved(database, plan, 0, LABEL)
+        triggers.wait_disabled(database, plan, LABEL)
         print('Van TV key disabled.' if touched else 'Van TV key was already disabled or not installed.')
     else:
         inspect(database, plan)

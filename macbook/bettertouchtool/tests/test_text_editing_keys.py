@@ -366,6 +366,7 @@ class InstallFlowTests(unittest.TestCase):
         self.fake = FakeBTT()
         self.calls, self.variable = [], None
         for module, target, value in [(btt_socket, 'call', self.socket), (triggers, 'saved_errors', lambda *args: []),
+                                      (triggers, 'read_scope_mismatches', lambda *args: set()),
                                       (keys, 'BACKUPS', directory),
                                       (triggers, 'backup_configuration', lambda *args, **kw: directory / 'backup.json'),
                                       (conditions, 'canonical', lambda predicate: predicate)]:
@@ -449,7 +450,12 @@ class SavedStateTests(unittest.TestCase):
                 ZPARENT INTEGER, ZBELONGSTOPRESET2 INTEGER, ZGESTURETYPE INTEGER, ZACTION INTEGER,
                 ZORDER INTEGER, ZENABLEDNEW INTEGER, ZICONDATA3 BLOB, ZACTIONDATA BLOB, ZLAUNCHPATH TEXT,
                 ZADDITIONALACTIONSTRING TEXT, ZKEYCODE INTEGER, ZMODIFIERKEYS INTEGER, ZTRIGGERONDOWN INTEGER,
-                ZISENABLED INTEGER, ZCONDITIONS BLOB, ZACTIVATED INTEGER)''')
+                ZISENABLED INTEGER, ZCONDITIONS BLOB, ZACTIVATED INTEGER, Z_ENT INTEGER,
+                ZBUNDLEIDENTIFIER TEXT)''')
+            connection.executescript('''CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER, Z_NAME TEXT);
+                INSERT INTO Z_PRIMARYKEY VALUES (2,'GESTURE'),(9,'APP');
+                CREATE TABLE Z_2APPS_GESTURES (Z_2GESTURES INTEGER,Z_9APPS_GESTURES INTEGER);
+                INSERT INTO ZBTTBASEENTITY (Z_PK,Z_ENT,ZBUNDLEIDENTIFIER) VALUES (3,9,'BT.G');''')
             connection.execute("INSERT INTO ZBTTBASEENTITY (Z_PK,ZUNIQUEIDENTIFIER,ZACTIVATED) VALUES (1,'preset',2)")
             connection.execute("INSERT INTO ZBTTBASEENTITY (Z_PK,ZUNIQUEIDENTIFIER,ZACTIVATED) VALUES (2,'off',0)")
             for index, wanted in enumerate(self.plan, start=10):
@@ -457,10 +463,11 @@ class SavedStateTests(unittest.TestCase):
                 config = {triggers.PASSTHROUGH: True} if keyboard else {}
                 connection.execute('''INSERT INTO ZBTTBASEENTITY (Z_PK,ZUNIQUEIDENTIFIER,ZBELONGSTOPRESET2,
                     ZGESTURETYPE,ZACTION,ZENABLEDNEW,ZICONDATA3,ZACTIONDATA,ZKEYCODE,ZMODIFIERKEYS,ZTRIGGERONDOWN,
-                    ZISENABLED,ZCONDITIONS) VALUES (?,?,1,?,281,1,?,?,?,?,?,1,?)''',
+                    ZISENABLED,ZCONDITIONS,Z_ENT) VALUES (?,?,1,?,281,1,?,?,?,?,?,1,?,2)''',
                     (index, wanted['BTTUUID'], wanted['BTTTriggerType'], b'\x00' + json.dumps(config).encode(),
                      json.dumps(wanted['BTTAdditionalActionData']), wanted.get('BTTShortcutKeyCode'),
                      wanted.get('BTTShortcutModifierKeys'), 1 if keyboard else None, b'archived' if keyboard else None))
+                connection.execute('INSERT INTO Z_2APPS_GESTURES VALUES (?,3)', (index,))
 
     def update(self, sql, *parameters):
         with closing(sqlite3.connect(self.database)) as connection, connection:

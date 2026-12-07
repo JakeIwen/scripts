@@ -12,7 +12,7 @@ import subprocess
 import time
 from typing import NamedTuple
 
-from btt_common import active_triggers, backup_configuration, connect, records
+from btt_common import active_triggers, app_scopes, backup_configuration, connect, entity_ids, records
 import btt_socket
 from editing_key_ids import DISJOINT_TRIGGER_PAIRS
 import text_editing_conditions as conditions
@@ -112,6 +112,11 @@ def export_errors(wanted, actual):
     if 'BTTShortcutToSend' in wanted:
         keys.append('BTTShortcutToSend')
     errors = [key for key in keys if actual.get(key) != wanted[key]]
+    # get_trigger can omit the scope even for app-specific triggers. Validate
+    # explicit exports here and always require the saved app relationship.
+    scope = actual.get('BTTAppBundleIdentifier')
+    if scope is not None and scope != wanted['BTTAppBundleIdentifier']:
+        errors.append('application scope')
     data = action_data(actual.get('BTTAdditionalActionData'))
     errors += ['action ' + key for key, value in wanted.get('BTTAdditionalActionData', {}).items()
                if data.get(key) != value]
@@ -126,10 +131,27 @@ def export_errors(wanted, actual):
     return errors
 
 
+def saved_scope_mismatches(connection, plan):
+    """UUIDs present in the store but not filed solely under the defined app."""
+    scopes = app_scopes(connection, entity_ids(connection))
+    expected = {wanted['BTTUUID']: wanted['BTTAppBundleIdentifier'] for wanted in plan}
+    return {row['ZUNIQUEIDENTIFIER'] for row in connection.execute('SELECT Z_PK,ZUNIQUEIDENTIFIER FROM ZBTTBASEENTITY')
+            if row['ZUNIQUEIDENTIFIER'] in expected
+            and scopes.get(row['Z_PK']) != [expected[row['ZUNIQUEIDENTIFIER']]]}
+
+
+def read_scope_mismatches(database, plan):
+    with closing(connect(database)) as connection:
+        connection.execute('BEGIN')
+        return saved_scope_mismatches(connection, plan)
+
+
 def saved_errors(database, plan, enabled):
     """Disk state after BTT's asynchronous save; enabled=None skips the enable flags."""
     saved = records(database)
     with closing(connect(database)) as connection:
+        connection.execute('BEGIN')
+        wrong_scope = saved_scope_mismatches(connection, plan)
         shortcut = 't.ZSHORTCUT' if any('BTTShortcutToSend' in wanted for wanted in plan) else 'NULL'
         fields = {row['ZUNIQUEIDENTIFIER']: dict(row) for row in connection.execute(
             f'''SELECT t.ZUNIQUEIDENTIFIER, t.ZKEYCODE, t.ZMODIFIERKEYS, t.ZTRIGGERONDOWN, t.ZISENABLED,
@@ -142,6 +164,9 @@ def saved_errors(database, plan, enabled):
         record, field = saved.get(uid), fields.get(uid)
         if not record:
             errors.append(uid + ': not saved')
+            continue
+        if uid in wrong_scope:
+            errors.append(uid + ': saved application scope differs')
             continue
         data = action_data(record['ZACTIONDATA'] or '{}')
         action_type = wanted['BTTPredefinedActionType']
@@ -174,15 +199,32 @@ def conflicts(database, plan):
                   and frozenset({row['ZUNIQUEIDENTIFIER'], keys[key]}) not in DISJOINT_TRIGGER_PAIRS)
 
 
-def wait_saved(database, plan, enabled, label):
+def _wait_for_save(label, check):
     deadline = time.monotonic() + 45
     while True:
-        errors = saved_errors(database, plan, enabled)
+        errors = check()
         if not errors:
             return
         if time.monotonic() >= deadline:
             raise RuntimeError('BTT has not saved the %s: %s' % (label, '; '.join(errors)))
         time.sleep(0.5)
+
+
+def wait_saved(database, plan, enabled, label):
+    _wait_for_save(label, lambda: saved_errors(database, plan, enabled))
+
+
+def wait_disabled(database, plan, label):
+    """Check only the saved enable flags, even if the trigger was edited."""
+    ids = {wanted['BTTUUID'] for wanted in plan}
+
+    def errors():
+        with closing(connect(database)) as connection:
+            return [f'{uid}: saved enabled state differs' for uid, current, legacy in connection.execute(
+                'SELECT ZUNIQUEIDENTIFIER,ZENABLEDNEW,ZISENABLED FROM ZBTTBASEENTITY')
+                if uid in ids and (current != 0 or legacy not in (None, 0))]
+
+    _wait_for_save(label, errors)
 
 
 def set_enabled(plan, value):
@@ -205,7 +247,9 @@ def set_enabled(plan, value):
 def install(database, plan, label, backups, prefix):
     """Create or recreate disabled, verify runtime and disk, then enable; returns written UUIDs."""
     current = {d['BTTUUID']: btt_socket.exported_trigger(d['BTTUUID']) for d in plan}
-    stale = [d for d in plan if current[d['BTTUUID']] is not None and export_errors(d, current[d['BTTUUID']])]
+    wrong_scope = read_scope_mismatches(database, plan)
+    stale = [d for d in plan if (actual := current[d['BTTUUID']]) is not None
+             and (d['BTTUUID'] in wrong_scope or export_errors(d, actual))]
     missing = [d for d in plan if current[d['BTTUUID']] is None]
     if not stale and not missing and not saved_errors(database, plan, 1):
         return []

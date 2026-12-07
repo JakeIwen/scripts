@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import sqlite3
 import tempfile
 
@@ -59,6 +60,67 @@ def records(path):
         return result
     finally:
         connection.close()
+
+
+def _quoted_identifier(value: str) -> str:
+    if not re.fullmatch(r'[A-Z0-9_]+', value):
+        raise ValueError('Unsupported BTT relationship schema identifier.')
+    return '"'+value+'"'
+
+
+def _relationship_entity(column: str) -> int | None:
+    match = re.match(r'^Z_(\d+)', column)
+    return int(match.group(1)) if match else None
+
+
+def entity_ids(connection: sqlite3.Connection) -> dict[str, int]:
+    """Read the entity IDs used by Core Data relationship tables."""
+    metadata_columns = {row['name'] for row in connection.execute('PRAGMA table_info(Z_PRIMARYKEY)')}
+    if not {'Z_ENT', 'Z_NAME'} <= metadata_columns:
+        raise ValueError('Unsupported BTT app-scope metadata schema.')
+    entities = {str(row['Z_NAME']).upper(): int(row['Z_ENT'])
+                for row in connection.execute('SELECT Z_ENT,Z_NAME FROM Z_PRIMARYKEY')}
+    if 'APP' not in entities or 'GESTURE' not in entities:
+        raise ValueError('Unsupported BTT app/gesture entity metadata.')
+    return entities
+
+
+def _app_relationship(connection: sqlite3.Connection, entities: dict[str, int]) -> tuple[str, str, str]:
+    candidates = []
+    for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'"):
+        table = row['name']
+        if 'APPS' not in table or 'GESTURES' not in table:
+            continue
+        columns = [item['name'] for item in
+                   connection.execute('PRAGMA table_info('+_quoted_identifier(table)+')')]
+        app = [name for name in columns if _relationship_entity(name) == entities['APP']]
+        gesture = [name for name in columns if _relationship_entity(name) == entities['GESTURE']]
+        if len(columns) == 2 and len(app) == 1 and len(gesture) == 1:
+            candidates.append((table, app[0], gesture[0]))
+    if len(candidates) != 1:
+        raise ValueError('Unsupported or ambiguous BTT app-scope relationship schema.')
+    return candidates[0]
+
+
+def app_scopes(connection: sqlite3.Connection, entities: dict[str, int]) -> dict[int, list[str]]:
+    """Return saved application bundle identifiers by trigger primary key."""
+    table, app_column, trigger_column = _app_relationship(connection, entities)
+    table_q, app_q, trigger_q = map(_quoted_identifier, (table, app_column, trigger_column))
+    invalid = connection.execute(f'''SELECT COUNT(*) FROM {table_q} relationship
+        LEFT JOIN ZBTTBASEENTITY app ON app.Z_PK=relationship.{app_q}
+        LEFT JOIN ZBTTBASEENTITY trigger ON trigger.Z_PK=relationship.{trigger_q}
+        WHERE app.Z_PK IS NULL OR trigger.Z_PK IS NULL OR app.Z_ENT<>(
+            SELECT Z_ENT FROM Z_PRIMARYKEY WHERE UPPER(Z_NAME)='APP')
+        OR trigger.Z_ENT<>(SELECT Z_ENT FROM Z_PRIMARYKEY WHERE UPPER(Z_NAME)='GESTURE')
+        OR app.ZBUNDLEIDENTIFIER IS NULL OR app.ZBUNDLEIDENTIFIER='' ''').fetchone()[0]
+    if invalid:
+        raise ValueError('Invalid BTT app-scope relationship data.')
+    scopes: dict[int, set[str]] = {}
+    for row in connection.execute(f'''SELECT relationship.{trigger_q} trigger_pk,
+            app.ZBUNDLEIDENTIFIER bundle FROM {table_q} relationship
+            JOIN ZBTTBASEENTITY app ON app.Z_PK=relationship.{app_q}'''):
+        scopes.setdefault(int(row['trigger_pk']), set()).add(row['bundle'])
+    return {pk: sorted(bundles) for pk, bundles in scopes.items()}
 
 
 def active_triggers(path, gesture_type):

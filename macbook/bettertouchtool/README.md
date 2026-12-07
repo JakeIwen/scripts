@@ -553,8 +553,9 @@ F16 through unchanged in other apps.
 
 `--apply` refuses conflicting F16 shortcuts, backs up the saved configuration
 under `.local/vantv-key-backups/`, and verifies the trigger through the local
-socket and saved store. No restart is needed; BTT Guard accepts the edit after
-10 minutes without further changes.
+socket and saved store. No restart is needed. A managed BTT Guard monitor that
+last audited this same BTT session as healthy accepts the edit after 10 minutes
+without further changes, subject to the [usual checks](#edits-made-while-btt-runs-are-accepted-automatically).
 
 ### Stale script references
 
