@@ -106,13 +106,26 @@ class WorkerHoldFixture(unittest.TestCase):
 
 class WorkerHoldTests(WorkerHoldFixture):
     def test_no_client_starts_while_the_verdict_stays_unknown(self):
-        self.verdicts = [LOST]
-        started = time.monotonic()
-        with self.assertRaisesRegex(backup.UplinkUnknown, UNKNOWN):
-            self.run_with([Child(0)])
+        now, probe_times = 0.0, []
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def unknown():
+            probe_times.append(now)
+            if len(probe_times) == 1:
+                advance(0.75)  # The grace starts when the first verdict arrives, not when probing starts.
+            return LOST
+
+        self.verdicts = [unknown]
+        clock = mock.Mock(monotonic=lambda: now, time=lambda: now, sleep=advance)
+        with mock.patch.object(icloud_uplink_hold, 'time', clock), \
+                mock.patch.object(icloud_uplink_hold, 'RECHECK_SECONDS', 0.5):
+            with self.assertRaisesRegex(backup.UplinkUnknown, UNKNOWN):
+                self.run_with([Child(0)])
         self.popen.assert_not_called()
-        self.assertTrue(all(probe < started + 2 for probe in self.probes))
-        self.assertGreater(len(self.probes), 2)
+        self.assertEqual(probe_times, [0.0, 1.25, 1.75, 2.25])  # No probe at the 2.75 s deadline.
         self.assertIsNone(self.reports[-1])
         self.assertTrue(all(r['reason'] == UNKNOWN for r in self.reports if r))
 
