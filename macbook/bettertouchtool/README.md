@@ -31,6 +31,7 @@ Apple Events access is sandboxed. `inspect` and `backup` need no Apple Events.
 | `escape` | Escape dismissal while a Media dropdown is visible (Recent Notes, Pinned Notes, Performance Audio, Lighting Colour). |
 | `text-keys` | Editing keys outside code editors: Cmd-X with no selection cuts the line and Cmd-C copies it; `'` `"` `` ` `` `(` `[` `{` wrap a selection. `--apply` installs, `--disable` turns them off; see below. |
 | `finder-paste` | Cmd-V in Finder saves a clipboard image (a ctrl-cmd-shift-4 screenshot) as a PNG in the current folder; copied files and text paste as before. `--apply` installs, `--disable` turns it off; see below. |
+| `vantv-key` | Send Control+Shift+V from F16 only while Brave is frontmost. `--apply` installs; `--disable` turns it off. |
 | `repair rps` | Restore the missing sync-button link without running a deployment; optional `--with-escape`. |
 | `repair sizes` | Repair conflicting min/max dimensions without normalizing valid custom sizes. |
 | `repair paths` | Repair reviewed moved-script paths in active floating-menu actions and named triggers; `--apply` changes command fields only. |
@@ -535,6 +536,25 @@ editing keys. `tests/test_finder_paste.py` runs the runtime against a named
 pasteboard and a temporary folder (with `BTT_LIVE_TESTS=1`, also inside BTT);
 `tests/finder_paste.test.cjs` checks its Finder decisions with Accessibility and
 Finder scripting stubbed.
+
+### Van TV key
+
+Assign **Control+Shift+V** to Van TV's **Activate the extension** at
+`brave://extensions/shortcuts`. Brave requires a modifier for extension
+shortcuts, so the F5 microphone key reaches Van TV via the login mapping to
+F16 and this BTT remap. The trigger uses a frontmost-Brave condition and passes
+F16 through unchanged in other apps.
+
+```sh
+/usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py vantv-key
+/usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py vantv-key --apply
+/usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py vantv-key --disable
+```
+
+`--apply` refuses conflicting F16 shortcuts, backs up the saved configuration
+under `.local/vantv-key-backups/`, and verifies the trigger through the local
+socket and saved store. No restart is needed; BTT Guard accepts the edit after
+10 minutes without further changes.
 
 ### Stale script references
 

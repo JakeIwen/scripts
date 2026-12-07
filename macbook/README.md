@@ -512,9 +512,11 @@ idles while iTerm2 is closed.
 `launchagents/com.jacobr.dictation-key-f16.plist` turns the microphone key on
 F5 into F16 with macOS's built-in `hidutil`, reapplied at each login because
 hidutil mappings don't survive logout or restart. Dictation still starts from
-the Globe key, and fn+F5 still sends F5. The Van TV Firefox extension (castit)
-binds F16 to showing and hiding its sidebar. Not F13–F15: Firefox on macOS
-reads those as PrintScreen, ScrollLock and Pause, so its shortcuts never fire.
+the Globe key, and fn+F5 still sends F5. When Brave is frontmost, the BetterTouchTool
+[`vantv-key` trigger](bettertouchtool/README.md#van-tv-key) turns F16 into
+Control+Shift+V. Assign that shortcut to Van TV's **Activate the extension** at
+`brave://extensions/shortcuts` to toggle its side panel. BTT leaves F16 alone
+outside Brave.
 
 - Install or update, from the repository root:
   `cp macbook/launchagents/com.jacobr.dictation-key-f16.plist ~/Library/LaunchAgents/`,

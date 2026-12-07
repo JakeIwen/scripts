@@ -47,6 +47,10 @@ def parser():
     finder_paste_mode = finder_paste.add_mutually_exclusive_group()
     finder_paste_mode.add_argument('--apply', action='store_true')
     finder_paste_mode.add_argument('--disable', action='store_true', help='turn the Finder paste key off, keeping it saved')
+    vantv_key = commands.add_parser('vantv-key', help='inspect/install F16 to Control+Shift+V in Brave')
+    vantv_key_mode = vantv_key.add_mutually_exclusive_group()
+    vantv_key_mode.add_argument('--apply', action='store_true')
+    vantv_key_mode.add_argument('--disable', action='store_true', help='turn the remap off, keeping it saved')
     repair = commands.add_parser('repair', help='targeted recovery; persistence recovery restarts BTT')
     repair.add_argument('target', choices=('rps', 'persistence', 'sizes', 'paths', 'actions', 'dependencies', 'text',
                                            'key-sequences'))
@@ -86,6 +90,8 @@ def command_for(args):
         return python('install_text_editing_keys.py', '--disable' if args.disable else '--apply' if args.apply else '--inspect')
     if args.command == 'finder-paste':
         return python('install_finder_paste.py', '--disable' if args.disable else '--apply' if args.apply else '--inspect')
+    if args.command == 'vantv-key':
+        return python('install_vantv_key.py', '--disable' if args.disable else '--apply' if args.apply else '--inspect')
     if args.command == 'restore-sizes':
         return jxa('fix_menu_sizes.js', '--restore', str(args.backup.expanduser().resolve()))
     if args.command == 'repair':

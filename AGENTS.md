@@ -264,6 +264,8 @@ compare it with this checkout. Deployed files may differ from the repository.
   `macbook/bettertouchtool/btt.py` is the maintenance CLI; `btt_common.py/.js`
   share read-only inspection and backup helpers; `btt_socket.py/.js` call BTT's
   CLI over its local socket (reuse them instead of another `bttcli` wrapper).
+  `install_vantv_key.py` owns the Van TV F16 remap and uses `trigger_install.py`
+  for guarded keyboard trigger installation and verification.
   The socket truncates messages over ~8 KB, so larger writes go through
   `btt_apple_events.py` (`routed`, `write_large`; JXA worker `btt_write_large.js`,
   payload in a private temp file), as the media-scrub installer does.
@@ -440,8 +442,9 @@ compare it with this checkout. Deployed files may differ from the repository.
   each Python install, and macOS re-posts its background-activity notice for
   every job using it (`macbook/tests/test_launchagent_interpreters.py`).
   `macbook/launchagents/com.jacobr.dictation-key-f16.plist` remaps the F5
-  dictation key to F16 with `hidutil` at login; castit's Van TV extension binds
-  F16 to its sidebar toggle (Firefox on macOS reads F13–F15 as other keys). Setting `UserKeyMapping` replaces the whole list,
+  dictation key to F16 with `hidutil` at login. In Brave, the BTT `vantv-key`
+  trigger sends Control+Shift+V, which toggles castit's Van TV side panel when
+  assigned to the extension in Brave. Setting `UserKeyMapping` replaces the whole list,
   so any other key remap joins that plist rather than getting its own agent.
   `macbook/mac_panel/` is the Mac Panel, `http://127.0.0.1:8769/` (port 8769;
   `macpanel` alias in `~/.zshrc`; BTT menu-bar icon and ctrl+opt+cmd+P from

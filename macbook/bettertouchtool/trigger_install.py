@@ -1,7 +1,6 @@
 """Guarded install of top-level BTT triggers under fixed UUIDs, through BTT's socket.
 
-Shared by the keyboard-trigger installers (install_text_editing_keys.py,
-install_finder_paste.py). Each trigger is created disabled, checked in the API
+Shared by the keyboard-trigger installers. Each trigger is created disabled, checked in the API
 readback and in the saved store, and only then enabled; a failure leaves every
 trigger of the plan disabled.
 """
@@ -20,6 +19,7 @@ import text_editing_conditions as conditions
 
 PASSTHROUGH = 'BTTKeyboardShortcutPerformDefaultOnAdvancedConditionMismatch'
 KEYBOARD = 0
+SEND_SHORTCUT = 264
 SHIFT, COMMAND = 1 << 17, 1 << 20
 GLOBAL = 'BT.G'
 
@@ -102,12 +102,19 @@ def action_data(value):
 
 
 def export_errors(wanted, actual):
-    keys = ['BTTTriggerType', 'BTTPredefinedActionType']
+    keys = ['BTTTriggerType']
+    if wanted['BTTPredefinedActionType'] != SEND_SHORTCUT or 'BTTPredefinedActionType' in actual:
+        keys.append('BTTPredefinedActionType')
+    # Native shortcuts can omit the action type in exports; their chord and the
+    # saved action type are still required by the readback and disk checks.
     if wanted['BTTTriggerType'] == KEYBOARD:
         keys += ['BTTShortcutKeyCode', 'BTTShortcutModifierKeys', 'BTTTriggerOnDown']
+    if 'BTTShortcutToSend' in wanted:
+        keys.append('BTTShortcutToSend')
     errors = [key for key in keys if actual.get(key) != wanted[key]]
     data = action_data(actual.get('BTTAdditionalActionData'))
-    errors += ['action ' + key for key, value in wanted['BTTAdditionalActionData'].items() if data.get(key) != value]
+    errors += ['action ' + key for key, value in wanted.get('BTTAdditionalActionData', {}).items()
+               if data.get(key) != value]
     if any(actual.get(key) for key in ('BTTActionsToExecute', 'BTTAdditionalActions', 'BTTMenuItemActions')):
         errors.append('unexpected extra actions')
     if wanted['BTTTriggerType'] == KEYBOARD:
@@ -123,10 +130,11 @@ def saved_errors(database, plan, enabled):
     """Disk state after BTT's asynchronous save; enabled=None skips the enable flags."""
     saved = records(database)
     with closing(connect(database)) as connection:
+        shortcut = 't.ZSHORTCUT' if any('BTTShortcutToSend' in wanted for wanted in plan) else 'NULL'
         fields = {row['ZUNIQUEIDENTIFIER']: dict(row) for row in connection.execute(
-            '''SELECT t.ZUNIQUEIDENTIFIER, t.ZKEYCODE, t.ZMODIFIERKEYS, t.ZTRIGGERONDOWN, t.ZISENABLED,
-                      t.ZCONDITIONS IS NOT NULL AS conditioned, p.ZACTIVATED AS activated
-               FROM ZBTTBASEENTITY t LEFT JOIN ZBTTBASEENTITY p ON t.ZBELONGSTOPRESET2=p.Z_PK''')
+            f'''SELECT t.ZUNIQUEIDENTIFIER, t.ZKEYCODE, t.ZMODIFIERKEYS, t.ZTRIGGERONDOWN, t.ZISENABLED,
+                       {shortcut} AS shortcut, t.ZCONDITIONS IS NOT NULL AS conditioned, p.ZACTIVATED AS activated
+                FROM ZBTTBASEENTITY t LEFT JOIN ZBTTBASEENTITY p ON t.ZBELONGSTOPRESET2=p.Z_PK''')
             if row['ZUNIQUEIDENTIFIER']}
     errors = []
     for wanted in plan:
@@ -136,9 +144,13 @@ def saved_errors(database, plan, enabled):
             errors.append(uid + ': not saved')
             continue
         data = action_data(record['ZACTIONDATA'] or '{}')
+        action_type = wanted['BTTPredefinedActionType']
+        # BTT exports Send Keyboard Shortcut as 264, but stores -1 plus ZSHORTCUT.
+        saved_type = -1 if action_type == SEND_SHORTCUT else action_type
         if (record['parent'] is not None or record['ZGESTURETYPE'] != wanted['BTTTriggerType']
-                or record['ZACTION'] != 281 or not field['activated']
-                or any(data.get(k) != v for k, v in wanted['BTTAdditionalActionData'].items())):
+                or record['ZACTION'] != saved_type or not field['activated']
+                or ('BTTShortcutToSend' in wanted and field['shortcut'] != wanted['BTTShortcutToSend'])
+                or any(data.get(k) != v for k, v in wanted.get('BTTAdditionalActionData', {}).items())):
             errors.append(uid + ': saved scope/action differs')
         elif wanted['BTTTriggerType'] == KEYBOARD and (
                 (field['ZKEYCODE'], field['ZMODIFIERKEYS'], field['ZTRIGGERONDOWN'])
