@@ -104,7 +104,7 @@ compare it with this checkout. Deployed files may differ from the repository.
   owns `/home/pi/phone-drop/`, the unit and the token; broad sync never ships it.
   Uploads land in `~/Documents/agent-shared/from-phone/` under an 8 GiB quota.
 - Van TV (YouTube cast receiver `youtube-cast.service`, DIAL port 8794, LAN/loopback
-  status port 8795; its Firefox extension; the Mac `vantv` CLI) is maintained
+  status port 8795; its browser extension, built for Brave and Firefox; the Mac `vantv` CLI) is maintained
   separately in `~/dev/castit/youtube/` (public repo
   `https://github.com/JakeIwen/castit`). Its `receiver/deploy.sh` owns
   `/home/pi/youtube-cast/` and the unit; never restore a copy here. Install
