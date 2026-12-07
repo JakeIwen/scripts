@@ -7,25 +7,42 @@ set -euo pipefail
 log() { echo "[$(date '+%F %T')] UBNT backup: $*"; }
 fail() { log "ERROR: $1" >&2; exit 1; }
 
+umask 077
+/usr/bin/install -d -o root -g root -m 0700 "$UBNT_SNAPSHOT_DIR"
+# Serialize manual and scheduled attempts on the existing snapshot directory,
+# so they cannot invalidate or republish one another's reachability evidence.
+exec 8<"$UBNT_SNAPSHOT_DIR"
+/usr/bin/flock -n 8 || fail "another antenna export is active or the export lock is unavailable"
+
+unreachable_since=
+if [[ -f "$UBNT_BACKUP_UNREACHABLE_STAMP" && -r "$UBNT_BACKUP_UNREACHABLE_STAMP" ]]; then
+	unreachable_since=$(<"$UBNT_BACKUP_UNREACHABLE_STAMP") || unreachable_since=
+fi
+# During an attempt, after an interruption, or after a different failure, the
+# previous connection failure is no longer evidence for suppressing alerts.
+/bin/rm -f -- "$UBNT_BACKUP_UNREACHABLE_STAMP" || fail "could not clear old unreachable evidence"
+
 for required_file in "$UBNT_BACKUP_KEY" "$UBNT_BACKUP_KNOWN_HOSTS"; do
 	[ -r "$required_file" ] || fail "required SSH file is unreadable: $required_file"
 done
 for required_command in /usr/bin/ssh /usr/bin/timeout /usr/bin/tar \
-	/usr/bin/gzip /usr/bin/stat /usr/bin/mktemp /usr/bin/install \
-	/usr/bin/awk /usr/bin/sort /usr/bin/uniq /usr/bin/head /usr/bin/du \
-	/usr/bin/cut /bin/grep /bin/mv /bin/rm /bin/chmod /bin/date; do
+	/usr/bin/gzip /usr/bin/stat /usr/bin/mktemp /usr/bin/awk /usr/bin/sort \
+	/usr/bin/uniq /usr/bin/head /usr/bin/du /usr/bin/cut /bin/grep /bin/mv \
+	/bin/rm /bin/chmod /bin/date /bin/cat; do
 	[ -x "$required_command" ] || fail "required command is missing: $required_command"
 done
 
-umask 077
-/usr/bin/install -d -o root -g root -m 0700 "$UBNT_SNAPSHOT_DIR"
 incoming=$(/usr/bin/mktemp "$UBNT_SNAPSHOT_DIR/.ubnt.incoming.XXXXXX") \
 	|| fail "could not create incoming snapshot"
 members_file=
+ssh_log=
+stamp_tmp=
 child=
 cleanup() {
-	/bin/rm -f "$incoming"
-	[ -z "$members_file" ] || /bin/rm -f "$members_file"
+	local file
+	for file in "$incoming" "$members_file" "$ssh_log" "$stamp_tmp"; do
+		[ -z "$file" ] || /bin/rm -f -- "$file"
+	done
 }
 interrupted() {
 	[ -z "$child" ] || /bin/kill -TERM "$child" 2>/dev/null || true
@@ -41,8 +58,14 @@ case "$members_file" in
 	*) fail "refusing unexpected member-list workspace: $members_file" ;;
 esac
 
-/usr/bin/timeout --signal=TERM --kill-after=5s 120s \
+# Use the export's bounded connection attempt, not a separate network probe.
+# OpenSSH's own log excludes remote stderr and distinguishes TCP connect errors
+# from key exchange timeouts, authentication refusals and interrupted exports.
+ssh_log=$(/usr/bin/mktemp "$UBNT_SNAPSHOT_DIR/.ubnt.ssh.XXXXXX") \
+	|| fail "could not create SSH log workspace"
+LC_ALL=C /usr/bin/timeout --signal=TERM --kill-after=5s 120s \
 	/usr/bin/ssh \
+		-E "$ssh_log" \
 		-T \
 		-i "$UBNT_BACKUP_KEY" \
 		-o BatchMode=yes \
@@ -59,11 +82,26 @@ esac
 		"$UBNT_BACKUP_HOST" \
 		'exec /bin/tar -czf - -C /etc persistent' > "$incoming" &
 child=$!
-if wait "$child"; then
-	child=
-else
-	rc=$?
-	child=
+rc=0
+wait "$child" || rc=$?
+child=
+/bin/cat "$ssh_log" >&2
+if (( rc != 0 )); then
+	connect_error='^ssh: connect to host [^[:space:]]+ port [0-9]+: (Connection timed out|No route to host|Connection refused|Network is unreachable)$'
+	diagnostic=$(<"$ssh_log")
+	if (( rc == 255 )) && [[ "${diagnostic%$'\r'}" =~ $connect_error ]]; then
+		attempt_time=$(/bin/date +%s)
+		if ! [[ "$unreachable_since" =~ ^[1-9][0-9]{0,11}$ ]] || (( unreachable_since > attempt_time )); then
+			unreachable_since=$attempt_time
+		fi
+		stamp_tmp=$(/usr/bin/mktemp "$UBNT_BACKUP_UNREACHABLE_STAMP.XXXXXX") \
+			|| fail "could not create unreachable stamp workspace"
+		printf '%s\n' "$unreachable_since" > "$stamp_tmp" &&
+			/bin/mv -f -- "$stamp_tmp" "$UBNT_BACKUP_UNREACHABLE_STAMP" \
+			|| fail "could not record antenna unreachable evidence"
+		log "antenna unreachable; keeping the last valid snapshot"
+		exit "$UBNT_BACKUP_UNREACHABLE_STATUS"
+	fi
 	fail "device export failed with status $rc; keeping the last valid snapshot"
 fi
 
@@ -105,7 +143,7 @@ for required_path in \
 done
 
 profile_count=$(/usr/bin/awk '
-	/^persistent\/profiles\/[^/]+$/ { count++ }
+	/^persistent\/profiles\/[^\/]+$/ { count++ }
 	END { print count + 0 }
 ' "$members_file")
 [ "$profile_count" -ge 1 ] || fail "snapshot contains no saved profiles"

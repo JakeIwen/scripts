@@ -34,6 +34,7 @@ BACKUP_DEPLOY_PLAN=(
   'both|pi/scripts/backup/backup_settings_control.py|/home/pi/scripts/backup/backup_settings_control.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/backup_schedule.py|/home/pi/scripts/backup/backup_schedule.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/cloud_backup_control.py|/home/pi/scripts/backup/cloud_backup_control.py|revision|pi:pi|750|new'
+  'both|pi/scripts/backup/ubnt_backup.sh|/home/pi/scripts/backup/ubnt_backup.sh|revision|pi:pi|preserve|required'
   'both|pi/scripts/backup/pi_backup.sh|/home/pi/scripts/backup/pi_backup.sh|revision|pi:pi|750|new'
   'both|pi/scripts/backup/exfat_snapshot.sh|/home/pi/scripts/backup/exfat_snapshot.sh|revision|pi:pi|750|new'
   'both|pi/scripts/backup/openwrt_backup.sh|/home/pi/scripts/backup/openwrt_backup.sh|revision|pi:pi|750|new'

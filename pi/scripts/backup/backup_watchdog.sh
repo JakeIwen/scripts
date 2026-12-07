@@ -63,11 +63,22 @@ fi
 
 # UBNT snapshot recency is independent of Borg recency for the same reason:
 # a powered-off or unreachable antenna must not erase the last valid snapshot.
-if [ -s "$UBNT_SNAPSHOT_FILE" ] && [ -f "$UBNT_BACKUP_STAMP" ]; then
-  age_h=$(( (now - $(stat -c %Y "$UBNT_BACKUP_STAMP")) / 3600 ))
-  status+="ubnt: ${age_h}h ago. "
-  [ "$age_h" -le "$UBNT_BACKUP_STALE_HOURS" ] \
-    || problems+=("last good UBNT snapshot was ${age_h}h ago (limit ${UBNT_BACKUP_STALE_HOURS}h)")
+if [[ -s "$UBNT_SNAPSHOT_FILE" && -f "$UBNT_BACKUP_STAMP" && -r "$UBNT_BACKUP_STAMP" ]] &&
+   ubnt_last_good=$(stat -c %Y "$UBNT_BACKUP_STAMP") && [[ "$ubnt_last_good" =~ ^[0-9]+$ ]]; then
+  age_h=$(( (now - ubnt_last_good) / 3600 ))
+  status+="ubnt: ${age_h}h ago"
+  if (( age_h > UBNT_BACKUP_STALE_HOURS )); then
+    unreachable_stamp=${UBNT_BACKUP_UNREACHABLE_STAMP:-}
+    if [[ -f "$unreachable_stamp" && -r "$unreachable_stamp" ]] &&
+       unreachable_since=$(<"$unreachable_stamp") && [[ "$unreachable_since" =~ ^[1-9][0-9]{0,11}$ ]] &&
+       (( unreachable_since >= ubnt_last_good && unreachable_since <= now )) &&
+       unreachable_date=$(date -d "@$unreachable_since" '+%F %T'); then
+      status+=" (unreachable since $unreachable_date)"
+    else
+      problems+=("last good UBNT snapshot was ${age_h}h ago (limit ${UBNT_BACKUP_STALE_HOURS}h)")
+    fi
+  fi
+  status+=". "
 else
   problems+=("no verified UBNT snapshot recorded yet")
 fi

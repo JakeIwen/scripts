@@ -106,6 +106,8 @@ OPENWRT_BACKUP_KNOWN_HOSTS=/home/pi/.ssh/known_hosts
 UBNT_SNAPSHOT_DIR="$SNAP_DIR/ubnt"
 UBNT_SNAPSHOT_FILE="$UBNT_SNAPSHOT_DIR/ubnt-persistent-latest.tar.gz"
 UBNT_BACKUP_STAMP="$STAMP_DIR/ubnt_ok"
+UBNT_BACKUP_UNREACHABLE_STAMP="$STAMP_DIR/ubnt_unreachable_since"
+UBNT_BACKUP_UNREACHABLE_STATUS=75
 UBNT_BACKUP_STALE_HOURS=72
 UBNT_BACKUP_HOST=ubnt@192.168.8.20
 UBNT_BACKUP_KEY=/home/pi/.ssh/id_rsa
@@ -146,7 +148,8 @@ ROOTFS_PATH_BUDGETS_MIB=(
   /home/pi/dev/obd-things/tmp/compute:2560
   /home/pi/dev/obd-things/tmp:5120
   /home/pi/.codex:3072
-  /var/lib/van-telemetry:2560
+  # The broker keeps 7 days of raw history; observed steady state is 2.7–3.0 GiB.
+  /var/lib/van-telemetry:3584
   /var/lib/vanpi-monitor:1229
   /var/log:1024
   /var/cache/apt:1024

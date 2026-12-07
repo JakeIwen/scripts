@@ -24,8 +24,11 @@ The export includes saved wireless profiles, scripts, configuration, rollback
 generations, and other persistent airOS state. It is replaced atomically only
 after gzip and tar validation, path-safety checks, duplicate-member detection,
 required-file checks, a nonempty profile check, and a sanity check of
-`profiles/system.cfg`. A failed or unreachable-device pull leaves the prior
-snapshot intact and lets the normal Borg archive continue with a warning.
+`profiles/system.cfg`. A failed pull leaves the prior snapshot intact and Borg
+continues. The export exits `75` for a confirmed SSH TCP connection failure
+(connect timeout, no route, refused, or network unreachable); Borg logs that
+result without sending a failure notification. Authentication, host key,
+export, and verification failures still exit `1` and alert.
 
 The older airOS SSH server offers only its legacy RSA host key. The backup
 command enables `ssh-rsa` explicitly for this one pinned-host connection while
@@ -41,15 +44,24 @@ passphrase and exported Borg key somewhere independent of both vanpi and
 ## Schedule and monitoring
 
 No additional cron job is needed. Root's existing `backup_window.sh` runs
-`pi_backup.sh`, which
-hourly from 03:00 through 08:00, with the first successful run each day winning.
+`pi_backup.sh` hourly from 03:00 through 08:00, with the first successful run
+each day winning.
 The UBNT export happens immediately before `borg create`, so the existing Borg
 daily, weekly, and monthly retention versions it together with the Pi and
 OpenWrt snapshots.
 
-`backup_watchdog.sh` reports a missing export or one older than
-`UBNT_BACKUP_STALE_HOURS`. An antenna that remains powered off eventually
-alerts, while its last valid configuration remains recoverable in Borg.
+`ubnt_unreachable_since`, beside `ubnt_ok` in `/home/pi/backups/stamps/`,
+records the first failed connection in the current sequence of unreachable
+attempts. It exists only when the most recent attempt confirmed unreachability;
+a successful or otherwise failed pull clears it.
+
+`backup_watchdog.sh` reports a missing verified export or one older than
+`UBNT_BACKUP_STALE_HOURS`. If the export is stale and the unreachable stamp
+is valid and at or after the last verified export, the watchdog shows the
+unreachable-since date in its status without alerting for UBNT staleness.
+
+Both guarded cloud backup installers ship the export together with the Borg
+caller, watchdog, and shared configuration.
 
 Manual verification:
 

@@ -182,8 +182,9 @@ EXFAT_SNAPSHOT_DISK_LABEL=no-device
 OPENWRT_SNAPSHOT_FILE=$test_root/no-openwrt
 OPENWRT_BACKUP_STAMP=$test_root/no-openwrt-stamp
 OPENWRT_BACKUP_STALE_HOURS=72
-UBNT_SNAPSHOT_FILE=$test_root/no-ubnt
-UBNT_BACKUP_STAMP=$test_root/no-ubnt-stamp
+UBNT_SNAPSHOT_FILE=$test_root/ubnt-snapshot
+UBNT_BACKUP_STAMP=$test_root/ubnt-ok
+UBNT_BACKUP_UNREACHABLE_STAMP=$test_root/ubnt-unreachable-since
 UBNT_BACKUP_STALE_HOURS=72
 CLONE_TARGETS=(fixture-clone:7)
 CLONE_STALE_FACTOR=2
@@ -218,22 +219,71 @@ cat > "$blkid" <<'EOF'
 #!/bin/bash
 exit 1
 EOF
-chmod +x "$notify" "$findmnt" "$blkid"
+cat > "$fake_bin/stat" <<'EOF'
+#!/bin/bash
+[[ $1 == -c && $2 == %Y && $3 == */ubnt-ok ]] || exit 1
+printf '%s\n' "$TEST_UBNT_GOOD_EPOCH"
+EOF
+cat > "$fake_bin/date" <<'EOF'
+#!/bin/bash
+if [[ $1 == +%s ]]; then
+  printf '%s\n' "$TEST_WATCHDOG_NOW"
+elif [[ $1 == -d && $(uname -s) == Darwin ]]; then
+  exec /bin/date -r "${2#@}" "$3"
+else
+  exec /bin/date "$@"
+fi
+EOF
+chmod +x "$notify" "$findmnt" "$blkid" "$fake_bin/stat" "$fake_bin/date"
 mkdir -p "$test_root/watchdog-stamps"
-PATH="$fake_bin:$PATH" \
-BACKUP_WATCHDOG_CONF="$watchdog_conf" \
-BACKUP_WATCHDOG_DISK_POLICY="$disk_policy" \
-BACKUP_WATCHDOG_NOTIFY="$notify" \
-ROOTFS_DF_COMMAND="$fake_bin/df" \
-ROOTFS_DU_COMMAND="$fake_bin/du" \
-ROOTFS_TIMEOUT_COMMAND="$fake_bin/timeout" \
-ROOTFS_IONICE_COMMAND="$fake_bin/ionice" \
-ROOTFS_NICE_COMMAND="$fake_bin/nice" \
-bash "$repo_root/pi/scripts/backup/backup_watchdog.sh" > "$test_root/watchdog.log" 2>&1
+export TEST_WATCHDOG_NOW=$now
+export TEST_UBNT_GOOD_EPOCH=$((now - 96 * 3600))
+watchdog_log="$test_root/watchdog.log"
+run_watchdog() {
+  PATH="$fake_bin:$PATH" \
+  BACKUP_WATCHDOG_CONF="$watchdog_conf" \
+  BACKUP_WATCHDOG_DISK_POLICY="$disk_policy" \
+  BACKUP_WATCHDOG_NOTIFY="$notify" \
+  ROOTFS_DF_COMMAND="$fake_bin/df" \
+  ROOTFS_DU_COMMAND="$fake_bin/du" \
+  ROOTFS_TIMEOUT_COMMAND="$fake_bin/timeout" \
+  ROOTFS_IONICE_COMMAND="$fake_bin/ionice" \
+  ROOTFS_NICE_COMMAND="$fake_bin/nice" \
+  bash "$repo_root/pi/scripts/backup/backup_watchdog.sh" > "$watchdog_log" 2>&1 ||
+    fail "watchdog did not complete: $(cat "$watchdog_log")"
+}
+run_watchdog
 [[ -s "$message_file" ]] || fail "watchdog did not call the ntfy stub"
 grep -Fq "$TEST_PATH_A uses 1.5GiB (budget 1.0GiB)" "$test_root/watchdog.log" ||
   fail "watchdog log omitted the problem text"
 grep -Fq "$expected_context" "$message_file" ||
   fail "watchdog alert omitted measured rootfs path context"
+
+# Suppression requires both a verified export and valid evidence that the last
+# attempt was unreachable. Missing, invalid and contradictory records alert.
+printf '%s\n' "$((TEST_UBNT_GOOD_EPOCH + 1))" > "$test_root/ubnt-unreachable-since"
+run_watchdog
+grep -Fq 'no verified UBNT snapshot recorded yet' "$message_file" ||
+  fail 'unreachability suppressed the missing UBNT snapshot alert'
+
+printf 'snapshot\n' > "$test_root/ubnt-snapshot"
+printf 'verified\n' > "$test_root/ubnt-ok"
+run_watchdog
+grep -Fq 'ubnt: 96h ago (unreachable since ' "$watchdog_log" ||
+  fail 'watchdog omitted the unreachable-since status'
+if grep -Fq 'last good UBNT snapshot' "$message_file"; then
+  fail 'watchdog alerted on UBNT staleness while the latest attempt was unreachable'
+fi
+
+for invalid in invalid "$((TEST_UBNT_GOOD_EPOCH - 1))" "$((TEST_WATCHDOG_NOW + 1))"; do
+  printf '%s\n' "$invalid" > "$test_root/ubnt-unreachable-since"
+  run_watchdog
+  grep -Fq 'last good UBNT snapshot was 96h ago (limit 72h)' "$message_file" ||
+    fail "watchdog suppressed UBNT staleness with invalid evidence: $invalid"
+done
+rm -f "$test_root/ubnt-unreachable-since"
+run_watchdog
+grep -Fq 'last good UBNT snapshot was 96h ago (limit 72h)' "$message_file" ||
+  fail 'watchdog suppressed UBNT staleness without unreachable evidence'
 
 echo "PASS: rootfs growth, budgets, history, and alert context"

@@ -254,9 +254,13 @@ if run /home/pi/scripts/backup/ubnt_backup.sh; then
   log "UBNT persistent snapshot verified"
 else
   rc=$?
-  notify "vanpi backup" \
-    "UBNT snapshot failed (status $rc); Borg will retain the last valid antenna snapshot" \
-    high warning
+  if (( rc == UBNT_BACKUP_UNREACHABLE_STATUS )); then
+    log "UBNT unreachable; keeping the last valid snapshot"
+  else
+    notify "vanpi backup" \
+      "UBNT snapshot failed (status $rc); Borg will retain the last valid antenna snapshot" \
+      high warning
+  fi
 fi
 
 # --- 4. versioned history ---
