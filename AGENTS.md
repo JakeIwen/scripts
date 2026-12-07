@@ -174,6 +174,9 @@ compare it with this checkout. Deployed files may differ from the repository.
 - `macbook/scripts/van_dashboard_http.py` is the Mac's one JSON client for the Pi
   dashboard API (`DASHBOARD_URL`, ok-checked GET and form POST); the cab dimmer and
   `van_lighting.py` use it.
+- `macbook/scripts/dns_doctor.py` (Mac system Python 3.9+) checks the client
+  resolver during a website outage. Its on-demand `--fix` refreshes local
+  resolver caches only after confirming a repeated Mac-side discrepancy.
 - `macbook/scripts/media_scrub.py` (stable entry; package `macbook/scripts/media_scrub/`,
   stdlib, `/usr/bin/python3` 3.9) feeds the BTT Media bar's PPause text and scrub slider.
   While the bar is open, one detached `watch` process holds a single

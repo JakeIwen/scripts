@@ -15,6 +15,22 @@ This directory contains code executed locally on Jacob's MacBook:
 
 Code that is also deployed to another host belongs in `../shared/` instead.
 
+## DNS troubleshooting
+
+During a partial page load or a `getaddrinfo ENOTFOUND` error, run
+`/usr/bin/python3 ~/dev/scripts/macbook/scripts/dns_doctor.py` on the Mac.
+It compares application lookups with fresh A and AAAA queries to the configured
+DNS endpoints, checks connectivity by IP, and tests Google HTTPS. Applications
+can work from cached answers even if configured DNS fails. A failed or incomplete
+comparison exits nonzero.
+
+Add `--fix` to allow a DNS-only refresh. It requires repeated native lookup
+failures for at least two names, working direct DNS on a single unambiguous
+resolver, and immediate reconfirmation. Native probe timeouts are inconclusive.
+It then signals `mDNSResponder` via noninteractive sudo and verifies again.
+If sudo needs authentication or denies authorization, the tool prints the manual
+command and exits 3 without prompting.
+
 ## Mac media suite
 
 Performance Audio, Convert Video, Custom Conversion, BPM Over Time and Rhythm
