@@ -98,7 +98,8 @@ class VanTVKeyTests(unittest.TestCase):
 
     def test_scope_and_native_shortcut(self):
         wanted, = installer.definitions()
-        self.assertEqual((wanted['BTTShortcutKeyCode'], wanted['BTTShortcutModifierKeys']), (106, 0))
+        # The remapped F16 arrives with the Function flag; a zero-modifier trigger misses it.
+        self.assertEqual((wanted['BTTShortcutKeyCode'], wanted['BTTShortcutModifierKeys']), (106, 8388608))
         self.assertEqual((wanted['BTTPredefinedActionType'], wanted['BTTShortcutToSend']), (264, '56,59,9'))
         self.assertTrue(wanted['BTTAdditionalDataJSON'][triggers.PASSTHROUGH])
         cases = [{'BTTActiveAppBundleIdentifier': app}
@@ -144,7 +145,8 @@ class VanTVKeyTests(unittest.TestCase):
     def test_conflict_prevents_apply_before_mutations(self):
         with contextlib.closing(sqlite3.connect(self.database)) as db, db:
             db.execute('''INSERT INTO ZBTTBASEENTITY (Z_PK,ZUNIQUEIDENTIFIER,ZBELONGSTOPRESET2,
-                ZGESTURETYPE,ZKEYCODE,ZMODIFIERKEYS,ZISENABLED,ZENABLEDNEW) VALUES (2,'other',1,0,106,0,1,1)''')
+                ZGESTURETYPE,ZKEYCODE,ZMODIFIERKEYS,ZISENABLED,ZENABLEDNEW) VALUES (2,'other',1,0,106,?,1,1)''',
+                       (installer.FN,))
         self.assertIn('conflict', self.run_installer())
         with self.assertRaisesRegex(RuntimeError, 'Another enabled shortcut uses F16'):
             self.run_installer('--apply')

@@ -17,6 +17,10 @@ BACKUPS = Path(__file__).resolve().parent / '.local/vantv-key-backups'
 LABEL = 'Van TV key'
 BRAVE = 'com.brave.Browser'
 F16 = 106  # macOS virtual key code
+# BTT receives the hidutil-remapped dictation key as F16 with the Function flag
+# (NSEventModifierFlagFunction) and matches modifiers exactly; a zero-modifier
+# trigger misses it.
+FN = 8388608
 # BTT's native Send Keyboard Shortcut lists modifier key codes before the key:
 # left Shift (56), left Control (59), V (9).
 SEND_SHORTCUT = '56,59,9'
@@ -25,7 +29,7 @@ SEND_SHORTCUT = '56,59,9'
 def definitions():
     # BTT's add_new_trigger files triggers under Global. Match the active app
     # explicitly and keep the helper's pass-through on condition mismatch.
-    wanted = triggers.keyboard_trigger(TRIGGER, F16, 0, f'BTTActiveAppBundleIdentifier == "{BRAVE}"',
+    wanted = triggers.keyboard_trigger(TRIGGER, F16, FN, f'BTTActiveAppBundleIdentifier == "{BRAVE}"',
                                       'Van TV: F16 sends Control+Shift+V in Brave', {})
     wanted.pop('BTTAdditionalActionData')
     wanted.update(BTTPredefinedActionType=triggers.SEND_SHORTCUT, BTTShortcutToSend=SEND_SHORTCUT)
