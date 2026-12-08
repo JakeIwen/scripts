@@ -51,13 +51,19 @@ def parser():
     vantv_key_mode = vantv_key.add_mutually_exclusive_group()
     vantv_key_mode.add_argument('--apply', action='store_true')
     vantv_key_mode.add_argument('--disable', action='store_true', help='turn the remap off, keeping it saved')
+    dictation_key = commands.add_parser('dictation-key', help='inspect/install F16 as a dictation toggle outside Brave')
+    dictation_key_mode = dictation_key.add_mutually_exclusive_group()
+    dictation_key_mode.add_argument('--apply', action='store_true')
+    dictation_key_mode.add_argument('--disable', action='store_true', help='turn the key off, keeping it saved')
+    dictation_key_mode.add_argument('--dry-run', action='store_true',
+                                    help='print the menu item the key would press in the frontmost app; presses nothing')
     repair = commands.add_parser('repair', help='targeted recovery; persistence recovery restarts BTT')
     repair.add_argument('target', choices=('rps', 'persistence', 'sizes', 'paths', 'actions', 'dependencies', 'text',
                                            'key-sequences'))
     repair.add_argument('--apply', action='store_true')
     repair.add_argument('--with-escape', action='store_true', help='RPS repair only')
     repair.add_argument('--full-height-dropdowns', action='store_true', help='persistence repair only')
-    for command in (media_restore, style, repair, text_keys, finder_paste):
+    for command in (media_restore, style, repair, text_keys, finder_paste, dictation_key):
         command.add_argument('--no-checkpoint', action='store_true',
                              help='disable automatic BTT Guard checkpointing in supported installers')
     restore = commands.add_parser('restore-sizes', help='restore only sizes from a verified sizing backup')
@@ -92,6 +98,9 @@ def command_for(args):
         return python('install_finder_paste.py', '--disable' if args.disable else '--apply' if args.apply else '--inspect')
     if args.command == 'vantv-key':
         return python('install_vantv_key.py', '--disable' if args.disable else '--apply' if args.apply else '--inspect')
+    if args.command == 'dictation-key':
+        return python('install_dictation_key.py', '--dry-run' if args.dry_run else '--disable' if args.disable
+                      else '--apply' if args.apply else '--inspect')
     if args.command == 'restore-sizes':
         return jxa('fix_menu_sizes.js', '--restore', str(args.backup.expanduser().resolve()))
     if args.command == 'repair':

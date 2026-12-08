@@ -32,6 +32,7 @@ Apple Events access is sandboxed. `inspect` and `backup` need no Apple Events.
 | `text-keys` | Editing keys outside code editors: Cmd-X with no selection cuts the line and Cmd-C copies it; `'` `"` `` ` `` `(` `[` `{` wrap a selection. `--apply` installs, `--disable` turns them off; see below. |
 | `finder-paste` | Cmd-V in Finder saves a clipboard image (a ctrl-cmd-shift-4 screenshot) as a PNG in the current folder; copied files and text paste as before. `--apply` installs, `--disable` turns it off; see below. |
 | `vantv-key` | Send Control+Shift+V from F16 only while Brave is frontmost. `--apply` installs; `--disable` turns it off. |
+| `dictation-key` | F16 presses the frontmost app's Edit > Start/Stop Dictation, in every app except Brave. `--apply` installs; `--disable` turns it off; `--dry-run` names the item it would press and presses nothing. |
 | `repair rps` | Restore the missing sync-button link without running a deployment; optional `--with-escape`. |
 | `repair sizes` | Repair conflicting min/max dimensions without normalizing valid custom sizes. |
 | `repair paths` | Repair reviewed moved-script paths in active floating-menu actions and named triggers; `--apply` changes command fields only. |
@@ -556,6 +557,41 @@ under `.local/vantv-key-backups/`, and verifies the trigger through the local
 socket and saved store. No restart is needed. A managed BTT Guard monitor that
 last audited this same BTT session as healthy accepts the edit after 10 minutes
 without further changes, subject to the [usual checks](#edits-made-while-btt-runs-are-accepted-automatically).
+
+### Dictation key
+
+F16 (the F5 microphone key, remapped at login) presses the frontmost app's
+**Edit > Start Dictation** item, or **Stop Dictation** when that is what the menu
+offers, so one key toggles dictation from the menu's state. The menu item sends
+DictationIM an explicit start rather than the hotkey path (whether that avoids
+dropped Globe double-taps is unverified), and the double-tap keeps working: no dictation setting (`AppleFnUsageType`
+included) is touched. The trigger's condition is `BTTActiveAppBundleIdentifier !=
+"com.brave.Browser"`, the complement of the [Van TV key](#van-tv-key)'s, so the
+two F16 triggers never both fire; both are matched with the Function flag.
+`dictation_menu.js` finds the menu-bar item titled "Edit" and, in it, the item by
+title (English only, with or without a trailing "…" or "..."). This is a second,
+deliberately different lookup from `text_menu_paste.js`'s Cut/Copy-shortcut one: an
+app with a different Copy shortcut would otherwise hide an item that exists. It
+presses the item once whatever its enabled flag reads (macOS validates closed menus
+lazily), refuses Brave itself and presses nothing if the frontmost app changed before
+the press; an app with no Edit menu or no dictation item is ignored quietly. `--apply`
+and `--inspect` also refuse an enabled Van TV key whose condition is not "Brave is
+frontmost".
+
+```sh
+/usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py dictation-key
+/usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py dictation-key --apply
+/usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py dictation-key --dry-run
+/usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py dictation-key --disable
+```
+
+`--dry-run` prints one JSON line (`app`, `item`, `would_press`) for the frontmost
+app and presses nothing; run it from a terminal and the app is the terminal.
+`--apply` refuses an F16 shortcut other than the Van TV key, backs up the saved
+configuration under `.local/dictation-key-backups/`, checks the condition, verifies
+the trigger through the local socket and saved store, and advances BTT Guard's
+checkpoint as the other wired installers do (`--no-checkpoint` opts out). No restart
+is needed.
 
 ### Stale script references
 

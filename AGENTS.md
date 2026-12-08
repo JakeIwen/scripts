@@ -32,6 +32,7 @@ compare it with this checkout. Deployed files may differ from the repository.
 | `macbook/scripts/van_lighting.py` | BTT Media > Lighting: Solder SW (`toggle switch.solder_flood`) and the Lighting Colour web view (`lights`, `set`, JSON) | the script; `macbook/bettertouchtool/install_lighting_menu.py` installs both callers |
 | `macbook/scripts/media_scrub.py` (`status [--text]`, `seek --b64`) | BTT Media bar: PPause's content script and the scrub-slider Web View | `macbook/scripts/media_scrub/`; `macbook/bettertouchtool/install_media_scrub.py` installs both callers |
 | `pi/scripts/media_position.py` (`serve` JSON-lines protocol, `status`, `seek`) | the Mac `media_scrub` watcher over one `ssh pi@vanpi.lan` session per Media-bar open | the script; its docstring is the wire contract the Mac side mirrors |
+| `macbook/bettertouchtool/dictation_menu.js` (with `text_selection.js`) | the BTT dictation-key trigger reads both by absolute path at each F16 press | `macbook/bettertouchtool/install_dictation_key.py` installs the caller |
 | `macbook/scripts/iterm_tile.js` | BTT Media > Mac: iTerm↑ (`external`) and iTerm↓ (`builtin`) | the script; `macbook/bettertouchtool/install_mac_menu.py` installs both callers |
 | `macbook/scripts/llm_photo_inbox.py` | iPhone Shortcuts Run Script over SSH (raw photo on stdin) | standalone stdlib Python 3.9+; macOS `sips`, `ps`, `pgrep`, `osascript` and running iTerm2 |
 | `macbook/scripts/cpu_percent.py` | Mac Panel BTT menu-bar item's script (prints `37%`, whole-machine CPU busy; state in `~/.local/state/cpu-percent/`) | the script; `bettertouchtool/install_mac_panel_menu.py` installs the caller |
@@ -358,8 +359,8 @@ compare it with this checkout. Deployed files may differ from the repository.
   is the one initializer map; all installed predicates are checked against it and
   BTT's built-ins. The paste variable test precedes the focused-element dump.
   `trigger_install.py` takes editing-variable logic as an installer hook and
-  permits only the explicit disjoint Finder/non-text and editing-key/text Cmd-V
-  UUID pair; `editing_key_ids.py` owns those shared stable IDs without importing
+  permits only the explicit disjoint pairs: Finder/non-text with editing-key/text
+  Cmd-V, and the Van TV key with the dictation key on F16; `editing_key_ids.py` owns those shared stable IDs without importing
   either installer. Unrelated same-key triggers still conflict. Never select by
   posting keys: neither BTT's key actions nor `CGEventPost` confirm delivery.
   Their tests reuse `tests/firefox_editor_fixture.cjs`, the Firefox marker model
@@ -444,7 +445,20 @@ compare it with this checkout. Deployed files may differ from the repository.
   `macbook/launchagents/com.jacobr.dictation-key-f16.plist` remaps the F5
   dictation key to F16 with `hidutil` at login. In Brave, the BTT `vantv-key`
   trigger sends Control+Shift+V, which toggles castit's Van TV side panel when
-  assigned to the extension in Brave. Setting `UserKeyMapping` replaces the whole list,
+  assigned to the extension in Brave. In every other app the BTT
+  `dictation-key` trigger (`macbook/bettertouchtool/install_dictation_key.py`, run by
+  `btt.py dictation-key [--apply|--disable|--dry-run]`) runs `dictation_menu.js`, which
+  presses the frontmost app's Edit > Start Dictation (or Stop Dictation) item through
+  Accessibility. Its Edit-menu lookup is by the menu-bar title "Edit", deliberately unlike
+  `text_menu_paste.js`'s Cut/Copy-shortcut lookup; it refuses Brave itself (the installer
+  passes the bundle id) and presses nothing if the frontmost app changed. `editing_key_ids.py`
+  holds both F16 triggers' ids, `BRAVE_BUNDLE`, their scope conditions
+  (`PEER_SCOPE_CONDITIONS`) and the exempt same-key pairs (`DISJOINT_TRIGGER_PAIRS`: Finder
+  paste with Cmd-V line paste; Van TV key with the dictation key). `trigger_install.conflicts`
+  honours those pairs, and `peer_scope_errors` makes each F16 installer refuse to enable
+  beside a peer whose installed condition is not its declared scope. `trigger_install.F16`/
+  `FUNCTION` give the key code and Function flag both F16 installers match. It changes no
+  dictation setting. Setting `UserKeyMapping` replaces the whole list,
   so any other key remap joins that plist rather than getting its own agent.
   `macbook/mac_panel/` is the Mac Panel, `http://127.0.0.1:8769/` (port 8769;
   `macpanel` alias in `~/.zshrc`; BTT menu-bar icon and ctrl+opt+cmd+P from

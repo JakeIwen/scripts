@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import btt_socket
+import editing_key_ids as ids
 import install_finder_paste as finder
 import install_text_editing_keys as keys
 import text_editing_conditions as conditions
@@ -206,7 +207,9 @@ class EmittedScriptTests(unittest.TestCase):
              'lineClipboardVariable': conditions.LINE_CLIPBOARD_VARIABLE, 'waitForTag': False})
 
     def test_the_disjoint_pair_is_built_from_the_one_finder_and_paste_line_ids(self):
-        self.assertEqual(keys.DISJOINT_TRIGGER_PAIRS, (frozenset({finder.TRIGGER, keys.PASTE_LINE_ID}),))
+        # The Van TV / dictation pair (F16 in and out of Brave) is the only other exemption.
+        self.assertEqual(keys.DISJOINT_TRIGGER_PAIRS, (frozenset({finder.TRIGGER, keys.PASTE_LINE_ID}),
+                                                       frozenset({ids.VANTV_KEY_ID, ids.DICTATION_KEY_ID})))
         self.assertEqual(keys.PASTE_LINE_ID, keys.stable_uuid('paste line'))
         self.assertEqual(by_note('pastes above the line')['BTTUUID'], keys.PASTE_LINE_ID)
         self.assertEqual(triggers.DISJOINT_TRIGGER_PAIRS, keys.DISJOINT_TRIGGER_PAIRS)

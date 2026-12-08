@@ -515,8 +515,11 @@ hidutil mappings don't survive logout or restart. Dictation still starts from
 the Globe key, and fn+F5 still sends F5. When Brave is frontmost, the BetterTouchTool
 [`vantv-key` trigger](bettertouchtool/README.md#van-tv-key) turns F16 into
 Control+Shift+V. Assign that shortcut to Van TV's **Activate the extension** at
-`brave://extensions/shortcuts` to toggle its side panel. BTT leaves F16 alone
-outside Brave.
+`brave://extensions/shortcuts` to toggle its side panel. In every other app the
+[`dictation-key` trigger](bettertouchtool/README.md#dictation-key) makes F16 press
+the frontmost app's Edit > Start/Stop Dictation item (an app with no such item
+ignores the key). It sends the same explicit menu command as choosing the item with
+the mouse; whether that avoids a dropped Globe double-tap is not verified.
 
 - Install or update, from the repository root:
   `cp macbook/launchagents/com.jacobr.dictation-key-f16.plist ~/Library/LaunchAgents/`,
@@ -527,6 +530,9 @@ outside Brave.
 - Remove: `launchctl bootout gui/$(id -u)/com.jacobr.dictation-key-f16`, delete
   the plist from `~/Library/LaunchAgents/`, and run
   `hidutil property --set '{"UserKeyMapping":[]}'`.
+- BTT triggers: `/usr/bin/python3 -B macbook/bettertouchtool/btt.py dictation-key` shows
+  the saved state; `--apply` installs, `--disable` turns it off, `--dry-run` names
+  the item F16 would press in the frontmost app.
 
 ## Dim cab lights when the monitor is plugged in
 

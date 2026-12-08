@@ -10,17 +10,12 @@ import subprocess
 import sys
 
 from btt_common import current_database, records
+from editing_key_ids import VANTV_KEY_ID as TRIGGER, VANTV_SCOPE_CONDITION
 import trigger_install as triggers
 
-TRIGGER = '43F18399-FEE7-4BFD-A41B-D85C9C36D68E'
 BACKUPS = Path(__file__).resolve().parent / '.local/vantv-key-backups'
 LABEL = 'Van TV key'
-BRAVE = 'com.brave.Browser'
-F16 = 106  # macOS virtual key code
-# BTT receives the hidutil-remapped dictation key as F16 with the Function flag
-# (NSEventModifierFlagFunction) and matches modifiers exactly; a zero-modifier
-# trigger misses it.
-FN = 8388608
+F16, FN = triggers.F16, triggers.FUNCTION
 # BTT's native Send Keyboard Shortcut lists modifier key codes before the key:
 # left Shift (56), left Control (59), V (9).
 SEND_SHORTCUT = '56,59,9'
@@ -29,7 +24,7 @@ SEND_SHORTCUT = '56,59,9'
 def definitions():
     # BTT's add_new_trigger files triggers under Global. Match the active app
     # explicitly and keep the helper's pass-through on condition mismatch.
-    wanted = triggers.keyboard_trigger(TRIGGER, F16, FN, f'BTTActiveAppBundleIdentifier == "{BRAVE}"',
+    wanted = triggers.keyboard_trigger(TRIGGER, F16, FN, VANTV_SCOPE_CONDITION,
                                       'Van TV: F16 sends Control+Shift+V in Brave', {})
     wanted.pop('BTTAdditionalActionData')
     wanted.update(BTTPredefinedActionType=triggers.SEND_SHORTCUT, BTTShortcutToSend=SEND_SHORTCUT)
@@ -46,6 +41,8 @@ def inspect(database, plan):
                               'application scope, key, action, condition presence and enabled state verified'))
     for uid in triggers.conflicts(database, plan):
         print('conflict  another enabled shortcut uses F16: ' + uid)
+    for error in triggers.peer_scope_errors(database, plan):
+        print('conflict  overlapping F16 peer ' + error)
 
 
 def main(argv=None):
@@ -60,6 +57,8 @@ def main(argv=None):
     if args.apply:
         if triggers.conflicts(database, plan):
             raise RuntimeError('Another enabled shortcut uses F16; no changes made. Run without --apply to inspect.')
+        if triggers.peer_scope_errors(database, plan):
+            raise RuntimeError('The dictation key overlaps this one; no changes made. Run without --apply to inspect.')
         touched = triggers.install(database, plan, LABEL, BACKUPS, 'vantv-key-')
         print('Verified saved Van TV key.' if touched else 'Van TV key already installed, saved and enabled.')
     elif args.disable:

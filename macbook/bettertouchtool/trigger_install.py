@@ -14,13 +14,18 @@ from typing import NamedTuple
 
 from btt_common import active_triggers, app_scopes, backup_configuration, connect, entity_ids, records
 import btt_socket
-from editing_key_ids import DISJOINT_TRIGGER_PAIRS
+from editing_key_ids import DISJOINT_TRIGGER_PAIRS, PEER_SCOPE_CONDITIONS
 import text_editing_conditions as conditions
 
 PASSTHROUGH = 'BTTKeyboardShortcutPerformDefaultOnAdvancedConditionMismatch'
 KEYBOARD = 0
 SEND_SHORTCUT = 264
 SHIFT, COMMAND = 1 << 17, 1 << 20
+F16 = 106  # macOS virtual key code
+# BTT receives the hidutil-remapped dictation key as F16 with the Function flag
+# (NSEventModifierFlagFunction) and matches modifiers exactly; a zero-modifier
+# trigger misses it.
+FUNCTION = 1 << 23
 GLOBAL = 'BT.G'
 
 
@@ -188,15 +193,47 @@ def saved_errors(database, plan, enabled):
     return errors
 
 
-def conflicts(database, plan):
-    """Other enabled shortcuts in an active preset, in any app, on one of the plan's keys."""
+def _same_key_peers(database, plan):
+    """UUIDs of other enabled shortcuts in an active preset, in any app, on one of the plan's keys,
+    each with the plan UUID it shares the key with."""
     ours = {d['BTTUUID'] for d in plan}
     keys = {(d['BTTShortcutKeyCode'], d['BTTShortcutModifierKeys']): d['BTTUUID']
             for d in plan if d['BTTTriggerType'] == KEYBOARD}
-    return sorted(row['ZUNIQUEIDENTIFIER'] for row in active_triggers(database, KEYBOARD)
+    return sorted((row['ZUNIQUEIDENTIFIER'], keys[key]) for row in active_triggers(database, KEYBOARD)
                   if row['ZUNIQUEIDENTIFIER'] not in ours
-                  and (key := (row['ZKEYCODE'], row['ZMODIFIERKEYS'] or 0)) in keys
-                  and frozenset({row['ZUNIQUEIDENTIFIER'], keys[key]}) not in DISJOINT_TRIGGER_PAIRS)
+                  and (key := (row['ZKEYCODE'], row['ZMODIFIERKEYS'] or 0)) in keys)
+
+
+def conflicts(database, plan):
+    """Other enabled shortcuts in an active preset, in any app, on one of the plan's keys."""
+    return [peer for peer, own in _same_key_peers(database, plan)
+            if frozenset({peer, own}) not in DISJOINT_TRIGGER_PAIRS]
+
+
+def _canonical_or_none(predicate):
+    try:
+        return conditions.canonical(predicate)
+    except RuntimeError:  # a condition Foundation cannot parse is not the declared scope
+        return None
+
+
+def peer_scope_errors(database, plan):
+    """Exempt same-key peers whose installed condition is not their declared scope.
+
+    The exemption names a peer by UUID, but it is the peer's condition that keeps the two
+    from firing together; a peer edited in BTT would overlap silently. Only peers with a
+    declared scope (editing_key_ids.PEER_SCOPE_CONDITIONS) are checked.
+    """
+    errors = []
+    for peer, own in _same_key_peers(database, plan):
+        expected = PEER_SCOPE_CONDITIONS.get(peer)
+        if expected is None or frozenset({peer, own}) not in DISJOINT_TRIGGER_PAIRS:
+            continue
+        exported = btt_socket.exported_trigger(peer) or {}
+        installed = exported.get('BTTTriggerConditionsFormat') or exported.get('BTTTriggerConditionsFormatReadOnly')
+        if not installed or _canonical_or_none(installed) != conditions.canonical(expected):
+            errors.append(f'{peer}: its condition is not "{expected}"')
+    return errors
 
 
 def _wait_for_save(label, check):
