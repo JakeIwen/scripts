@@ -576,7 +576,10 @@ presses the item once whatever its enabled flag reads (macOS validates closed me
 lazily), refuses Brave itself and presses nothing if the frontmost app changed before
 the press; an app with no Edit menu or no dictation item is ignored quietly. `--apply`
 and `--inspect` also refuse an enabled Van TV key whose condition is not "Brave is
-frontmost".
+frontmost". BTT keeps one script context across presses and loads the runtime files
+again at each one, so their top-level names are `var` or functions: a top-level
+`const` or `let` fails every press after the first with "duplicate variable". A
+failed press shows a "Dictation key stopped" notification with the error.
 
 ```sh
 /usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py dictation-key

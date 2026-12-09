@@ -140,3 +140,15 @@ test('a refused press is an error, not a success', () => {
     const {run} = dictationFixture({extra: ['Start Dictation…'], pressStatus: -25200});
     assert.deepEqual(run({}), {ok: false, error: 'The app refused its Start Dictation… command.'});
 });
+
+test('the runtime loads again in a context that already ran it, as BTT does at each press', () => {
+    // BTT's script engine keeps its globals between presses; a top-level const made every press after the first fail.
+    const context = vm.createContext({$: Object.assign(x => x, {}), ObjC: {import() {}, unwrap: x => x}});
+    const load = () => {
+        for (const file of ['text_selection.js', 'dictation_menu.js'])
+            vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
+    };
+    load();
+    assert.doesNotThrow(load);
+    assert.equal(typeof context.runDictationMenu, 'function');
+});

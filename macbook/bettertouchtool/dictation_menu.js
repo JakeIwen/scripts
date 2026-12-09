@@ -11,12 +11,15 @@
 // Here the menu is the menu-bar item titled "Edit", so nothing depends on shortcuts.
 ObjC.import('AppKit');
 
-const DICTATION_ACTIONS = {'Start Dictation': 'start', 'Stop Dictation': 'stop'};
+// BTT keeps one script context across presses and loads this file again at each one, so a
+// top-level const or let fails every press after the first ("duplicate variable"). Top-level
+// names here are var or functions.
+var DICTATION_MENU_ACTIONS = {'Start Dictation': 'start', 'Stop Dictation': 'stop'};
 
 function dictationAction(title) {
     // Apps spell the item with a trailing ellipsis ("Start Dictation…") or three dots.
     const bare = String(title || '').trim().replace(/(…|\.\.\.)$/, '').trim();
-    return Object.prototype.hasOwnProperty.call(DICTATION_ACTIONS, bare) ? DICTATION_ACTIONS[bare] : null;
+    return Object.prototype.hasOwnProperty.call(DICTATION_MENU_ACTIONS, bare) ? DICTATION_MENU_ACTIONS[bare] : null;
 }
 
 function dictationEditMenuItems(application) {
