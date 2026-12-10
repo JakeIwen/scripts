@@ -11,8 +11,10 @@ const BRAVE = 'com.brave.Browser';
 // The dictation key's runtime against a stubbed menu bar: which Edit-menu item it picks and
 // whether it presses it. Accessibility and NSWorkspace are stubbed; nothing here drives an app.
 // `later` is the frontmost app seen from the second read on (the app changing before the press).
+// Each run's clock is 10 s after the last unless a test passes its own; `onDelay(items, waits)`
+// runs at each wait, so a test can retitle an item the way an app does after a press.
 function dictationFixture({extra = [], edit = true, enabled = true, bundle = 'com.example.app', bar = true,
-                           pressStatus = 0, copyKey = 'c', later = null, otherMenus = []} = {}) {
+                           pressStatus = 0, copyKey = 'c', later = null, otherMenus = [], onDelay = null} = {}) {
     const application = {}, menuBar = {}, editTop = {}, menu = {}, presses = [];
     const standard = [['Cut', 'x'], ['Copy', copyKey], ['Paste', 'v']].map(([title, key]) => ({title, key}));
     const items = [...standard, ...extra.map(title => ({title, enabled}))].map(item => ({enabled: true, ...item}));
@@ -32,7 +34,10 @@ function dictationFixture({extra = [], edit = true, enabled = true, bundle = 'co
         AXUIElementCreateApplication: pid => { assert.equal(pid, 4242); return application; },
         AXUIElementPerformAction(element, action) { presses.push({element, action}); return pressStatus; },
     });
-    const context = vm.createContext({$: native, ObjC: {import() {}, unwrap: x => x, castRefToObject: x => x}});
+    const waits = [];
+    let fakeNow = 1e9;
+    const context = vm.createContext({$: native, ObjC: {import() {}, unwrap: x => x, castRefToObject: x => x},
+                                      delay(seconds) { waits.push(seconds); if (onDelay) onDelay(items, waits); }});
     for (const file of ['text_selection.js', 'dictation_menu.js'])
         vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
     context.selectionAttribute = (element, name) => {
@@ -44,8 +49,8 @@ function dictationFixture({extra = [], edit = true, enabled = true, bundle = 'co
         if (owner) return array(owner.menu.items);
         return {AXTitle: element.title, AXEnabled: element.enabled}[name] ?? null;
     };
-    const run = options => JSON.parse(context.runDictationMenu({brave: BRAVE, ...options}));
-    return {run, presses, items, runRaw: options => JSON.parse(context.runDictationMenu(options))};
+    const run = options => JSON.parse(context.runDictationMenu({brave: BRAVE, clock: () => (fakeNow += 10000), ...options}));
+    return {run, presses, items, waits, runRaw: options => JSON.parse(context.runDictationMenu(options))};
 }
 
 const result = outcome => JSON.parse(outcome.result);
@@ -151,4 +156,46 @@ test('the runtime loads again in a context that already ran it, as BTT does at e
     load();
     assert.doesNotThrow(load);
     assert.equal(typeof context.runDictationMenu, 'function');
+});
+
+test('a second press right after the first is ignored, so a double-tap counts once', () => {
+    const {run, presses} = dictationFixture({extra: ['Start Dictation…']});
+    const at = time => ({clock: () => time});
+    assert.equal(result(run(at(50000))).pressed, true);
+    assert.deepEqual(result(run(at(50180))), {app: 'com.example.app', item: null, action: null,
+                                              note: 'repeat press ignored', pressed: false});
+    // A third tap is measured from the second, not the first.
+    assert.equal(result(run(at(50700))).pressed, false);
+    assert.equal(presses.length, 1);
+    assert.equal(result(run(at(51300))).pressed, true);
+    assert.equal(presses.length, 2);
+});
+
+test('a dry run is never a repeat press and does not count as a press', () => {
+    const {run, presses} = dictationFixture({extra: ['Start Dictation…']});
+    const at = time => ({clock: () => time});
+    assert.equal(result(run({dryRun: true, ...at(50000)})).would_press, true);
+    assert.equal(result(run({dryRun: true, ...at(50100)})).would_press, true);
+    assert.equal(result(run(at(50200))).pressed, true);
+    assert.equal(presses.length, 1);
+});
+
+test('a stuck Cancel Dictation item is cancelled, then dictation is started once the item offers it', () => {
+    const {run, presses, items, waits} = dictationFixture({
+        extra: ['Cancel Dictation'],
+        onDelay: (all, waited) => { if (waited.length === 3) all[3].title = 'Start Dictation…'; },
+    });
+    assert.deepEqual(result(run({})), {app: 'com.example.app', item: 'Cancel Dictation', action: 'cancel',
+                                       enabled: true, pressed: true, then: 'Start Dictation…'});
+    assert.deepEqual(presses, [{element: items[3], action: 'AXPress'}, {element: items[3], action: 'AXPress'}]);
+    assert.equal(waits.length, 3);
+});
+
+test('a Cancel Dictation item that never offers a start again is pressed once', () => {
+    const {run, presses, waits} = dictationFixture({extra: ['Cancel Dictation']});
+    const outcome = result(run({}));
+    assert.equal(outcome.pressed, true);
+    assert.equal(outcome.note, 'cancelled; the item did not offer a start again');
+    assert.equal(presses.length, 1);
+    assert.ok(waits.length >= 20 && waits.length <= 30, String(waits.length));
 });

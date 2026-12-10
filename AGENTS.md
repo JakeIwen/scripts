@@ -449,7 +449,8 @@ compare it with this checkout. Deployed files may differ from the repository.
   `dictation-key` trigger (`macbook/bettertouchtool/install_dictation_key.py`, run by
   `btt.py dictation-key [--apply|--disable|--dry-run]`) runs `dictation_menu.js`, which
   presses the frontmost app's Edit > Start Dictation (or Stop Dictation) item through
-  Accessibility. Its Edit-menu lookup is by the menu-bar title "Edit", deliberately unlike
+  Accessibility. A press within 0.6 s of the previous one is ignored (a Globe-habit double-tap
+  counts once), and a stuck "Cancel Dictation" item is pressed, then Start once the item offers it. Its Edit-menu lookup is by the menu-bar title "Edit", deliberately unlike
   `text_menu_paste.js`'s Cut/Copy-shortcut lookup; it refuses Brave itself (the installer
   passes the bundle id) and presses nothing if the frontmost app changed. `editing_key_ids.py`
   holds both F16 triggers' ids, `BRAVE_BUNDLE`, their scope conditions

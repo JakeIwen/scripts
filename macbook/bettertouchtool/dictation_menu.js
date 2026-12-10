@@ -1,7 +1,8 @@
 // Runtime for the dictation key (install_dictation_key.py): presses the frontmost
 // app's Edit > Start Dictation (or Stop Dictation, whichever the menu offers) through
 // Accessibility. The menu item sends DictationIM an explicit start, which skips the
-// checks that drop a Globe double-tap. BTT's JXA engine runs it after
+// checks that drop a Globe double-tap. A second press right after the first is ignored,
+// so a double-tap made out of Globe habit counts once. BTT's JXA engine runs it after
 // text_selection.js, whose selectionAttribute helper it uses. Menu titles are matched
 // in English only.
 //
@@ -14,7 +15,15 @@ ObjC.import('AppKit');
 // BTT keeps one script context across presses and loads this file again at each one, so a
 // top-level const or let fails every press after the first ("duplicate variable"). Top-level
 // names here are var or functions.
-var DICTATION_MENU_ACTIONS = {'Start Dictation': 'start', 'Stop Dictation': 'stop'};
+var DICTATION_MENU_ACTIONS = {'Start Dictation': 'start', 'Stop Dictation': 'stop', 'Cancel Dictation': 'cancel'};
+// A press this soon after the previous one is ignored. Two starts in a row leave the app's
+// item stuck on "Cancel Dictation" (seen in iTerm2, macOS 27.0.1), and a start then a stop
+// would do nothing useful either. Globe's own double-tap window is 0.5 s.
+var DICTATION_REPEAT_MS = 600;
+// How long a pressed "Cancel Dictation" may take to turn back into "Start Dictation" (1.5 s seen).
+var DICTATION_RESET_WAIT_S = 2.5;
+// Time of the previous press. Declared without a value, so loading this file again keeps it.
+var dictationLastPressAt;
 
 function dictationAction(title) {
     // Apps spell the item with a trailing ellipsis ("Start Dictation…") or three dots.
@@ -52,12 +61,36 @@ function dictationFrontmost() {
     return {pid: Number(front.processIdentifier), bundle: ObjC.unwrap(front.bundleIdentifier)};
 }
 
+function dictationRepeatPress(clock) {
+    // Every press moves the window, so a held key or a triple tap still counts once.
+    const now = clock(), previous = dictationLastPressAt;
+    dictationLastPressAt = now;
+    return previous !== undefined && now >= previous && now - previous < DICTATION_REPEAT_MS;
+}
+
+function dictationPress(found) {
+    if ($.AXUIElementPerformAction(found.item, $('AXPress')) !== 0)
+        throw new Error('The app refused its ' + found.title + ' command.');
+}
+
+function dictationStartAfterCancel(application) {
+    // The title changes a moment after the press; poll until the item offers a start again.
+    for (let waited = 0; waited < DICTATION_RESET_WAIT_S; waited += 0.1) {
+        delay(0.1);
+        const found = findDictationItem(dictationEditMenuItems(application));
+        if (found && found.action === 'start') return found;
+    }
+    return null;
+}
+
 function dictationOutcome(options) {
     if (!options.brave) throw new Error('The dictation runtime was not given the Brave bundle id.');
     if (!$.AXIsProcessTrusted()) throw new Error('BetterTouchTool needs Accessibility access.');
+    const clock = options.clock || Date.now;
     const front = dictationFrontmost();
     const outcome = {app: front.bundle, item: null, action: null};
     const done = note => Object.assign(outcome, {note}, options.dryRun ? {would_press: false} : {pressed: false});
+    if (!options.dryRun && dictationRepeatPress(clock)) return done('repeat press ignored');
     // BTT's condition keeps the key out of Brave; this also covers Brave coming forward after it fired.
     if (front.bundle === options.brave) return done('Brave keeps F16 for Van TV');
     const application = $.AXUIElementCreateApplication(front.pid);
@@ -68,9 +101,17 @@ function dictationOutcome(options) {
     outcome.enabled = ObjC.unwrap(selectionAttribute(found.item, 'AXEnabled', {optional: true})) === true;
     if (options.dryRun) return Object.assign(outcome, {would_press: true});
     if (dictationFrontmost().pid !== front.pid) return done('the frontmost app changed; nothing pressed');
-    if ($.AXUIElementPerformAction(found.item, $('AXPress')) !== 0)
-        throw new Error('The app refused its ' + found.title + ' command.');
-    return Object.assign(outcome, {pressed: true});
+    dictationPress(found);
+    Object.assign(outcome, {pressed: true});
+    if (found.action !== 'cancel') return outcome;
+    // An app shows "Cancel Dictation" when its item is out of step with DictationIM (a session
+    // that is running shows Stop). Cancelling resets it; the key was pressed to dictate, so start.
+    const start = dictationStartAfterCancel(application);
+    dictationLastPressAt = clock();  // presses made during the wait above count as repeats
+    if (!start) return Object.assign(outcome, {note: 'cancelled; the item did not offer a start again'});
+    if (dictationFrontmost().pid !== front.pid) return Object.assign(outcome, {note: 'cancelled; the frontmost app changed'});
+    dictationPress(start);
+    return Object.assign(outcome, {then: start.title});
 }
 
 function runDictationMenu(options) {

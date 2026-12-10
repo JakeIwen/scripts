@@ -581,6 +581,12 @@ again at each one, so their top-level names are `var` or functions: a top-level
 `const` or `let` fails every press after the first with "duplicate variable". A
 failed press shows a "Dictation key stopped" notification with the error.
 
+Press the key once. A press within 0.6 s of the previous one is ignored, so a double-tap
+made out of Globe habit counts as one press. Two starts in a row leave the app's item
+stuck on **Cancel Dictation** (seen in iTerm2 on macOS 27.0.1, where it stayed stuck
+through a later Globe session); when the key finds that title it presses it, waits up
+to 2.5 s for the item to offer **Start Dictation** again and presses that.
+
 ```sh
 /usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py dictation-key
 /usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py dictation-key --apply
