@@ -22,8 +22,10 @@ var DICTATION_MENU_ACTIONS = {'Start Dictation': 'start', 'Stop Dictation': 'sto
 var DICTATION_REPEAT_MS = 600;
 // How long a pressed "Cancel Dictation" may take to turn back into "Start Dictation" (1.5 s seen).
 var DICTATION_RESET_WAIT_S = 2.5;
-// Time of the previous press. Declared without a value, so loading this file again keeps it.
-var dictationLastPressAt;
+// Where the previous press time is kept (~/Library/Preferences/<suite>.plist). A script global is
+// not enough: a press that arrives while another is still waiting runs in a second script context.
+var DICTATION_STATE_SUITE = 'com.jacobr.dictation-key';
+var DICTATION_LAST_PRESS_KEY = 'lastPressMs';
 
 function dictationAction(title) {
     // Apps spell the item with a trailing ellipsis ("Start Dictation…") or three dots.
@@ -61,11 +63,17 @@ function dictationFrontmost() {
     return {pid: Number(front.processIdentifier), bundle: ObjC.unwrap(front.bundleIdentifier)};
 }
 
+function dictationStampPress(now) {
+    const state = $.NSUserDefaults.alloc.initWithSuiteName(DICTATION_STATE_SUITE);
+    const previous = Number(state.doubleForKey(DICTATION_LAST_PRESS_KEY));  // 0 when never set
+    state.setDoubleForKey(now, DICTATION_LAST_PRESS_KEY);
+    return previous;
+}
+
 function dictationRepeatPress(clock) {
     // Every press moves the window, so a held key or a triple tap still counts once.
-    const now = clock(), previous = dictationLastPressAt;
-    dictationLastPressAt = now;
-    return previous !== undefined && now >= previous && now - previous < DICTATION_REPEAT_MS;
+    const now = clock(), previous = dictationStampPress(now);
+    return previous > 0 && now >= previous && now - previous < DICTATION_REPEAT_MS;
 }
 
 function dictationPress(found) {
@@ -107,7 +115,7 @@ function dictationOutcome(options) {
     // An app shows "Cancel Dictation" when its item is out of step with DictationIM (a session
     // that is running shows Stop). Cancelling resets it; the key was pressed to dictate, so start.
     const start = dictationStartAfterCancel(application);
-    dictationLastPressAt = clock();  // presses made during the wait above count as repeats
+    dictationStampPress(clock());  // a press queued behind the wait above counts as a repeat
     if (!start) return Object.assign(outcome, {note: 'cancelled; the item did not offer a start again'});
     if (dictationFrontmost().pid !== front.pid) return Object.assign(outcome, {note: 'cancelled; the frontmost app changed'});
     dictationPress(start);

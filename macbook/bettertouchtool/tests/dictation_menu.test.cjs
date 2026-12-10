@@ -12,9 +12,11 @@ const BRAVE = 'com.brave.Browser';
 // whether it presses it. Accessibility and NSWorkspace are stubbed; nothing here drives an app.
 // `later` is the frontmost app seen from the second read on (the app changing before the press).
 // Each run's clock is 10 s after the last unless a test passes its own; `onDelay(items, waits)`
-// runs at each wait, so a test can retitle an item the way an app does after a press.
+// runs at each wait, so a test can retitle an item the way an app does after a press. `state` is
+// the saved press time; two fixtures given the same Map stand for two of BTT's script contexts.
 function dictationFixture({extra = [], edit = true, enabled = true, bundle = 'com.example.app', bar = true,
-                           pressStatus = 0, copyKey = 'c', later = null, otherMenus = [], onDelay = null} = {}) {
+                           pressStatus = 0, copyKey = 'c', later = null, otherMenus = [], onDelay = null,
+                           state = new Map()} = {}) {
     const application = {}, menuBar = {}, editTop = {}, menu = {}, presses = [];
     const standard = [['Cut', 'x'], ['Copy', copyKey], ['Paste', 'v']].map(([title, key]) => ({title, key}));
     const items = [...standard, ...extra.map(title => ({title, enabled}))].map(item => ({enabled: true, ...item}));
@@ -33,6 +35,10 @@ function dictationFixture({extra = [], edit = true, enabled = true, bundle = 'co
         AXIsProcessTrusted: () => true,
         AXUIElementCreateApplication: pid => { assert.equal(pid, 4242); return application; },
         AXUIElementPerformAction(element, action) { presses.push({element, action}); return pressStatus; },
+        NSUserDefaults: {alloc: {initWithSuiteName(suite) {
+            assert.equal(suite, 'com.jacobr.dictation-key');
+            return {doubleForKey: key => state.get(key) ?? 0, setDoubleForKey: (value, key) => state.set(key, value)};
+        }}},
     });
     const waits = [];
     let fakeNow = 1e9;
@@ -198,4 +204,15 @@ test('a Cancel Dictation item that never offers a start again is pressed once', 
     assert.equal(outcome.note, 'cancelled; the item did not offer a start again');
     assert.equal(presses.length, 1);
     assert.ok(waits.length >= 20 && waits.length <= 30, String(waits.length));
+});
+
+test('a press that lands in another script context while one is waiting is still a repeat', () => {
+    // BTT ran the second tap of a double-tap in its own context while the first waited on a
+    // Cancel Dictation item; both then pressed Start.
+    const state = new Map(), at = time => ({clock: () => time});
+    const first = dictationFixture({extra: ['Start Dictation…'], state});
+    const second = dictationFixture({extra: ['Start Dictation…'], state});
+    assert.equal(result(first.run(at(70000))).pressed, true);
+    assert.equal(result(second.run(at(70170))).note, 'repeat press ignored');
+    assert.deepEqual(second.presses, []);
 });

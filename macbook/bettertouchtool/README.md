@@ -585,7 +585,11 @@ Press the key once. A press within 0.6 s of the previous one is ignored, so a do
 made out of Globe habit counts as one press. Two starts in a row leave the app's item
 stuck on **Cancel Dictation** (seen in iTerm2 on macOS 27.0.1, where it stayed stuck
 through a later Globe session); when the key finds that title it presses it, waits up
-to 2.5 s for the item to offer **Start Dictation** again and presses that.
+to 2.5 s for the item to offer **Start Dictation** again and presses that. The item also
+reads **Cancel Dictation** for about a second after a stop. The previous press time is
+kept in the preferences domain `com.jacobr.dictation-key` (`lastPressMs`), not in a
+script global, because BTT runs a press that arrives during that wait in a second
+script context.
 
 ```sh
 /usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py dictation-key
