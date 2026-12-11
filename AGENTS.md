@@ -1855,9 +1855,10 @@ The active design is represented by:
   disk by label (`s mount_disks <label>`, `s umount_disks <label>`) without
   asking when all of these hold, checked just before each step: the ignition
   flag `/home/pi/hooks/ignition_is_on` is absent; no backup job is running
-  (`cd /home/pi/scripts/backup && python3 -B -c 'import backup_locks as b;
-  print(b.active_jobs())'` prints `{}`), because the unmount TERMs any job
-  holding that disk; and the disk was unmounted when the agent found it, so it
+  (`cd /home/pi/scripts/backup && sudo python3 -B -c 'import backup_locks as
+  b; print(b.active_jobs())'` prints `{}`), because the unmount TERMs any job
+  holding that disk. It needs `sudo`: run as `pi` it cannot read root jobs'
+  lock descriptors and prints `{}` even while one runs. And the disk was unmounted when the agent found it, so it
   leaves it unmounted again. Mounting alone is harmless. Disks in `MOUNT_LABELS`
   belong to the policy reconcile: leave them as found. Never pass `--spindown`
   or force an unmount that refuses a busy consumer.
