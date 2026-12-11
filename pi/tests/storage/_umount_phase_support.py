@@ -126,7 +126,7 @@ def _scenario_config(scenario: Scenario) -> str:
     ]
 
     field_groups = (
-        _sequence_fields(scenario.identities, {"output": "IDENTITY_SEQ"}),
+        _sequence_fields(scenario.identities, {"output": "IDENTITY_SEQ", "status": "IDENTITY_STATUS"}),
         _sequence_fields(scenario.smart_checks, {"status": "SMART_CHECK_STATUS"}),
         _sequence_fields(
             scenario.resolutions,
@@ -447,7 +447,11 @@ ud_fast_identity() {
   UD_FAST_PARENT=$UD_PARENT
   UD_FAST_DISKSEQ=${IDENTITY_SEQ[$key]-${IDENTITY_SEQ[$last]-123}}
   trace "identity:$1:$REPLY:$UD_FAST_DISKSEQ"
-  [[ -n "$UD_FAST_DISKSEQ" ]]
+  if (( ${IDENTITY_STATUS[$key]-${IDENTITY_STATUS[$last]-0}} == 1 )); then
+    UD_FAST_PARENT=
+    return 1
+  fi
+  [[ -n "$UD_FAST_DISKSEQ" ]] || return 2
 }
 
 ud_fake_smart_available() { (( SMART_AVAILABLE )); }
@@ -480,9 +484,14 @@ ud_fake_state_mv() {
 }
 
 function /usr/bin/lsblk() {
-  [[ "$*" == '-nr -o MAJ:MIN -- /dev/sdz' ]] || unexpected_external /usr/bin/lsblk "$@"
-  trace "ata-topology:$5"
-  printf '8:240\n8:241\n8:242\n'
+  [[ "$*" == '-nrpo NAME,MAJ:MIN -- /dev/sdz' ]] || unexpected_external /usr/bin/lsblk "$@"
+  trace "ata-topology:$4"
+  printf '/dev/sdz 8:240\n/dev/sdz1 8:241\n/dev/sdz2 8:242\n'
+}
+
+function /usr/bin/readlink() {
+  [[ "$*" == '-f -- /dev/disk/by-label/sibling btrfs' ]] || unexpected_external /usr/bin/readlink "$@"
+  printf '/dev/sdz2\n'
 }
 
 function /usr/bin/awk() {

@@ -268,15 +268,30 @@ class PhaseSafetyTests(unittest.TestCase):
         self.assertNotIn("smart-check:/dev/sdz:6:", actual["trace"])
         self.assertIn("write-state:", actual["trace"])
 
-    def test_ata_recheck_catches_a_sibling_partition_mounted_through_an_alias(self):
-        actual = self.spindown(
-            smart_checks={"/dev/sdz": (Result(),)},
-            ata_mountinfo="25 24 8:242 / /mnt/sibling rw - ext4 /dev/disk/by-label/sibling rw\n",
-        )
+    def test_ata_recheck_catches_a_sibling_partition(self):
+        for number, fstype, source in (
+            ("8:242", "ext4", "/dev/disk/by-label/sibling"),
+            ("0:42", "btrfs", "/dev/sdz2"),
+            ("0:42", "btrfs", r"/dev/disk/by-label/sibling\040btrfs"),
+        ):
+            with self.subTest(number=number, source=source):
+                actual = self.spindown(
+                    smart_checks={"/dev/sdz": (Result(),)},
+                    ata_mountinfo=f"25 24 {number} /subvol /mnt/sibling rw shared:2 - {fstype} {source} rw\n",
+                )
+                self.assertEqual(actual["returncode"], 1)
+                self.assertIn("ata-topology:/dev/sdz", actual["trace"])
+                self.assertIn("still mounted at /mnt/sibling", actual["stderr"])
+                self.assertNotIn("resolve:", actual["trace"].split("hd-idle:", 1)[1])
+                self.assertNotIn("smart-standby:", actual["trace"])
+                self.assertNotIn("write-state:", actual["trace"])
+
+    def test_lost_mapping_before_hd_idle_refuses_spindown(self):
+        actual = self.spindown(identities={"movingparts": (Result(1),)})
         self.assertEqual(actual["returncode"], 1)
-        self.assertIn("ata-topology:/dev/sdz", actual["trace"])
-        self.assertIn("still mounted at /mnt/sibling", actual["stderr"])
-        self.assertNotIn("resolve:", actual["trace"].split("hd-idle:", 1)[1])
+        self.assertIn("cannot verify non-probing spindown mapping", actual["stderr"])
+        self.assertNotIn("hd-idle:", actual["trace"])
+        self.assertNotIn("smart-check:", actual["trace"])
         self.assertNotIn("smart-standby:", actual["trace"])
         self.assertNotIn("write-state:", actual["trace"])
 

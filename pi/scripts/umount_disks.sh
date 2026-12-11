@@ -61,11 +61,20 @@ ud_fast_identity() {
   else
     parent=$block
   fi
-  [[ -e "/sys/class/block/$parent/diskseq" ]] || return 1
-
+  [[ -b "/dev/$parent" && -d "/sys/class/block/$parent" ]] || return 1
   UD_FAST_PARENT="/dev/$parent"
-  IFS= read -r UD_FAST_DISKSEQ < "/sys/class/block/$parent/diskseq" || return 1
-  [[ -n "$UD_FAST_DISKSEQ" ]]
+
+  if IFS= read -r UD_FAST_DISKSEQ 2>/dev/null < "/sys/class/block/$parent/diskseq" &&
+      [[ "$UD_FAST_DISKSEQ" =~ ^[0-9]+$ ]]; then
+    return 0
+  fi
+  # A failed read could mean a disconnect rather than missing diskseq support.
+  # Status 2 allows hd-idle only if the original topology is still present.
+  local current_device
+  current_device=$(/usr/bin/readlink -f -- "$label_link") || return 1
+  [[ "$current_device" == "$UD_FAST_DEVICE" && -b "$UD_FAST_DEVICE" &&
+      -b "$UD_FAST_PARENT" && -d "/sys/class/block/$parent" ]] || return 1
+  return 2
 }
 
 ud_running_as_root() {
@@ -820,23 +829,52 @@ ud_spindown_target_check() {
 
 # Use only kernel topology and the mount table, not filesystem probes.
 ud_ata_parent_is_unmounted() {
-  local parent=$1 nodes mounts
-  if ! nodes=$(/usr/bin/lsblk -nr -o MAJ:MIN -- "$parent" 2>&1) || [[ -z "$nodes" ]]; then
+  local parent=$1 nodes mounts node number source target
+  local -A node_paths=() node_numbers=()
+  if ! nodes=$(/usr/bin/lsblk -nrpo NAME,MAJ:MIN -- "$parent" 2>&1); then
     ud_record_failure "cannot enumerate block devices below $parent before ATA standby: $nodes"
     return 1
   fi
-  if ! mounts=$(/usr/bin/awk -v nodes="$nodes" '
-    BEGIN { split(nodes, ids); for (i in ids) devices[ids[i]] = 1 }
-    $3 in devices { print $5 }
+  while read -r node number; do
+    if [[ "$node" != /dev/* || ! "$number" =~ ^[0-9]+:[0-9]+$ ]]; then
+      ud_record_failure "invalid block topology below $parent before ATA standby: $nodes"
+      return 1
+    fi
+    node_paths[$node]=1
+    node_numbers[$number]=1
+  done <<< "$nodes"
+  if [[ -z "${node_paths[$parent]:-}" ]]; then
+    ud_record_failure "cannot identify $parent in block topology before ATA standby: $nodes"
+    return 1
+  fi
+  if ! mounts=$(/usr/bin/awk '
+    {
+      for (i = 7; i <= NF - 3 && $i != "-"; i++);
+      if (i > NF - 3) exit 1
+      print $3, $(i + 2), $5
+    }
     END { if (!NR) exit 1 }
   ' /proc/self/mountinfo 2>&1); then
     ud_record_failure "cannot read mount table before ATA standby for $parent: $mounts"
     return 1
   fi
-  if [[ -n "$mounts" ]]; then
-    ud_record_failure "refusing ATA standby for $parent: still mounted at $mounts"
+  while read -r number source target; do
+    if [[ -z "${node_numbers[$number]:-}" ]]; then
+      # For example, a Btrfs subvolume can have an anonymous device number.
+      [[ "$source" == /dev/* ]] || continue
+      printf -v source '%b' "${source//\\/\\0}"
+      if [[ -z "${node_paths[$source]:-}" ]]; then
+        source=$(/usr/bin/readlink -f -- "$source") || {
+          ud_record_failure "cannot resolve mount source at $target before ATA standby for $parent"
+          return 1
+        }
+        [[ -n "$source" && -n "${node_paths[$source]:-}" ]] || continue
+      fi
+    fi
+    ud_record_failure "refusing ATA standby for $parent: still mounted at $target"
     return 1
-  fi
+  done <<< "$mounts"
+  return 0
 }
 
 ud_verify_spindown() {
@@ -916,12 +954,14 @@ ud_spindown() {
       [[ -z "${attempted_parents[$UD_PARENT]:-}" ]] || continue
       attempted_parents[$UD_PARENT]=1
       local expected_identity= expected_diskseq=
-      if ud_fast_identity "$label"; then
-        if [[ "$UD_FAST_DEVICE" != "$UD_DEVICE" || "$UD_FAST_PARENT" != "$UD_PARENT" ]]; then
-          ud_record_failure "cannot verify non-probing spindown identity for $label"
-          had_runtime_failure=1
-          continue
-        fi
+      rc=0
+      ud_fast_identity "$label" || rc=$?
+      if (( rc != 0 && rc != 2 )) || [[ "$UD_FAST_DEVICE" != "$UD_DEVICE" || "$UD_FAST_PARENT" != "$UD_PARENT" ]]; then
+        ud_record_failure "cannot verify non-probing spindown mapping for $label"
+        had_runtime_failure=1
+        continue
+      fi
+      if (( rc == 0 )); then
         expected_diskseq=$UD_FAST_DISKSEQ
         expected_identity="$UD_DEVICE $UD_PARENT $expected_diskseq"
       fi
