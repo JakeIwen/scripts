@@ -86,9 +86,12 @@ def parse_snapshot(output, checked_at=None):
     state = None
     profiles = []
     observations = []
+    scan_age = None
     for raw_line in output.splitlines():
         fields = raw_line.rstrip("\r").split("|")
-        if fields[0] == "state" and len(fields) in (6, 8, 9):
+        if fields[0] == "scan" and len(fields) == 2:
+            scan_age = _int(fields[1], 0, 10 * 24 * 60 * 60)
+        elif fields[0] == "state" and len(fields) in (6, 8, 9):
             ccq_raw = _int(fields[3], 0, 1000)
             signal = _int(fields[6], -200, 100) if len(fields) >= 8 else None
             noise = _int(fields[7], -200, 100) if len(fields) >= 8 else None
@@ -202,11 +205,55 @@ def parse_snapshot(output, checked_at=None):
             item["ssid"].casefold(),
         )
     )
+    saved_in_range = []
+    saved_pins = []
+    for profile in profiles:
+        matches = [observation for observation in observations
+                   if observation["ssid"] == profile["ssid"]
+                   and observation["security"] == profile["security"]
+                   and (not profile["bssid"] or
+                        observation["bssid"].upper() == profile["bssid"].upper())]
+        if not matches:
+            continue
+        observation = min(matches, key=lambda item: (
+            item["signal_dbm"] is None,
+            -(item["signal_dbm"] if item["signal_dbm"] is not None else 0),
+            -item["quality_percent"],
+        ))
+        saved_in_range.append({
+            "profile": profile["name"], "ssid": observation["ssid"],
+            "security": observation["security"], "bssid": observation["bssid"],
+            "signal_dbm": observation["signal_dbm"],
+            "quality_percent": observation["quality_percent"],
+            "channel": observation["channel"],
+            "frequency_mhz": observation["frequency_mhz"], "current": False,
+        })
+        saved_pins.append(profile["bssid"])
+    for item, pin in zip(saved_in_range, saved_pins):
+        item["current"] = ((state["ccq_percent"] or 0) > 0
+                           and item["ssid"] == state["associated_ssid"]
+                           and sum(other["ssid"] == item["ssid"]
+                                   for other in saved_in_range) == 1
+                           and not any(
+                               other["ssid"] == item["ssid"]
+                               and other["security"] != item["security"]
+                               for other in observations)
+                           and (not pin or not any(
+                               other["ssid"] == item["ssid"] and other["bssid"] != pin
+                               for other in observations)))
+    saved_in_range.sort(key=lambda item: (
+        item["signal_dbm"] is None,
+        -(item["signal_dbm"] if item["signal_dbm"] is not None else 0),
+        -item["quality_percent"], item["profile"].casefold(),
+    ))
     profiles.sort(key=lambda item: item["name"].casefold())
+    checked_at = int(time.time() if checked_at is None else checked_at)
     return {
         "version": 1,
         "reachable": True,
-        "checked_at": int(time.time() if checked_at is None else checked_at),
+        "checked_at": checked_at,
+        "scanned_at": checked_at - scan_age if scan_age is not None else None,
+        "saved_in_range": saved_in_range,
         "state": state,
         "profiles": profiles,
         "networks": networks,

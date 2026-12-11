@@ -290,6 +290,17 @@ if printf 'reset\n' | "$manager" forget-stdin >/dev/null; then
     exit 1
 fi
 
+# A scan timestamp is advertised only with a complete, valid scan marker.
+printf '60|Test|none|2412|1|00:11:22:33:44:55|-40\n' > "$test_root/state/scan.results"
+scan_now=$(awk '{split($1,a,"."); print a[1]}' "$UBNT_UPTIME_FILE")
+printf '%s\n' "$scan_now" > "$test_root/state/scan-completed"
+"$manager" dashboard-status | grep -q '^scan|[0-9][0-9]*$'
+rm -f "$test_root/state/scan-completed"
+if "$manager" dashboard-status | grep -q '^scan|'; then exit 1; fi
+printf 'invalid\n' > "$test_root/state/scan-completed"
+if "$manager" dashboard-status | grep -q '^scan|'; then exit 1; fi
+rm -f "$test_root/state/scan-completed" "$test_root/state/scan.results"
+
 # Dashboard/CLI selections get bounded onboarding protection, never an
 # implicit maintenance pause. Use current kernel uptime so this runs in BusyBox.
 cp "$profile" "$test_root/system.cfg"

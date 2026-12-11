@@ -123,6 +123,8 @@ emit_dashboard_snapshot() {
             "$dashboard_rate_auto" "$dashboard_rate_mcs"
     done
 
+    local dashboard_scan_before="" dashboard_scan_after="" dashboard_now="" dashboard_age=""
+    dashboard_scan_before=$(sed -n '1p' "$SCAN_COMPLETED_FILE" 2>/dev/null)
     if [ -s "$SCAN_FILE" ]; then
         while IFS='|' read -r dashboard_quality dashboard_ssid dashboard_security \
             dashboard_frequency dashboard_channel dashboard_bssid dashboard_signal; do
@@ -132,6 +134,16 @@ emit_dashboard_snapshot() {
                 "$dashboard_security" "$dashboard_frequency" "$dashboard_channel" \
                 "$dashboard_bssid" "$dashboard_signal"
         done < "$SCAN_FILE"
+        dashboard_scan_after=$(sed -n '1p' "$SCAN_COMPLETED_FILE" 2>/dev/null)
+        dashboard_now=$(uptime_seconds)
+        case $dashboard_scan_before in ''|*[!0-9]*) dashboard_scan_before="" ;; esac
+        case $dashboard_scan_after in ''|*[!0-9]*) dashboard_scan_after="" ;; esac
+        case $dashboard_now in ''|*[!0-9]*) dashboard_now="" ;; esac
+        if [ -n "$dashboard_scan_before" ] && [ -n "$dashboard_now" ] && \
+            [ "$dashboard_scan_before" = "$dashboard_scan_after" ]; then
+            dashboard_age=$((dashboard_now - dashboard_scan_before))
+            [ "$dashboard_age" -lt 0 ] || printf 'scan|%s\n' "$dashboard_age"
+        fi
     fi
 }
 

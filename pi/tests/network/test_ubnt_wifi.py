@@ -69,6 +69,68 @@ class SnapshotParserTests(unittest.TestCase):
         self.assertEqual(data["networks"][1]["profiles"], [])
         self.assertFalse(data["networks"][2]["supported"])
 
+    def test_saved_in_range_and_scan_age(self):
+        extra = "\n".join((
+            f"profile|{encoded('absent')}|{encoded('denlink')}|wpa|10|00:11:22:33:44:55|yes|21|atheros|enabled|4",
+            f"profile|{encoded('guest')}|{encoded('Guest WiFi')}|none",
+            f"network|99|{encoded('Guest WiFi')}|none|2412|1|00:11:22:33:44:55|",
+            "scan|20",
+        ))
+        data = ubnt_wifi.parse_snapshot(SNAPSHOT + "\n" + extra, checked_at=1234)
+        self.assertEqual(data["scanned_at"], 1214)
+        self.assertEqual([item["profile"] for item in data["saved_in_range"]], ["denlink", "guest"])
+        self.assertEqual(data["saved_in_range"][0]["signal_dbm"], -12)
+        self.assertEqual(data["saved_in_range"][1]["signal_dbm"], -48)
+        self.assertTrue(data["saved_in_range"][0]["current"])
+        self.assertIsNone(ubnt_wifi.parse_snapshot(SNAPSHOT, checked_at=1234)["scanned_at"])
+        self.assertIsNone(ubnt_wifi.parse_snapshot(SNAPSHOT + "\nscan|864001", checked_at=1234)["scanned_at"])
+
+    def test_current_is_false_for_ambiguous_security(self):
+        extra = "\n".join((
+            f"profile|{encoded('open')}|{encoded('denlink')}|none",
+            f"network|90|{encoded('denlink')}|none|2412|1|00:11:22:33:44:55|-20",
+        ))
+        items = ubnt_wifi.parse_snapshot(SNAPSHOT + "\n" + extra)["saved_in_range"]
+        self.assertEqual(len(items), 2)
+        self.assertTrue(all(not item["current"] for item in items))
+
+    def test_saved_order_prefers_signal_over_quality_and_input_order(self):
+        snapshot = "\n".join((
+            f"state|||0|no|no",
+            f"profile|{encoded('weak')}|{encoded('Weak')}|none",
+            f"profile|{encoded('strong')}|{encoded('Strong')}|none",
+            f"network|99|{encoded('Weak')}|none|2412|1|00:11:22:33:44:55|-80",
+            f"network|20|{encoded('Strong')}|none|2412|1|00:11:22:33:44:66|-30",
+        ))
+        items = ubnt_wifi.parse_snapshot(snapshot)["saved_in_range"]
+        self.assertEqual([item["profile"] for item in items], ["strong", "weak"])
+
+    def test_multiple_pinned_profiles_are_not_current(self):
+        extra = "\n".join((
+            f"profile|{encoded('other')}|{encoded('denlink')}|wpa|10|00:11:22:33:44:55|yes|21|atheros|enabled|4",
+            f"network|80|{encoded('denlink')}|wpa|2412|1|00:11:22:33:44:55|-20",
+        ))
+        items = ubnt_wifi.parse_snapshot(SNAPSHOT + "\n" + extra)["saved_in_range"]
+        self.assertEqual(len(items), 2)
+        self.assertTrue(all(not item["current"] for item in items))
+
+    def test_pinned_profile_not_current_with_another_visible_ap(self):
+        extra = f"network|80|{encoded('denlink')}|none|2412|1|00:11:22:33:44:55|-20"
+        items = ubnt_wifi.parse_snapshot(SNAPSHOT + "\n" + extra)["saved_in_range"]
+        self.assertEqual(len(items), 1)
+        self.assertFalse(items[0]["current"])
+
+    def test_unpinned_profile_not_current_with_other_security_visible(self):
+        snapshot = "\n".join((
+            f"state||{encoded('Shared')}|900|no|no",
+            f"profile|{encoded('saved')}|{encoded('Shared')}|wpa",
+            f"network|80|{encoded('Shared')}|wpa|2412|1|00:11:22:33:44:55|-30",
+            f"network|70|{encoded('Shared')}|none|2412|1|00:11:22:33:44:66|-40",
+        ))
+        items = ubnt_wifi.parse_snapshot(snapshot)["saved_in_range"]
+        self.assertEqual(len(items), 1)
+        self.assertFalse(items[0]["current"])
+
     def test_rejects_missing_or_invalid_state(self):
         with self.assertRaises(ubnt_wifi.UbntWifiError):
             ubnt_wifi.parse_snapshot("profile|00|00|wpa")
