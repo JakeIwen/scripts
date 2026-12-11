@@ -175,7 +175,7 @@ ud_fast_identity() {
   UD_FAST_PARENT=/dev/sdz
   UD_FAST_DISKSEQ=123
 }
-ud_write_spindown_state movingparts /dev/sdz1 /dev/sdz >/dev/null 2>&1 ||
+ud_write_spindown_state movingparts /dev/sdz1 /dev/sdz 123 >/dev/null 2>&1 ||
   fail "root caller could not write shared spindown state"
 [[ $(cat "$state_dir/movingparts") == "/dev/sdz1 /dev/sdz 123" ]] ||
   fail "spindown marker did not retain the exact device identity"
@@ -193,7 +193,7 @@ ud_remove_spindown_state movingparts ||
   fail "pi caller could not remove a root-created marker"
 [[ ! -e "$state_dir/movingparts" ]] ||
   fail "spindown marker removal used the wrong label path"
-ud_write_spindown_state movingparts /dev/sdz1 /dev/sdz >/dev/null 2>&1 ||
+ud_write_spindown_state movingparts /dev/sdz1 /dev/sdz 123 >/dev/null 2>&1 ||
   fail "pi caller could not replace shared spindown state"
 
 TEST_STATE_BAD_METADATA=1

@@ -230,6 +230,89 @@ class PhaseSafetyTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.bash, _version = _select_bash()
 
+    def spindown(self, **options):
+        return _run_scenario(SOURCE, self.bash, Scenario(
+            "ata_recheck", args=("--spindown", "movingparts"),
+            resolutions={"movingparts": (UNMOUNTED,)}, **options,
+        ))
+
+    def test_rejected_ata_command_needs_a_poll_verdict(self):
+        for poll_status in (0, 99, 4, 124):
+            with self.subTest(poll_status=poll_status):
+                actual = self.spindown(
+                    smart_checks={"/dev/sdz": (Result(),) * 5 + (Result(poll_status),)},
+                    smart_standby={"/dev/sdz": Result(4)},
+                )
+                trace = actual["trace"]
+                self.assertIn("smart-standby:/dev/sdz:status=4", trace)
+                self.assertIn(f"smart-check:/dev/sdz:6:status={poll_status}", trace)
+                self.assertNotIn("resolve:", trace.split("hd-idle:", 1)[1])
+                self.assertEqual(actual["returncode"], 1 if poll_status == 0 else 0)
+                if poll_status == 0:
+                    self.assertIn("still spinning after hd-idle and ATA standby", actual["stderr"])
+                    self.assertNotIn("write-state:", trace)
+                else:
+                    self.assertIn("write-state:movingparts:/dev/sdz1 /dev/sdz 123", trace)
+                    if poll_status == 99:
+                        self.assertIn("after ATA fallback", actual["stdout"])
+                    else:
+                        self.assertIn("power mode could not be verified", actual["stdout"])
+                        self.assertNotIn("ERROR:", actual["stderr"])
+
+    def test_ata_guard_observes_standby_without_a_second_poll(self):
+        actual = self.spindown(
+            smart_checks={"/dev/sdz": (Result(),)}, smart_standby={"/dev/sdz": Result(99)},
+        )
+        self.assertEqual(actual["returncode"], 0)
+        self.assertIn("smart-standby:/dev/sdz:status=99", actual["trace"])
+        self.assertNotIn("smart-check:/dev/sdz:6:", actual["trace"])
+        self.assertIn("write-state:", actual["trace"])
+
+    def test_ata_recheck_catches_a_sibling_partition_mounted_through_an_alias(self):
+        actual = self.spindown(
+            smart_checks={"/dev/sdz": (Result(),)},
+            ata_mountinfo="25 24 8:242 / /mnt/sibling rw - ext4 /dev/disk/by-label/sibling rw\n",
+        )
+        self.assertEqual(actual["returncode"], 1)
+        self.assertIn("ata-topology:/dev/sdz", actual["trace"])
+        self.assertIn("still mounted at /mnt/sibling", actual["stderr"])
+        self.assertNotIn("resolve:", actual["trace"].split("hd-idle:", 1)[1])
+        self.assertNotIn("smart-standby:", actual["trace"])
+        self.assertNotIn("write-state:", actual["trace"])
+
+    def test_missing_pre_hd_idle_identity_allows_hd_idle_but_not_ata_or_a_marker(self):
+        for later_diskseq in ("", "456"):
+            with self.subTest(later_diskseq=later_diskseq):
+                actual = self.spindown(
+                    identities={"movingparts": (Result(), Result(output=later_diskseq))},
+                    smart_checks={"/dev/sdz": (Result(),)},
+                )
+                self.assertIn("hd-idle:/dev/sdz:status=0", actual["trace"])
+                self.assertIn("smart-check:/dev/sdz:5:status=0", actual["trace"])
+                self.assertIn("no pre-hd-idle identity for ATA fallback", actual["stdout"])
+                self.assertNotIn("still spinning", actual["stderr"])
+                self.assertNotIn("smart-standby:", actual["trace"])
+                self.assertNotIn("write-state:", actual["trace"])
+                self.assertEqual(actual["returncode"], 1)  # The marker writer refused.
+
+    def test_diskseq_change_during_polls_cannot_certify_replacement(self):
+        actual = self.spindown(identities={
+            "movingparts": (Result(output="123"), Result(output="456")),
+        })
+        self.assertIn("smart-check:/dev/sdz:1:status=99", actual["trace"])
+        self.assertIn("identity changed while recording spindown state", actual["stderr"])
+        self.assertNotIn("write-state:", actual["trace"])
+        self.assertEqual(actual["returncode"], 1)
+
+    def test_ata_requires_budget_for_the_kill_grace(self):
+        actual = self.spindown(
+            smart_checks={"/dev/sdz": (Result(),)}, smart_budget_elapsed=15,
+        )
+        self.assertEqual(actual["returncode"], 0)
+        self.assertIn("smart-check:/dev/sdz:5:status=0", actual["trace"])
+        self.assertIn("power mode could not be verified", actual["stdout"])
+        self.assertNotIn("smart-standby:", actual["trace"])
+
 def _make_case_test(scenario: Scenario):
     def test(self: PhaseSafetyTests) -> None:
         actual = _run_scenario(SOURCE, self.bash, scenario)
@@ -266,7 +349,7 @@ def _make_case_test(scenario: Scenario):
                 self.assertNotIn("smart-standby:", trace)
             elif scenario.name == "spindown_fallback_success":
                 self.assertIn("smart-standby:/dev/sdz:status=0", events)
-                self.assertIn("ATA standby stopped it", actual["stdout"])
+                self.assertIn("after ATA fallback", actual["stdout"])
             elif scenario.name == "spindown_still_active":
                 self.assertIn("still spinning after hd-idle and ATA standby", actual["stderr"])
                 self.assertNotIn("write-state:", trace)

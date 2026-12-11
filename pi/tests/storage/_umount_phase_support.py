@@ -60,6 +60,8 @@ class Scenario:
     old_policy: bool = False  # deployed disk_policy.sh without the qBittorrent helper
     hd_idle: Mapping[str, Result] = field(default_factory=dict)
     identities: Mapping[str, tuple[Result, ...]] = field(default_factory=dict)
+    ata_mountinfo: str = ""
+    smart_budget_elapsed: int = 0
     smart_available: bool = True
     smart_checks: Mapping[str, tuple[Result, ...]] = field(default_factory=dict)
     smart_standby: Mapping[str, Result] = field(default_factory=dict)
@@ -118,6 +120,7 @@ def _scenario_config(scenario: Scenario) -> str:
         f"REPORT_MOUNTS_STATUS={scenario.report_mounts.status}",
         f"REPORT_MOUNTS_OUTPUT={_quote(scenario.report_mounts.output)}",
         f"SMART_AVAILABLE={int(scenario.smart_available)}",
+        f"SMART_BUDGET_ELAPSED={scenario.smart_budget_elapsed}",
         f"BLKID_STATUS={scenario.blkid.status}",
         f"BLKID_OUTPUT={_quote(scenario.blkid.output)}",
     ]
@@ -175,8 +178,17 @@ def _scenario_config(scenario: Scenario) -> str:
 def _transform_source(source_text: str) -> str:
     replacements = (
         ("[[ ! -x /usr/sbin/smartctl ]]", "! ud_fake_smart_available", 1),
-        ('/usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" /usr/bin/sudo -n /usr/sbin/smartctl -d sat -n standby,99,98 "/dev/$parent_name"', '/usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" ud_fake_smart_check "$parent_name"', 1),
-        ('/usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" /usr/bin/sudo -n /usr/sbin/smartctl -d sat -n standby,99,98 -s standby,now "/dev/$parent_name"', '/usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" ud_fake_smart_standby "$parent_name"', 1),
+        (
+            '/usr/bin/sudo -n /usr/bin/timeout --kill-after="$UD_SMART_KILL_GRACE" "$UD_SMART_TIMEOUT" /usr/sbin/smartctl -d sat -n standby,99,98 "/dev/$parent_name"',
+            '/usr/bin/sudo -n /usr/bin/timeout --kill-after="$UD_SMART_KILL_GRACE" "$UD_SMART_TIMEOUT" ud_fake_smart_check "$parent_name"',
+            1,
+        ),
+        (
+            '/usr/bin/sudo -n /usr/bin/timeout --kill-after="$UD_SMART_KILL_GRACE" "$UD_SMART_TIMEOUT" /usr/sbin/smartctl -d sat -n standby,99,98 -s standby,now "/dev/$parent_name"',
+            '/usr/bin/sudo -n /usr/bin/timeout --kill-after="$UD_SMART_KILL_GRACE" "$UD_SMART_TIMEOUT" ud_fake_smart_standby "$parent_name"',
+            1,
+        ),
+        ('/proc/self/mountinfo', '"$HARNESS_DIR/mountinfo"', 1),
         ("/bin/sleep 1", "ud_fake_sleep", 1),
         (
             "[[ ! -x /usr/sbin/hd-idle ]]",
@@ -435,6 +447,7 @@ ud_fast_identity() {
   UD_FAST_PARENT=$UD_PARENT
   UD_FAST_DISKSEQ=${IDENTITY_SEQ[$key]-${IDENTITY_SEQ[$last]-123}}
   trace "identity:$1:$REPLY:$UD_FAST_DISKSEQ"
+  [[ -n "$UD_FAST_DISKSEQ" ]]
 }
 
 ud_fake_smart_available() { (( SMART_AVAILABLE )); }
@@ -446,6 +459,9 @@ ud_fake_smart_check() {
   last="$parent#last"
   status=${SMART_CHECK_STATUS[$key]-${SMART_CHECK_STATUS[$last]-99}}
   trace "smart-check:$parent:$REPLY:status=$status"
+  if (( SMART_BUDGET_ELAPSED && REPLY == 5 )); then
+    SECONDS=$((start + SMART_BUDGET_ELAPSED))
+  fi
   return "$status"
 }
 ud_fake_smart_standby() {
@@ -454,7 +470,31 @@ ud_fake_smart_standby() {
   return "$status"
 }
 
-ud_write_spindown_state() { trace "write-state:$*"; }
+ud_prepare_spindown_state_dir() { [[ -d "$UD_STATE_DIR" ]]; }
+ud_state_metadata_is() { return 0; }
+UD_STATE_MV=ud_fake_state_mv
+ud_fake_state_mv() {
+  local record
+  IFS= read -r record < "$3" || return 1
+  trace "write-state:${4##*/}:$record"
+}
+
+function /usr/bin/lsblk() {
+  [[ "$*" == '-nr -o MAJ:MIN -- /dev/sdz' ]] || unexpected_external /usr/bin/lsblk "$@"
+  trace "ata-topology:$5"
+  printf '8:240\n8:241\n8:242\n'
+}
+
+function /usr/bin/awk() {
+  [[ "${!#}" == "$HARNESS_DIR/mountinfo" ]] || unexpected_external /usr/bin/awk "$@"
+  command /usr/bin/awk "$@"
+}
+
+function /usr/bin/sudo() {
+  [[ "$1 $2" == '-n /usr/bin/timeout' ]] || unexpected_external /usr/bin/sudo "$@"
+  shift
+  "$@"
+}
 
 function /usr/bin/timeout() {
   if [[ "$1 $2 $3" == "--kill-after=1 5 ud_fake_smart_check" || "$1 $2 $3" == "--kill-after=1 5 ud_fake_smart_standby" ]]; then
@@ -530,6 +570,11 @@ def _run_scenario(source: Path, bash: Path, scenario: Scenario) -> dict[str, obj
         harness.mkdir()
         counters.mkdir()
         state_dir = root / "state"
+        state_dir.mkdir()
+        (harness / "mountinfo").write_text(
+            "24 1 0:22 / / rw - overlay overlay rw\n" + scenario.ata_mountinfo,
+            encoding="utf-8",
+        )
         source_text = source.read_text(encoding="utf-8")
         (harness / "umount_disks.sh").write_text(
             _transform_source(source_text), encoding="utf-8"

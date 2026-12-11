@@ -25,6 +25,7 @@ UD_STATE_MV=${UMOUNT_DISKS_STATE_MV:-/usr/bin/mv}
 UD_STATE_RM=${UMOUNT_DISKS_STATE_RM:-/usr/bin/rm}
 UD_STATE_STAT=${UMOUNT_DISKS_STATE_STAT:-/usr/bin/stat}
 UD_SMART_TIMEOUT=5
+UD_SMART_KILL_GRACE=1
 UD_SMART_BUDGET=20
 UD_QBIT_GRACE_SECONDS=${UMOUNT_DISKS_QBIT_GRACE_SECONDS:-30}
 UD_EMERGENCY_QBIT_GRACE_SECONDS=${UMOUNT_DISKS_EMERGENCY_QBIT_GRACE_SECONDS:-8}
@@ -170,12 +171,13 @@ ud_spindown_state_is_current() {
 }
 
 ud_write_spindown_state() {
-  local label=$1 expected_device=$2 expected_parent=$3 marker tmp
+  local label=$1 expected_device=$2 expected_parent=$3 expected_diskseq=$4 marker tmp
   ud_fast_identity "$label" || {
     ud_record_failure "cannot build non-probing spindown identity for $label"
     return 1
   }
-  if [[ "$UD_FAST_DEVICE" != "$expected_device" || "$UD_FAST_PARENT" != "$expected_parent" ]]; then
+  if [[ "$UD_FAST_DEVICE" != "$expected_device" || "$UD_FAST_PARENT" != "$expected_parent" ||
+        "$UD_FAST_DISKSEQ" != "$expected_diskseq" ]]; then
     ud_record_failure "$label device identity changed while recording spindown state"
     return 1
   fi
@@ -816,29 +818,51 @@ ud_spindown_target_check() {
   ud_parent_is_unmounted "$UD_PARENT"
 }
 
+# Use only kernel topology and the mount table, not filesystem probes.
+ud_ata_parent_is_unmounted() {
+  local parent=$1 nodes mounts
+  if ! nodes=$(/usr/bin/lsblk -nr -o MAJ:MIN -- "$parent" 2>&1) || [[ -z "$nodes" ]]; then
+    ud_record_failure "cannot enumerate block devices below $parent before ATA standby: $nodes"
+    return 1
+  fi
+  if ! mounts=$(/usr/bin/awk -v nodes="$nodes" '
+    BEGIN { split(nodes, ids); for (i in ids) devices[ids[i]] = 1 }
+    $3 in devices { print $5 }
+    END { if (!NR) exit 1 }
+  ' /proc/self/mountinfo 2>&1); then
+    ud_record_failure "cannot read mount table before ATA standby for $parent: $mounts"
+    return 1
+  fi
+  if [[ -n "$mounts" ]]; then
+    ud_record_failure "refusing ATA standby for $parent: still mounted at $mounts"
+    return 1
+  fi
+}
+
 ud_verify_spindown() {
   local label=$1 parent_name=$2 expected_identity=$3 phase attempt status start=$SECONDS recheck_start
+  local call_budget=$((UD_SMART_TIMEOUT + UD_SMART_KILL_GRACE))
   if [[ ! -x /usr/sbin/smartctl ]]; then
     echo "power mode could not be verified for $label on /dev/$parent_name"
     return 0
   fi
   for phase in hd-idle ata; do
     for attempt in 1 2 3 4 5; do
-      if (( UD_SMART_BUDGET - (SECONDS - start) < UD_SMART_TIMEOUT )); then
+      if (( UD_SMART_BUDGET - (SECONDS - start) < call_budget )); then
         echo "power mode could not be verified for $label on /dev/$parent_name"
         return 0
       fi
-      /usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" /usr/bin/sudo -n /usr/sbin/smartctl -d sat -n standby,99,98 "/dev/$parent_name" >/dev/null 2>&1
+      /usr/bin/sudo -n /usr/bin/timeout --kill-after="$UD_SMART_KILL_GRACE" "$UD_SMART_TIMEOUT" /usr/sbin/smartctl -d sat -n standby,99,98 "/dev/$parent_name" >/dev/null 2>&1
       status=$?
       case "$status" in
         99)
           if [[ "$phase" == ata ]]; then
-            echo "hd-idle left $label on /dev/$parent_name spinning; ATA standby stopped it"
+            echo "standby verified for $label on /dev/$parent_name after ATA fallback"
           fi
           return 0 ;;
         0)
           if (( attempt < 5 )); then
-            if (( UD_SMART_BUDGET - (SECONDS - start) < UD_SMART_TIMEOUT )); then
+            if (( UD_SMART_BUDGET - (SECONDS - start) < call_budget + 1 )); then
               echo "power mode could not be verified for $label on /dev/$parent_name"
               return 0
             fi
@@ -850,24 +874,26 @@ ud_verify_spindown() {
       esac
     done
     if [[ "$phase" == hd-idle ]]; then
+      if [[ -z "$expected_identity" ]]; then
+        echo "power mode could not be verified for $label on /dev/$parent_name: no pre-hd-idle identity for ATA fallback"
+        return 0
+      fi
       recheck_start=$SECONDS
-      if ! ud_spindown_target_check "$label"; then return 1; fi
+      ud_ata_parent_is_unmounted "/dev/$parent_name" || return 1
       if ! ud_fast_identity "$label" || [[ "$UD_FAST_DEVICE $UD_FAST_PARENT $UD_FAST_DISKSEQ" != "$expected_identity" ]]; then
         ud_record_failure "$label device identity changed before ATA standby; refusing it"
         return 1
       fi
       (( start += SECONDS - recheck_start ))
-      if (( UD_SMART_BUDGET - (SECONDS - start) < UD_SMART_TIMEOUT )); then
+      if (( UD_SMART_BUDGET - (SECONDS - start) < call_budget )); then
         echo "power mode could not be verified for $label on /dev/$parent_name"
         return 0
       fi
-      /usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" /usr/bin/sudo -n /usr/sbin/smartctl -d sat -n standby,99,98 -s standby,now "/dev/$parent_name" >/dev/null 2>&1
+      /usr/bin/sudo -n /usr/bin/timeout --kill-after="$UD_SMART_KILL_GRACE" "$UD_SMART_TIMEOUT" /usr/sbin/smartctl -d sat -n standby,99,98 -s standby,now "/dev/$parent_name" >/dev/null 2>&1
       status=$?
-      case "$status" in
-        99) return 0 ;;
-        0) ;;
-        *) echo "power mode could not be verified for $label on /dev/$parent_name"; return 0 ;;
-      esac
+      # Only the guard's standby result is a power-mode observation. Even
+      # a rejected command needs another sample before judging the disk.
+      if (( status == 99 )); then return 0; fi
     fi
   done
   ud_record_failure "$label on /dev/$parent_name still spinning after hd-idle and ATA standby"
@@ -889,12 +915,16 @@ ud_spindown() {
       fi
       [[ -z "${attempted_parents[$UD_PARENT]:-}" ]] || continue
       attempted_parents[$UD_PARENT]=1
-      if ! ud_fast_identity "$label" || [[ "$UD_FAST_DEVICE" != "$UD_DEVICE" || "$UD_FAST_PARENT" != "$UD_PARENT" ]]; then
-        ud_record_failure "cannot verify non-probing spindown identity for $label"
-        had_runtime_failure=1
-        continue
+      local expected_identity= expected_diskseq=
+      if ud_fast_identity "$label"; then
+        if [[ "$UD_FAST_DEVICE" != "$UD_DEVICE" || "$UD_FAST_PARENT" != "$UD_PARENT" ]]; then
+          ud_record_failure "cannot verify non-probing spindown identity for $label"
+          had_runtime_failure=1
+          continue
+        fi
+        expected_diskseq=$UD_FAST_DISKSEQ
+        expected_identity="$UD_DEVICE $UD_PARENT $expected_diskseq"
       fi
-      local expected_identity="$UD_FAST_DEVICE $UD_FAST_PARENT $UD_FAST_DISKSEQ"
 
       # Debian Bookworm's hd-idle 1.05 prepends /dev/ to -t internally and can
       # return zero even when it printed an open error, so pass only the kernel
@@ -910,7 +940,7 @@ ud_spindown() {
           had_runtime_failure=1
           continue
         fi
-        if ! ud_write_spindown_state "$label" "$UD_DEVICE" "$UD_PARENT"; then
+        if ! ud_write_spindown_state "$label" "$UD_DEVICE" "$UD_PARENT" "$expected_diskseq"; then
           had_runtime_failure=1
         fi
       else
