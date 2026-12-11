@@ -59,6 +59,9 @@ class Scenario:
     parent_checks: Mapping[str, ParentCheck] = field(default_factory=dict)
     old_policy: bool = False  # deployed disk_policy.sh without the qBittorrent helper
     hd_idle: Mapping[str, Result] = field(default_factory=dict)
+    smart_available: bool = True
+    smart_checks: Mapping[str, tuple[Result, ...]] = field(default_factory=dict)
+    smart_standby: Mapping[str, Result] = field(default_factory=dict)
     all_mounts: Result = Result()
     report_mounts: Result = Result()
     blkid: Result = Result(2)
@@ -113,11 +116,13 @@ def _scenario_config(scenario: Scenario) -> str:
         f"ALL_MOUNTS_OUTPUT={_quote(scenario.all_mounts.output)}",
         f"REPORT_MOUNTS_STATUS={scenario.report_mounts.status}",
         f"REPORT_MOUNTS_OUTPUT={_quote(scenario.report_mounts.output)}",
+        f"SMART_AVAILABLE={int(scenario.smart_available)}",
         f"BLKID_STATUS={scenario.blkid.status}",
         f"BLKID_OUTPUT={_quote(scenario.blkid.output)}",
     ]
 
     field_groups = (
+        _sequence_fields(scenario.smart_checks, {"status": "SMART_CHECK_STATUS"}),
         _sequence_fields(
             scenario.resolutions,
             {
@@ -152,6 +157,7 @@ def _scenario_config(scenario: Scenario) -> str:
 
     for name, mapping, attributes in (
         ("HD_IDLE", scenario.hd_idle, ("status", "output")),
+        ("SMART_STANDBY", scenario.smart_standby, ("status",)),
         ("PARENT", scenario.parent_checks, ("status", "error")),
     ):
         for attribute in attributes:
@@ -166,6 +172,10 @@ def _scenario_config(scenario: Scenario) -> str:
 
 def _transform_source(source_text: str) -> str:
     replacements = (
+        ("[[ ! -x /usr/sbin/smartctl ]]", "! ud_fake_smart_available", 1),
+        ('/usr/bin/sudo /usr/sbin/smartctl -d sat -n standby,99,98 -i "/dev/$parent_name"', 'ud_fake_smart_check "$parent_name"', 1),
+        ('/usr/bin/sudo /usr/sbin/smartctl -d sat -s standby,now "/dev/$parent_name"', 'ud_fake_smart_standby "$parent_name"', 1),
+        ("/bin/sleep 1", "ud_fake_sleep", 1),
         (
             "[[ ! -x /usr/sbin/hd-idle ]]",
             "! ud_fake_hd_idle_available",
@@ -411,6 +421,23 @@ ud_fake_hd_idle() {
   local output=${HD_IDLE_OUTPUT["/dev/$1"]:-}
   trace "hd-idle:$parent:status=$status:output=${output:-none}"
   emit_output "$output"
+  return "$status"
+}
+
+ud_fake_smart_available() { (( SMART_AVAILABLE )); }
+ud_fake_sleep() { :; }
+ud_fake_smart_check() {
+  local parent="/dev/$1" key last status
+  bump "smart:$parent"
+  key="$parent#$REPLY"
+  last="$parent#last"
+  status=${SMART_CHECK_STATUS[$key]-${SMART_CHECK_STATUS[$last]-99}}
+  trace "smart-check:$parent:$REPLY:status=$status"
+  return "$status"
+}
+ud_fake_smart_standby() {
+  local parent="/dev/$1" status=${SMART_STANDBY_STATUS["/dev/$1"]:-0}
+  trace "smart-standby:$parent:status=$status"
   return "$status"
 }
 

@@ -123,6 +123,25 @@ SCENARIOS: tuple[Scenario, ...] = (
         resolutions={"movingparts": (UNMOUNTED, UNMOUNTED)},
     ),
     Scenario(
+        "spindown_fallback_success", args=("--spindown", "movingparts"),
+        resolutions={"movingparts": (UNMOUNTED, UNMOUNTED)},
+        smart_checks={"/dev/sdz": (Result(),) * 5 + (Result(99),)},
+    ),
+    Scenario(
+        "spindown_still_active", args=("--spindown", "movingparts"),
+        resolutions={"movingparts": (UNMOUNTED, UNMOUNTED)},
+        smart_checks={"/dev/sdz": (Result(),)},
+    ),
+    Scenario(
+        "spindown_unknown", args=("--spindown", "movingparts"),
+        resolutions={"movingparts": (UNMOUNTED, UNMOUNTED)},
+        smart_checks={"/dev/sdz": (Result(98),)},
+    ),
+    Scenario(
+        "spindown_smart_absent", args=("--spindown", "movingparts"),
+        resolutions={"movingparts": (UNMOUNTED, UNMOUNTED)}, smart_available=False,
+    ),
+    Scenario(
         "spindown_mapping_changed",
         args=("--spindown", "movingparts"),
         resolutions={
@@ -196,7 +215,7 @@ class PhaseSafetyTests(unittest.TestCase):
 def _make_case_test(scenario: Scenario):
     def test(self: PhaseSafetyTests) -> None:
         actual = _run_scenario(SOURCE, self.bash, scenario)
-        successful = {"dry_run_mounted", "qbit_failure_continues", "spindown_success"}
+        successful = {"dry_run_mounted", "qbit_failure_continues", "spindown_success", "spindown_fallback_success", "spindown_unknown", "spindown_smart_absent"}
         self.assertEqual(actual["returncode"], 0 if scenario.name in successful else 1)
         trace = actual["trace"]
         events = trace.splitlines()
@@ -207,10 +226,26 @@ def _make_case_test(scenario: Scenario):
             else:
                 self.assertIn("/dev/sdx1 is still mounted at /mnt/unknown; unmount it first", actual["stderr"])
                 self.assertNotIn("s umount_disks", actual["stderr"])
-        if scenario.name == "spindown_success":
+        if scenario.name in {"spindown_success", "spindown_fallback_success", "spindown_still_active", "spindown_unknown", "spindown_smart_absent"}:
             self.assertIn("hd-idle:/dev/sdz:status=0:output=none", events)
             self.assertLess(events.index("abort-backup:normal"),
                             events.index("hd-idle:/dev/sdz:status=0:output=none"))
+            if scenario.name == "spindown_success":
+                self.assertIn("smart-check:/dev/sdz:1:status=99", events)
+                self.assertNotIn("smart-standby:", trace)
+            elif scenario.name == "spindown_fallback_success":
+                self.assertIn("smart-standby:/dev/sdz:status=0", events)
+                self.assertIn("ATA standby stopped it", actual["stdout"])
+            elif scenario.name == "spindown_still_active":
+                self.assertIn("still spinning after hd-idle and ATA standby", actual["stderr"])
+                self.assertNotIn("write-state:", trace)
+            else:
+                self.assertIn("power mode could not be verified", actual["stdout"])
+                self.assertNotIn("smart-standby:", trace)
+            if scenario.name != "spindown_still_active":
+                self.assertIn("write-state:", trace)
+            if scenario.name == "spindown_smart_absent":
+                self.assertNotIn("smart-check:", trace)
         elif scenario.name == "hd_idle_zero_with_diagnostic":
             self.assertIn("hd-idle:/dev/sdz:status=0:output=unexpected diagnostic", events)
             self.assertNotIn("write-state:", trace)

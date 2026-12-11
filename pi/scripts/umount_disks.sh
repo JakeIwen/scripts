@@ -792,6 +792,38 @@ ud_unmount_all() {
   return 0
 }
 
+ud_verify_spindown() {
+  local label=$1 parent_name=$2 phase attempt status
+  if [[ ! -x /usr/sbin/smartctl ]]; then
+    echo "power mode could not be verified for $label on /dev/$parent_name"
+    return 0
+  fi
+  for phase in hd-idle ata; do
+    for attempt in 1 2 3 4 5; do
+      /usr/bin/sudo /usr/sbin/smartctl -d sat -n standby,99,98 -i "/dev/$parent_name" >/dev/null 2>&1
+      status=$?
+      case "$status" in
+        99)
+          if [[ "$phase" == ata ]]; then
+            echo "hd-idle left $label on /dev/$parent_name spinning; ATA standby stopped it"
+          fi
+          return 0
+          ;;
+        0) /bin/sleep 1 ;;
+        *)
+          echo "power mode could not be verified for $label on /dev/$parent_name"
+          return 0
+          ;;
+      esac
+    done
+    if [[ "$phase" == hd-idle ]]; then
+      /usr/bin/sudo /usr/sbin/smartctl -d sat -s standby,now "/dev/$parent_name" >/dev/null 2>&1
+    fi
+  done
+  ud_record_failure "$label on /dev/$parent_name still spinning after hd-idle and ATA standby"
+  return 1
+}
+
 ud_spindown() {
   if [[ ${FUNCNAME[1]:-} != umount_disks_main ]]; then
     echo "ERROR: ud_spindown may only be called by umount_disks_main" >&2
@@ -833,11 +865,16 @@ ud_spindown() {
       # Debian Bookworm's hd-idle 1.05 prepends /dev/ to -t internally and can
       # return zero even when it printed an open error, so pass only the kernel
       # disk name and require both a zero status and no diagnostic output.
+      # Some bridges report success without stopping, so verify power mode when supported.
       parent_name=${UD_PARENT##*/}
       echo "spinning down $label on $UD_PARENT"
       hd_idle_output=$(/usr/bin/sudo /usr/sbin/hd-idle -t "$parent_name" 2>&1)
       rc=$?
       if (( rc == 0 )) && [[ -z "$hd_idle_output" ]]; then
+        if ! ud_verify_spindown "$label" "$parent_name"; then
+          had_runtime_failure=1
+          continue
+        fi
         spun_parents[$UD_PARENT]=1
         if ! ud_write_spindown_state "$label" "$UD_DEVICE" "$UD_PARENT"; then
           had_runtime_failure=1
