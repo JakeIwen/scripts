@@ -142,6 +142,24 @@ SCENARIOS: tuple[Scenario, ...] = (
         resolutions={"movingparts": (UNMOUNTED, UNMOUNTED)}, smart_available=False,
     ),
     Scenario(
+        "spindown_identity_changed", args=("--spindown", "movingparts"),
+        resolutions={"movingparts": (UNMOUNTED,)},
+        identities={"movingparts": (Result(output="123"), Result(output="456"))},
+        smart_checks={"/dev/sdz": (Result(),)},
+    ),
+    Scenario(
+        "spindown_probe_timeout_next_disk", args=("--spindown",),
+        hdd_labels=("movingparts", "bigboi"),
+        resolutions={"movingparts": (UNMOUNTED,), "bigboi": (attached(device="/dev/sdy1", parent="/dev/sdy"),)},
+        smart_checks={"/dev/sdz": (Result(124),)},
+    ),
+    Scenario(
+        "spindown_shared_parent_failure", args=("--spindown",),
+        hdd_labels=("movingparts", "bigboi"),
+        resolutions={"movingparts": (UNMOUNTED,), "bigboi": (attached(device="/dev/sdz2"),)},
+        smart_checks={"/dev/sdz": (Result(),)},
+    ),
+    Scenario(
         "spindown_mapping_changed",
         args=("--spindown", "movingparts"),
         resolutions={
@@ -215,7 +233,7 @@ class PhaseSafetyTests(unittest.TestCase):
 def _make_case_test(scenario: Scenario):
     def test(self: PhaseSafetyTests) -> None:
         actual = _run_scenario(SOURCE, self.bash, scenario)
-        successful = {"dry_run_mounted", "qbit_failure_continues", "spindown_success", "spindown_fallback_success", "spindown_unknown", "spindown_smart_absent"}
+        successful = {"dry_run_mounted", "qbit_failure_continues", "spindown_success", "spindown_fallback_success", "spindown_unknown", "spindown_smart_absent", "spindown_probe_timeout_next_disk"}
         self.assertEqual(actual["returncode"], 0 if scenario.name in successful else 1)
         trace = actual["trace"]
         events = trace.splitlines()
@@ -226,7 +244,20 @@ def _make_case_test(scenario: Scenario):
             else:
                 self.assertIn("/dev/sdx1 is still mounted at /mnt/unknown; unmount it first", actual["stderr"])
                 self.assertNotIn("s umount_disks", actual["stderr"])
-        if scenario.name in {"spindown_success", "spindown_fallback_success", "spindown_still_active", "spindown_unknown", "spindown_smart_absent"}:
+        if scenario.name in {"spindown_identity_changed", "spindown_probe_timeout_next_disk", "spindown_shared_parent_failure"}:
+            self.assertIn("hd-idle:/dev/sdz:status=0:output=none", events)
+            if scenario.name == "spindown_identity_changed":
+                self.assertIn("identity changed before ATA standby", actual["stderr"])
+                self.assertNotIn("smart-standby:", trace)
+                self.assertNotIn("write-state:", trace)
+            elif scenario.name == "spindown_probe_timeout_next_disk":
+                self.assertIn("smart-check:/dev/sdz:1:status=124", events)
+                self.assertIn("hd-idle:/dev/sdy:status=0:output=none", events)
+            else:
+                self.assertEqual(trace.count("hd-idle:/dev/sdz:"), 1)
+                self.assertNotIn("write-state:", trace)
+                self.assertIn("still spinning after hd-idle", actual["stderr"])
+        elif scenario.name in {"spindown_success", "spindown_fallback_success", "spindown_still_active", "spindown_unknown", "spindown_smart_absent"}:
             self.assertIn("hd-idle:/dev/sdz:status=0:output=none", events)
             self.assertLess(events.index("abort-backup:normal"),
                             events.index("hd-idle:/dev/sdz:status=0:output=none"))

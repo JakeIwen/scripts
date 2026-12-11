@@ -24,6 +24,8 @@ UD_STATE_MKDIR=${UMOUNT_DISKS_STATE_MKDIR:-/usr/bin/mkdir}
 UD_STATE_MV=${UMOUNT_DISKS_STATE_MV:-/usr/bin/mv}
 UD_STATE_RM=${UMOUNT_DISKS_STATE_RM:-/usr/bin/rm}
 UD_STATE_STAT=${UMOUNT_DISKS_STATE_STAT:-/usr/bin/stat}
+UD_SMART_TIMEOUT=5
+UD_SMART_BUDGET=20
 UD_QBIT_GRACE_SECONDS=${UMOUNT_DISKS_QBIT_GRACE_SECONDS:-30}
 UD_EMERGENCY_QBIT_GRACE_SECONDS=${UMOUNT_DISKS_EMERGENCY_QBIT_GRACE_SECONDS:-8}
 
@@ -792,32 +794,80 @@ ud_unmount_all() {
   return 0
 }
 
+ud_spindown_target_check() {
+  local label=$1 rc
+  ud_resolve_label "$label"
+  rc=$?
+  if (( rc != 0 )); then
+    [[ $rc == 1 ]] && ud_record_failure "$label disappeared before spindown"
+    if [[ "$DISK_POLICY_RESOLVE_REASON" == vanished-udev-mapping ]]; then
+      ud_record_failure "$DISK_POLICY_RESOLVE_ERROR"
+    fi
+    return 1
+  fi
+  if [[ "$UD_DEVICE" != "${devices[$label]}" || "$UD_PARENT" != "${parents[$label]}" ]]; then
+    ud_record_failure "$label device mapping changed before spindown; refusing it"
+    return 1
+  fi
+  if [[ -n "$UD_MOUNTS" ]]; then
+    ud_record_failure "$label was remounted at $UD_MOUNTS before spindown"
+    return 1
+  fi
+  ud_parent_is_unmounted "$UD_PARENT"
+}
+
 ud_verify_spindown() {
-  local label=$1 parent_name=$2 phase attempt status
+  local label=$1 parent_name=$2 expected_identity=$3 phase attempt status start=$SECONDS recheck_start
   if [[ ! -x /usr/sbin/smartctl ]]; then
     echo "power mode could not be verified for $label on /dev/$parent_name"
     return 0
   fi
   for phase in hd-idle ata; do
     for attempt in 1 2 3 4 5; do
-      /usr/bin/sudo /usr/sbin/smartctl -d sat -n standby,99,98 -i "/dev/$parent_name" >/dev/null 2>&1
+      if (( UD_SMART_BUDGET - (SECONDS - start) < UD_SMART_TIMEOUT )); then
+        echo "power mode could not be verified for $label on /dev/$parent_name"
+        return 0
+      fi
+      /usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" /usr/bin/sudo -n /usr/sbin/smartctl -d sat -n standby,99,98 "/dev/$parent_name" >/dev/null 2>&1
       status=$?
       case "$status" in
         99)
           if [[ "$phase" == ata ]]; then
             echo "hd-idle left $label on /dev/$parent_name spinning; ATA standby stopped it"
           fi
-          return 0
-          ;;
-        0) /bin/sleep 1 ;;
+          return 0 ;;
+        0)
+          if (( attempt < 5 )); then
+            if (( UD_SMART_BUDGET - (SECONDS - start) < UD_SMART_TIMEOUT )); then
+              echo "power mode could not be verified for $label on /dev/$parent_name"
+              return 0
+            fi
+            /bin/sleep 1
+          fi ;;
         *)
           echo "power mode could not be verified for $label on /dev/$parent_name"
-          return 0
-          ;;
+          return 0 ;;
       esac
     done
     if [[ "$phase" == hd-idle ]]; then
-      /usr/bin/sudo /usr/sbin/smartctl -d sat -s standby,now "/dev/$parent_name" >/dev/null 2>&1
+      recheck_start=$SECONDS
+      if ! ud_spindown_target_check "$label"; then return 1; fi
+      if ! ud_fast_identity "$label" || [[ "$UD_FAST_DEVICE $UD_FAST_PARENT $UD_FAST_DISKSEQ" != "$expected_identity" ]]; then
+        ud_record_failure "$label device identity changed before ATA standby; refusing it"
+        return 1
+      fi
+      (( start += SECONDS - recheck_start ))
+      if (( UD_SMART_BUDGET - (SECONDS - start) < UD_SMART_TIMEOUT )); then
+        echo "power mode could not be verified for $label on /dev/$parent_name"
+        return 0
+      fi
+      /usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" /usr/bin/sudo -n /usr/sbin/smartctl -d sat -n standby,99,98 -s standby,now "/dev/$parent_name" >/dev/null 2>&1
+      status=$?
+      case "$status" in
+        99) return 0 ;;
+        0) ;;
+        *) echo "power mode could not be verified for $label on /dev/$parent_name"; return 0 ;;
+      esac
     fi
   done
   ud_record_failure "$label on /dev/$parent_name still spinning after hd-idle and ATA standby"
@@ -833,49 +883,33 @@ ud_spindown() {
   if (( spindown )); then
     for label in "${attached_labels[@]}"; do
       [[ -z "${unmount_failed[$label]:-}" ]] || continue
-
-      # Re-resolve immediately before the destructive device command and ensure
-      # USB enumeration did not change under us.
-      ud_resolve_label "$label"
-      rc=$?
-      if (( rc != 0 )); then
-        [[ $rc == 1 ]] && ud_record_failure "$label disappeared before spindown"
-        if [[ "$DISK_POLICY_RESOLVE_REASON" == vanished-udev-mapping ]]; then
-          ud_record_failure "$DISK_POLICY_RESOLVE_ERROR"
-        fi
+      if ! ud_spindown_target_check "$label"; then
         had_runtime_failure=1
         continue
       fi
-      if [[ "$UD_DEVICE" != "${devices[$label]}" || "$UD_PARENT" != "${parents[$label]}" ]]; then
-        ud_record_failure "$label device mapping changed before spindown; refusing it"
+      [[ -z "${attempted_parents[$UD_PARENT]:-}" ]] || continue
+      attempted_parents[$UD_PARENT]=1
+      if ! ud_fast_identity "$label" || [[ "$UD_FAST_DEVICE" != "$UD_DEVICE" || "$UD_FAST_PARENT" != "$UD_PARENT" ]]; then
+        ud_record_failure "cannot verify non-probing spindown identity for $label"
         had_runtime_failure=1
         continue
       fi
-      if [[ -n "$UD_MOUNTS" ]]; then
-        ud_record_failure "$label was remounted at $UD_MOUNTS before spindown"
-        had_runtime_failure=1
-        continue
-      fi
-      [[ -z "${spun_parents[$UD_PARENT]:-}" ]] || continue
-      if ! ud_parent_is_unmounted "$UD_PARENT"; then
-        had_runtime_failure=1
-        continue
-      fi
+      local expected_identity="$UD_FAST_DEVICE $UD_FAST_PARENT $UD_FAST_DISKSEQ"
 
       # Debian Bookworm's hd-idle 1.05 prepends /dev/ to -t internally and can
       # return zero even when it printed an open error, so pass only the kernel
       # disk name and require both a zero status and no diagnostic output.
-      # Some bridges report success without stopping, so verify power mode when supported.
+      # It can also return zero without stopping the disk (a WD60NDZW over
+      # USB), so the power mode is checked afterwards when the bridge reports it.
       parent_name=${UD_PARENT##*/}
       echo "spinning down $label on $UD_PARENT"
       hd_idle_output=$(/usr/bin/sudo /usr/sbin/hd-idle -t "$parent_name" 2>&1)
       rc=$?
       if (( rc == 0 )) && [[ -z "$hd_idle_output" ]]; then
-        if ! ud_verify_spindown "$label" "$parent_name"; then
+        if ! ud_verify_spindown "$label" "$parent_name" "$expected_identity"; then
           had_runtime_failure=1
           continue
         fi
-        spun_parents[$UD_PARENT]=1
         if ! ud_write_spindown_state "$label" "$UD_DEVICE" "$UD_PARENT"; then
           had_runtime_failure=1
         fi
@@ -960,7 +994,7 @@ umount_disks_main() {
   local needs_torrent_stop=0 had_preflight_failure=0 had_runtime_failure=0
   local -a labels=() attached_labels=() mounted_labels=() samba_shares=()
   local -a abort_args=()
-  local -A devices=() parents=() mounts=() unmount_failed=() spun_parents=()
+  local -A devices=() parents=() mounts=() unmount_failed=() attempted_parents=()
 
   while (( $# )); do
     arg=$1

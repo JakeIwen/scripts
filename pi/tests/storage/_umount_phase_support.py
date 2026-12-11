@@ -59,6 +59,7 @@ class Scenario:
     parent_checks: Mapping[str, ParentCheck] = field(default_factory=dict)
     old_policy: bool = False  # deployed disk_policy.sh without the qBittorrent helper
     hd_idle: Mapping[str, Result] = field(default_factory=dict)
+    identities: Mapping[str, tuple[Result, ...]] = field(default_factory=dict)
     smart_available: bool = True
     smart_checks: Mapping[str, tuple[Result, ...]] = field(default_factory=dict)
     smart_standby: Mapping[str, Result] = field(default_factory=dict)
@@ -122,6 +123,7 @@ def _scenario_config(scenario: Scenario) -> str:
     ]
 
     field_groups = (
+        _sequence_fields(scenario.identities, {"output": "IDENTITY_SEQ"}),
         _sequence_fields(scenario.smart_checks, {"status": "SMART_CHECK_STATUS"}),
         _sequence_fields(
             scenario.resolutions,
@@ -173,8 +175,8 @@ def _scenario_config(scenario: Scenario) -> str:
 def _transform_source(source_text: str) -> str:
     replacements = (
         ("[[ ! -x /usr/sbin/smartctl ]]", "! ud_fake_smart_available", 1),
-        ('/usr/bin/sudo /usr/sbin/smartctl -d sat -n standby,99,98 -i "/dev/$parent_name"', 'ud_fake_smart_check "$parent_name"', 1),
-        ('/usr/bin/sudo /usr/sbin/smartctl -d sat -s standby,now "/dev/$parent_name"', 'ud_fake_smart_standby "$parent_name"', 1),
+        ('/usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" /usr/bin/sudo -n /usr/sbin/smartctl -d sat -n standby,99,98 "/dev/$parent_name"', '/usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" ud_fake_smart_check "$parent_name"', 1),
+        ('/usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" /usr/bin/sudo -n /usr/sbin/smartctl -d sat -n standby,99,98 -s standby,now "/dev/$parent_name"', '/usr/bin/timeout --kill-after=1 "$UD_SMART_TIMEOUT" ud_fake_smart_standby "$parent_name"', 1),
         ("/bin/sleep 1", "ud_fake_sleep", 1),
         (
             "[[ ! -x /usr/sbin/hd-idle ]]",
@@ -424,6 +426,17 @@ ud_fake_hd_idle() {
   return "$status"
 }
 
+ud_fast_identity() {
+  local key last
+  bump "identity:$1"
+  key="$1#$REPLY"
+  last="$1#last"
+  UD_FAST_DEVICE=$UD_DEVICE
+  UD_FAST_PARENT=$UD_PARENT
+  UD_FAST_DISKSEQ=${IDENTITY_SEQ[$key]-${IDENTITY_SEQ[$last]-123}}
+  trace "identity:$1:$REPLY:$UD_FAST_DISKSEQ"
+}
+
 ud_fake_smart_available() { (( SMART_AVAILABLE )); }
 ud_fake_sleep() { :; }
 ud_fake_smart_check() {
@@ -444,6 +457,11 @@ ud_fake_smart_standby() {
 ud_write_spindown_state() { trace "write-state:$*"; }
 
 function /usr/bin/timeout() {
+  if [[ "$1 $2 $3" == "--kill-after=1 5 ud_fake_smart_check" || "$1 $2 $3" == "--kill-after=1 5 ud_fake_smart_standby" ]]; then
+    shift 2
+    "$@"
+    return $?
+  fi
   if [[ "$*" != '--kill-after=2 3 /usr/bin/sudo -n /sbin/blkid -s LABEL -o value -- /dev/sdx1' ]]; then
     unexpected_external /usr/bin/timeout "$@"
   fi
