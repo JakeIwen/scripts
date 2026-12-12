@@ -55,8 +55,10 @@ def run_runtime(fill, call):
     sources = '\n'.join(Path(path).read_text(encoding='utf-8') for path in finder_paste.RUNTIME)
     script = sources + FIXTURES + '''
 (function () {
-    const board = $.NSPasteboard.pasteboardWithUniqueName, name = ObjC.unwrap(board.name);
+    const board = $.NSPasteboard.pasteboardWithUniqueName;
+    if (board.isNil()) return 'no private pasteboard';
     try {
+        const name = ObjC.unwrap(board.name);
         board.clearContents;
         %s
         const version = Number(board.changeCount);
@@ -70,6 +72,8 @@ def run_runtime(fill, call):
                             capture_output=True, text=True, timeout=60)
     if output.returncode:
         raise AssertionError('runtime failed: ' + output.stderr.strip())
+    if output.stdout.strip() == 'no private pasteboard':
+        raise unittest.SkipTest('AppKit could not allocate a private pasteboard in this session')
     return json.loads(output.stdout)
 
 

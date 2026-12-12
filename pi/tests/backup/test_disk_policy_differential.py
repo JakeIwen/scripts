@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 import disk_policy
+from shared.tests.process_state import require_ps
 from pi.tests.backup.disk_policy_fixtures import (
     POLICYCTL, CountingOpener, ReaderTestCase, RecordingCapture, cli_answer, legacy_text, outcome,
     policy_text, require_unprivileged, tighten_read_policy, wait_until)
@@ -44,6 +45,7 @@ def fifo_writer(case, d):
     makes it; once it has announced and is asleep, the only call it can be
     asleep in is that open, waiting for a reader.
     """
+    require_ps()
     os.mkfifo(d.policy)
     writer = subprocess.Popen([sys.executable, '-c', FIFO_WRITER, str(d.policy), policy_text()],
                               stdout=subprocess.PIPE)

@@ -12,6 +12,8 @@ import time
 import unittest
 from pathlib import Path
 
+from shared.tests.process_state import alive
+
 ROOT = Path(__file__).resolve().parents[2]
 ENTRY = ROOT / "macbook" / "scripts" / "media_scrub.py"
 REAL_SERVE = ROOT / "pi" / "scripts" / "media_position.py"
@@ -193,19 +195,6 @@ class ScrubCase(unittest.TestCase):
                     os.kill(pid, signal.SIGKILL)
                 except OSError:
                     pass
-
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    # A zombie child still answers kill(0); the watcher's children are reaped by the
-    # watcher itself and the watcher is reparented, so this is a real liveness check.
-    result = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
-    return bool(result.stdout.strip()) and not result.stdout.strip().startswith("Z")
 
 
 def token(**fields):

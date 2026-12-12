@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from cli_runner import CliRunner
+from shared.tests.process_state import require_ps
 from panel_contracts import ApiError
 from process_signals import NICE_FLOOR, ProcessSignaller
 from process_table import ProcessReader
@@ -340,6 +341,7 @@ class RealProcessTest(unittest.TestCase):
         self.assertEqual(child.returncode, -signal.SIGKILL)
 
     def test_own_sleep_is_paused_resumed_deprioritised_and_terminated(self):
+        require_ps()
         child = self.own_child()
         # The panel's seat is taken by a second sleep of ours, a sibling: the test runner is
         # the real parent of both, and the target is neither the stand-in's ancestor nor its

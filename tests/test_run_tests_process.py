@@ -8,6 +8,7 @@ import subprocess
 import unittest
 
 from run_tests_fixture import RunnerCase
+from shared.tests.process_state import alive, require_ps
 
 
 class ProcessTests(RunnerCase):
@@ -28,10 +29,7 @@ class T(unittest.TestCase):
     def assert_children_stopped(self):
         self.assertTrue(self.pid_file.is_file())
         for pid in map(int, self.pid_file.read_text().split()):
-            def stopped():
-                result = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True)
-                return not result.stdout.strip() or result.stdout.strip().startswith(b'Z')
-            self.wait_for(stopped)
+            self.wait_for(lambda: not alive(pid))
         with (self.repo / '.git/run_tests/lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -90,6 +88,7 @@ class T(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_command_leaving_only_a_zombie_in_its_group_passes(self):
+        require_ps()
         # macOS killpg fails with EPERM when the group holds only zombies, as it
         # does when a test's background child exits just as its command ends.
         parent = Path(self.counter.parent / 'zombie-parent.pid')

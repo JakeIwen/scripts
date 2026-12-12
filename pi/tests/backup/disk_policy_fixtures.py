@@ -187,8 +187,10 @@ class DeadlineFixture(ReaderTestCase):
         """A real `policyctl disks off` writer, which takes the exclusive policy lock."""
         mountinfo = self.policy_dir.root / 'mountinfo'
         mountinfo.write_text('24 1 179:2 / / rw,relatime - ext4 /dev/mmcblk0p2 rw\n')
+        # The isolated policy has no torrent client. Exit 1 means pgrep found none.
         writer = subprocess.Popen([str(POLICYCTL), '--no-reconcile', 'disks', 'off'],
-                                  env={**os.environ, 'VANPI_POLICY_MOUNTINFO_PATH': str(mountinfo)},
+                                  env={**os.environ, 'VANPI_POLICY_MOUNTINFO_PATH': str(mountinfo),
+                                       'VANPI_POLICY_PGREP': '/usr/bin/false'},
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.addCleanup(writer.stderr.close)
         self.addCleanup(writer.kill)

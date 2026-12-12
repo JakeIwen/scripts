@@ -1595,6 +1595,11 @@ phase, and its preflight refuses before any upload when that installer is missin
 
 ## Repository test suite
 
+`shared/tests/process_state.py` supplies child liveness checks for media scrub
+and suite runner tests, plus `require_ps()` for cases that need a specific
+process state. When the sandbox denies `ps`, exit checks wait for the PID to
+disappear.
+
 Run `.local/test-venv/bin/python run_tests.py` from the repository root before committing or reporting
 completion. It discovers tracked and unignored new tests, excludes deleted files,
 and runs isolated Python unittest modules per file, Node tests, shell tests and
