@@ -14,7 +14,11 @@ MAX_RECORD_BYTES = 65536
 
 
 def validate_metadata(info, error):
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+    _validate_metadata(info, error, links=1)
+
+
+def _validate_metadata(info, error, *, links):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != links
             or info.st_mode & 0o077 or info.st_size > MAX_RECORD_BYTES):
         raise ValueError(error)
 
@@ -49,9 +53,13 @@ def _read_once(path, error, retry):
         raise
     try:
         opened = os.fstat(fd)
-        validate_metadata(opened, error)
         if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
             raise ValueError(error)
+        # Only the inode checked before open may disappear without a refusal.
+        if retry and opened.st_nlink == 0:
+            _validate_metadata(opened, error, links=0)
+            return _REPLACED
+        validate_metadata(opened, error)
         with os.fdopen(fd, 'rb', closefd=False) as source:
             raw = source.read(MAX_RECORD_BYTES + 1)
         after = os.fstat(fd)

@@ -73,6 +73,69 @@ class ProtectedJsonTests(unittest.TestCase):
             self.assertEqual(self.read(), {'version': 2})
         self.assertEqual(len(swaps), 1)
 
+    def test_rechecks_path_when_opened_inode_is_gone_before_first_fstat(self):
+        real_open = os.open
+        replacement = self.root / 'replacement.json'
+        for successor in ('private', 'public', 'missing'):
+            with self.subTest(successor=successor):
+                atomic_json(self.path, self.row)
+                atomic_json(replacement, {'version': 2})
+                if successor == 'public':
+                    replacement.chmod(0o644)
+                swapped = False
+
+                def open_then_replace(path, *args, **kwargs):
+                    nonlocal swapped
+                    fd = real_open(path, *args, **kwargs)
+                    if path == self.path and not swapped:
+                        swapped = True
+                        os.replace(replacement, self.path)
+                        if successor == 'missing':
+                            self.path.unlink()
+                    return fd
+
+                with mock.patch.object(records.os, 'open', open_then_replace):
+                    if successor == 'public':
+                        with self.assertRaisesRegex(ValueError, self.error):
+                            self.read()
+                    elif successor == 'missing':
+                        self.assertIs(self.read(), records.MISSING)
+                    else:
+                        self.assertEqual(self.read(), {'version': 2})
+                self.assertTrue(swapped)
+
+    def test_replacement_after_every_open_exhausts_the_retry_budget(self):
+        real_open = os.open
+        successors = [self.root / str(i) for i in range(records.REPLACED_RETRIES)]
+        for successor in successors:
+            atomic_json(successor, self.row)
+
+        def replace_after_open(path, *args, **kwargs):
+            fd = real_open(path, *args, **kwargs)
+            if path == self.path and successors:
+                os.replace(successors.pop(), path)
+            return fd
+
+        with mock.patch.object(records.os, 'open', replace_after_open):
+            with self.assertRaisesRegex(ValueError, self.error):
+                self.read()
+        self.assertFalse(successors)
+
+    def test_swapped_inode_is_rejected_even_if_gone_before_first_fstat(self):
+        replacement = self.root / 'replacement.json'
+        atomic_json(replacement, {'version': 2})
+        real_open = os.open
+
+        def replace_before_and_after_open(path, *args, **kwargs):
+            os.replace(replacement, path)
+            fd = real_open(path, *args, **kwargs)
+            path.unlink()
+            return fd
+
+        with mock.patch.object(records.os, 'open', replace_before_and_after_open):
+            with self.assertRaisesRegex(ValueError, self.error):
+                self.read()
+
     def test_discarded_snapshot_is_never_parsed_and_unsafe_successor_is_rejected(self):
         self.path.write_bytes(b'{broken')
         self.path.chmod(0o600)
