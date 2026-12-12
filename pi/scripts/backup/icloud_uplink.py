@@ -14,7 +14,9 @@ import connectivity_status
 
 # One probe is the evidence helper (run by the worker) plus this admission call.
 HELPER_TIMEOUT_SECONDS = 35
-ADMIT_TIMEOUT_SECONDS = 5
+# The low-priority backup can spend five seconds waiting for CPU just to
+# launch admit. Transfers stay stopped and admit still checks evidence age.
+ADMIT_TIMEOUT_SECONDS = 10
 PROBE_TIMEOUT_SECONDS = HELPER_TIMEOUT_SECONDS + ADMIT_TIMEOUT_SECONDS
 
 # Refusals that mean the uplink could not be classified, never a verified
