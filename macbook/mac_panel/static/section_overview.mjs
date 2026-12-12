@@ -1,7 +1,7 @@
-// Overview: built entirely from the state registry, so it costs no requests of its own.
+// Overview combines quick controls with the other sections' state registry.
 import {api} from './panel_api.mjs';
 import {card, emptyState, node, notice, settingRow, timeNode, toggle} from './panel_dom.mjs';
-import {refresh, sections, state} from './panel_sections.mjs';
+import {action, refresh, sections, state} from './panel_sections.mjs';
 import {search, settingItems} from './search.mjs';
 import {JOBS_COPY, METERED_COPY} from './section_copy.mjs';
 import {sectionLink} from './shell.mjs';
@@ -89,14 +89,53 @@ function restoreRow() {
   return settingRow({label: 'llm-restore snapshots', info: COPY.restoreInfo, control});
 }
 
-function quickControls() {
+export async function load() {
+  try {
+    return {lightMode: await api('/api/light-mode')};
+  } catch (error) {
+    return {lightModeError: error.message};
+  }
+}
+
+function lightModeRow(payload) {
+  const light = payload?.lightMode;
+  const control = node('div', null, 'actions');
+  if (!light) {
+    control.append(node('span', payload?.lightModeError ? `Unavailable: ${payload.lightModeError}` : 'loading…',
+      payload?.lightModeError ? 'error small' : 'muted'));
+  } else {
+    const button = toggle({
+      label: light.enabled ? 'On' : 'Off', on: light.enabled, key: 'overview-light-mode',
+      disabled: !light.enabled && light.until === null,
+      onChange: async next => {
+        const pending = node('span', 'Working…', 'muted small');
+        control.append(pending);
+        try { await action('overview', '/api/light-mode', {enabled: next}); }
+        finally { pending.textContent = ''; }
+      },
+    });
+    button.setAttribute('aria-label', 'Light mode');
+    control.append(button);
+    if (light.until !== null) {
+      const time = new Date(light.until * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+      const label = light.enabled || light.source === 'clock' ? 'Until' : 'Sunset';
+      control.append(node('span', `${label} ${time} · ${COPY.lightModeBasis[light.source]}`, 'muted small'));
+    } else if (!light.enabled) {
+      control.append(node('span', 'Available from sunrise to sunset', 'muted small'));
+    }
+    if (light.error) control.append(node('span', light.error, 'error small'));
+  }
+  return settingRow({label: 'Light mode', info: COPY.lightModeInfo, control, anchor: 'light-mode'});
+}
+
+function quickControls(payload) {
   const body = node('div');
   const metered = state.metered?.payload;
   const verdict = metered?.fresh ? metered.state.verdict.reason : null;
   const network = node('span');
   network.append(state.metered?.summary ?? 'loading…', verdict ? ' · ' : '', verdict ? node('span', verdict, 'muted') : '',
     ' ', sectionLink('Open in Metered', 'metered'));
-  body.append(lowDataRow(), settingRow({label: 'Network', control: network}), restoreRow());
+  body.append(lightModeRow(payload), lowDataRow(), settingRow({label: 'Network', control: network}), restoreRow());
   return card({title: COPY.quickTitle, body, anchor: 'quick-controls'});
 }
 
@@ -141,11 +180,15 @@ function settingsFinder() {
   return root;
 }
 
-export function render() {
+export function searchItems() {
+  return [{title: 'Light mode', subtitle: 'Quick controls', keywords: ['sunset', 'appearance'], anchor: 'light-mode'}];
+}
+
+export function render(payload) {
   const entries = sections().filter(entry => entry.id !== 'overview');
   const rows = attentionRows();
   const root = node('div', null, 'overview');
-  root.append(attentionCard(rows, entries), quickControls());
+  root.append(attentionCard(rows, entries), quickControls(payload));
   const settings = card({title: 'Settings', body: settingsFinder(), anchor: 'settings-finder'});
   root.append(settings);
   const grid = node('div', null, 'card-grid');

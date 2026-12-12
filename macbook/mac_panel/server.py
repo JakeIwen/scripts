@@ -154,6 +154,7 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: httpd.graceful_stop())
     sampler = Sampler(routes.adapters, routes.history)
     sampler.start()
+    routes.light_mode.start()
     try:
         httpd.serve_forever(poll_interval=0.2)
     finally:

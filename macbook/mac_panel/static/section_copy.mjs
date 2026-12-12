@@ -306,6 +306,8 @@ export const JOBS_COPY = {
   },
   overview: {
     quickTitle: 'Quick controls',
+    lightModeInfo: 'Temporarily changes macOS, iTerm, Cursor, VS Code and system-following editors to light mode. Apps inside iTerm, like Claude Code and Codex, may retain their colors. Off restores early.',
+    lightModeBasis: {city: 'time-zone city estimate', zone: 'time-zone representative estimate', clock: '6pm fallback'},
     restoreInfo: 'The every-minute snapshot of open Claude Code and Codex sessions that llmrestore reopens after a reboot.',
     allSettings: 'All settings',
   },

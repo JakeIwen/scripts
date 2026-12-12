@@ -11,6 +11,7 @@ from background_tasks import BackgroundTasks
 from crontab_adapter import CrontabAdapter
 from deferred_adapter import DeferredAdapter
 from guard_adapter import GuardAdapter
+from light_mode_adapter import LightModeAdapter
 from logs_adapter import LogsAdapter
 from metered_adapter import MeteredAdapter
 from ntfy_adapter import NtfyAdapter
@@ -48,7 +49,10 @@ class PanelRoutes:
             Section.RESOURCES: self.resources,
         }
         self.reads = {f'/api/{name.value}': adapter.read for name, adapter in self.adapters.items()}
+        self.light_mode = LightModeAdapter(runner)
+        self.reads['/api/light-mode'] = self.light_mode.read
         self.writes = {
+            '/api/light-mode': self.light_mode.save,
             '/api/usage': self.adapters[Section.USAGE].mutate,
             '/api/metered': self.adapters[Section.METERED].mutate,
             '/api/amphetamine': self.adapters[Section.AMPHETAMINE].save,
@@ -110,4 +114,5 @@ class PanelRoutes:
         return value if isinstance(value, Reply) else Reply(value)
 
     def close(self):
+        self.light_mode.close()
         self.tasks.close()

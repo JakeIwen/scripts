@@ -58,7 +58,7 @@ module that holds the section's state: the panel only relays validated requests 
 
 | Group, section (hash) | Reads and commands |
 | --- | --- |
-| Overview (`#overview`) | Reads no source of its own: it draws from the state registry the other sections fill. Needs attention, quick controls (Low Data Mode, network verdict, llm-restore), one card per section, a settings finder. |
+| Overview (`#overview`) | Reads light mode from `/api/light-mode` and other sections from the state registry. Needs attention, quick controls (Light mode, Low Data Mode, network verdict, llm-restore), one card per section, a settings finder. |
 | Jobs & services, Services (`#services`) | `/bin/launchctl list` plus user `com.jacobr.*` plists; installed system daemons use `launchctl print system/<label>`. A job `launchctl print-disabled` lists as disabled shows grey "disabled". The inventory carries each log's path, stream and modification time; `GET /api/services/logs/<label>` returns bounded, redacted tails when a disclosure opens. Confirmed `POST /api/services {action: restart / start / stop, label, confirmed: true}` for user agents (restart `launchctl kickstart -k`; stop disables then boots out, so KeepAlive cannot undo it; start enables then bootstraps or kicks). Stop and start are refused for `com.jacobr.mac-panel` itself; the header's restart stays. Daemons: restart only, through `sudo -n /bin/launchctl kickstart -k system/<label>`, offered when the sudoers rule below is present. |
 | Jobs & services, Deferred jobs (`#deferred`) | `/bin/zsh macbook/scripts/deferred.zsh list --json`; `cancel`, `retry`, `reschedule`, `run-now`, `add` and `add-agent` stay owned by that CLI. Run-now returns an asynchronous task receipt shown in the row; receipts are bounded and reset when the panel restarts. The add form takes a name, a due time, a description and a script (must start with `#!`), plus optional `attempts` and `timeout`; the adapter writes it to a private temporary file for `deferred.zsh add` and deletes it. The Add agent job form (`add-agent` action) takes a name, due time, description, where it runs (this Mac or vanpi), the prompt as pasted text or, for vanpi, an absolute path on the Pi, and optional model, effort, working folder, Ready condition, attempts, timeout and (vanpi) run timeout; the adapter validates every field first, writes pasted text to a private temporary file for `deferred.zsh add-agent --host ...` and deletes it. Agent jobs show host, model and effort tags and, for vanpi, the Pi run's state (`remote_state`) and id. A cancel the CLI refuses because a Pi run may still be active answers 409 `remote-active` and the row then offers **Abandon job** (`cancel --abandon`). Run now and Retry on a job whose listing carries a `relaunch_id` (its Pi attempt may still be active) are armed with a confirmation that names that id and says another run starts, and send it as `relaunch` (a launch token or a Pi run id, passed as `--relaunch ID`); Retry and Run now share one rule in the adapter: it reads the current listing first and accepts a `relaunch` only when it equals that job's `relaunch_id` (and none when the listing names none), answering 409 `relaunch-unconfirmed` before anything runs otherwise; the CLI checks again under the checker lock and has the last word. The listing names a `relaunch_id` only for an attempt that may still be active with nothing left to collect, so the panel can never abandon a run the inventory still shows running (for example a job that is `failed` while a Run now started a run still `running` on vanpi): that run is collected, not replaced. After a 409 the section reloads so the confirmation is asked again from fresh state. A reschedule the CLI refuses because the vanpi job has launched answers 409 `reschedule-launched`, and the row offers no Reschedule for a vanpi job whose `remote_state` is not `unlaunched` (the reason sits behind an info icon). A Pi run-now whose run is still going (exit 4, message `running ...`) shows "still running on vanpi; a later check collects it", not a failure, both when watched from the click and when resumed after a reload; the card's receipt line says so only while the job's `remote_state` is `running` or `launching`. Job names stop at 60 characters; for vanpi the form hides Attempts and the request omits it (a vanpi job starts one Pi run by itself; the adapter answers 400 to any `attempts` but 1), and the timeout must be at least 390 s, 420 s with a Ready condition; a vanpi working folder under this Mac's home, a due time skipped by daylight saving and text that is not UTF-8 encodable are 400s before anything is staged. A job whose agent or Pi fields contradict each other is shown as an invalid row with its `problem`; the other rows stay. |
 | Jobs & services, Crontab (`#crontab`) | `/usr/bin/python3 -B macbook/scripts/crontab_sync.py status --json` reads the tracked and live crontabs. Pause, resume, install and run-now use the same CLI with the displayed revision. Each job carries its next runs for the schedule chart. Log modification times are hints, not proof a job succeeded. |
@@ -77,6 +77,39 @@ A new automation joins the panel by adding its declaration under
 `shared/automations/` and a status command that prints a
 `tool_automation.status_record`. The automation tool remains the owner of its
 durable state and every mutation the declaration exposes.
+
+### Light mode
+
+**Overview → Quick controls → Light mode** changes the Mac until sunset. Off
+restores the previous settings early. It never turns on by itself. **Panel theme**
+only changes this page; leave it on System to follow the Mac.
+
+- macOS changes through System Events. Approve its Automation prompt and retry
+  if needed. A Mac set to Auto keeps its schedule and refuses the override.
+  iTerm with separate light/dark colors, TextEdit and MarkEdit follow system
+  appearance. Apps inside iTerm (including Claude Code and Codex) may keep
+  their own colors. No profile, tab, editor or shell restart is required.
+- Existing Cursor and VS Code default user settings get a temporary
+  `workbench.colorTheme` unless automatic color detection is on. Off restores
+  only a theme still set to the applied value. Workspace overrides can win;
+  Settings Sync may propagate both changes. If settings are invalid, fix them
+  and retry Off. Don't remove the private recovery file while a change is active.
+- The daytime window uses an offline estimate for the Mac's time-zone city,
+  not live GPS. It falls back to the zone's representative city, then 6 am–6 pm
+  local time. Travel can shorten the override but never extend it past the
+  original deadline. The installed panel checks on startup and every minute,
+  including after sleep. You can close the page. Turn it off before stopping
+  the service, since a stopped panel can't restore anything until it starts again.
+
+`GET /api/light-mode` reads status; `POST /api/light-mode` takes only an
+`enabled` Boolean. Only the default port permits changes and expiry checks.
+The CLI uses the panel's Python (3.11+) and keeps its recovery state in
+`~/.local/state/mac-panel/light-mode/active.json`. For manual recovery:
+
+```sh
+cd ~/dev/scripts
+PYTHONPATH=shared/python ~/.local/share/mac-panel/venv/bin/python macbook/scripts/light_mode_control.py off
+```
 
 ### Amphetamine
 

@@ -28,6 +28,7 @@ compare it with this checkout. Deployed files may differ from the repository.
 | `macbook/metered/mac-metered` | Mac shell, updater admission and Mac Panel | `macbook/metered/`; launchd uses its `-m macbook.metered tick` boundary |
 | `macbook/scripts/display_cab_dimmer.py` | `com.jacobr.display-cab-dimmer` LaunchAgent and Mac Panel automation | `macbook/scripts/cab_dimmer/` plus the stable entry script |
 | `macbook/scripts/amphetamine_control.py` | Mac Panel Amphetamine tab and Terminal | `macbook/scripts/amphetamine/` |
+| `macbook/scripts/light_mode_control.py` | Mac Panel Overview switch and expiry thread | `macbook/scripts/light_mode/`; `shared/python/light_mode_contract.py` owns status and lease path |
 | `macbook/scripts/deferred.zsh` | `com.jacobr.deferred-jobs` LaunchAgent and Mac Panel | the script and `shared/automations/` declaration |
 | `macbook/scripts/van_lighting.py` | BTT Media > Lighting: Solder SW (`toggle switch.solder_flood`) and the Lighting Colour web view (`lights`, `set`, JSON) | the script; `macbook/bettertouchtool/install_lighting_menu.py` installs both callers |
 | `macbook/scripts/media_scrub.py` (`status [--text]`, `seek --b64`) | BTT Media bar: PPause's content script and the scrub-slider Web View | `macbook/scripts/media_scrub/`; `macbook/bettertouchtool/install_media_scrub.py` installs both callers |
@@ -526,7 +527,13 @@ compare it with this checkout. Deployed files may differ from the repository.
   imports resolve. Service log tails load on demand from
   `GET /api/services/logs/<label>`, and `/healthz` reports `source_changed` so
   the page offers a restart after edits to the panel's own Python.
-  Usage: `macbook/mac_panel/README.md`.
+  Usage: `macbook/mac_panel/README.md`. `light_mode_adapter.py` runs the light
+  mode CLI (panel Python 3.11+, `PYTHONPATH=shared/python`) for `/api/light-mode`
+  and checks for expiry every minute on the installed panel, without a browser.
+  `light_mode/control.py` journals appearance and editor changes before mutation;
+  `appearance.py` owns System Events, `editors.py` and `jsonc.py` the Cursor/Code
+  overrides, and `sun.py` the offline time-zone city sunset estimate. Turn the
+  override off before stopping or uninstalling the panel.
   `amphetamine_adapter.py` and `static/section_amphetamine.mjs` expose native
   auto-lock settings through `macbook/scripts/amphetamine_control.py`.
   Its `amphetamine/` package owns the preference/session records (`model.py`),
