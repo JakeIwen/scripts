@@ -272,6 +272,7 @@ MiB so fractional-GiB limits are exact:
 | `/home/pi/youtube-cast/releases` | 0.5GiB |
 | `/home/pi/Documents/agent-shared` | 2GiB |
 | `/home/pi/.cache/dep-install-guard` | 4MiB |
+| `/home/pi/.claude/backups` | 32MiB |
 | `/home/pi/.claude/delegation-nudge` | 16MiB |
 | `/home/pi/.claude/gateway-pin-refresh` | 1MiB |
 | `/home/pi/.local/state/llm-switchboard/desk` | 1MiB |

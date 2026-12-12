@@ -167,7 +167,7 @@ LIVE_DATA = (
     '/home/pi/.codex', '/home/pi/.local/share/claude/', '/home/pi/build/', '/home/pi/dev/obd-things/tmp',
     # Rootfs path budgets measured by rootfs_budget.sh (read-only du targets).
     '/home/pi/youtube-cast/', '/home/pi/Documents/agent-shared', '/home/pi/.claude/delegation-nudge', '/home/pi/.claude/gateway-pin-refresh',
-    '/home/pi/.cache/dep-install-guard',
+    '/home/pi/.cache/dep-install-guard', '/home/pi/.claude/backups',
     '/home/pi/.local/state/llm-switchboard/desk', '/home/pi/.config/llm-switchboard/desk',
     '/home/pi/rsync-exclude-media.txt',
     '/etc/', '/var/lib/', '/run/', '/root/', '/mnt/',
