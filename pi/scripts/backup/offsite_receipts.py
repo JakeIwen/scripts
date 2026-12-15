@@ -64,6 +64,7 @@ def list_receipts(repo):
 
 def evidence_operation(repo, operation, callback, **details):
     private_directory(repo.cfg.state, repo.cfg.owner)
+    started_monotonic = time.monotonic()
     record = {'schema': SCHEMA, 'operation': operation, 'label': repo.label,
               'repo_id': repo.marker['repo_id'] if repo.marker else None, 'started': time.time(), **details}
     try:
@@ -76,7 +77,7 @@ def evidence_operation(repo, operation, callback, **details):
     finally:
         record['repo_id'] = repo.marker['repo_id'] if repo.marker else None
         record['finished'] = time.time()
-        record['duration_seconds'] = record['finished'] - record['started']
+        record['duration_seconds'] = time.monotonic() - started_monotonic
         # Separate check/readback evidence does not overwrite the last backup.
         durable_json(repo.cfg.state / ('remote-' + operation + '.json'), record)
 

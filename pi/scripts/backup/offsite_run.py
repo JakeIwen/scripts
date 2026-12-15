@@ -26,6 +26,8 @@ class Backup:
         self.target_verified = False
         self.deferred_releases = []  # labels a stopping phase mounted; cleanup() releases them
         self.remote = getattr(repo, 'remote', False)
+        # A wall-clock correction must not turn elapsed time into a rejected history entry.
+        self.started_monotonic = time.monotonic()
         self.state: StatusRecord = {'schema': SCHEMA, 'pid': os.getpid(), 'label': repo.label,
                       'result': Result.RUNNING, 'source': None, 'bytes_done': 0,
                       'bytes_total': None, 'percent': None, 'rate': None, 'eta': None,
@@ -181,7 +183,7 @@ class Backup:
 
     def run_source(self, name, source, wait=None):
         """Snapshot one source; False when a busy Borg repository defers it."""
-        started = time.time()
+        started = time.monotonic()
         try:
             outcome = self.phase(name, source, wait)
         except Deferred:
@@ -189,12 +191,12 @@ class Backup:
             return False
         except Interrupted as exc:
             self.state['sources'][name] = {'result': Result.INTERRUPTED, 'cause': str(exc),
-                                           'duration_seconds': time.time() - started}
+                                           'duration_seconds': time.monotonic() - started}
             self.record_history(name, self.state['sources'][name])
             raise
         except (OSError, ValueError, RuntimeError) as exc:
             outcome = {'result': Result.FAILED, 'cause': str(exc)}
-        outcome['duration_seconds'] = time.time() - started
+        outcome['duration_seconds'] = time.monotonic() - started
         self.state['sources'][name] = outcome
         self.state['last_result'] = outcome
         self.record_history(name, outcome)
@@ -278,7 +280,7 @@ class Backup:
         finally:
             self.cleanup()
             self.state.update(finished=time.time(), rate=None, eta=None)
-            self.state['duration_seconds'] = self.state['finished'] - self.state['started']
+            self.state['duration_seconds'] = time.monotonic() - self.started_monotonic
             self.state['target_kind'] = TargetKind.REMOTE if self.remote else TargetKind.LOCAL
             self.state['transport_kind'] = self.repo.transport_kind
             self.state['progress_measure'] = 'logical source bytes, not network throughput'

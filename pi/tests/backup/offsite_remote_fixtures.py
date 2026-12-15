@@ -88,10 +88,25 @@ class RemoteFixture(OffsiteFixture):
         setup = '''
 import offsite_repository
 _execute = offsite_repository.Commands.execute
+_step_clock = (Path(os.environ['OFFSITE_FIXTURE']).parent / 'step-clock-on-denial').exists()
+_clock_step = 0
+
 def _loaded_host_execute(self, name, *args, timeout=60, **kwargs):
-    return _execute(self, name, *args, timeout=None if timeout is None else max(timeout, 180), **kwargs)
+    global _clock_step
+    result = _execute(self, name, *args, timeout=None if timeout is None else max(timeout, 180), **kwargs)
+    if _step_clock and name == 'metered' and json.loads(result[1]).get('allowed') is False:
+        _clock_step = 3600
+    return result
 '''
         patches = "patch('offsite_repository.Commands.execute', _loaded_host_execute)"
+        if (self.root / 'step-clock-on-denial').exists():
+            setup += '''
+import time
+# Step only the evidence timestamp clock; command deadlines and other logic stay real.
+_evidence_clock = SimpleNamespace(time=lambda: time.time() - _clock_step, monotonic=time.monotonic)
+'''
+            patches += (", patch('offsite_run.time', _evidence_clock), patch('offsite_receipts.time', _evidence_clock)"
+                        ", patch('offsite_dashboard.time', _evidence_clock)")
         after_verify = self.root / 'metered.after-verify'
         if after_verify.exists():
             setup += f'''

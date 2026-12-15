@@ -25,8 +25,8 @@ ADMISSION_REFUSAL = ('Remote offsite admission denied or unknown; '
                      'retry explicitly after checking uplink and Tailscale')
 COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'os-error',
                   RuntimeError: 'other-command-error'}
-# The live CLI's known public reasons (shared/metered/{rules,admission}.py). All other text,
-# including the collector's unsupported-evidence details, must stay out of diagnostics.
+# Exact public reasons from the live metering CLI and shared evaluator. Other text,
+# including joined unsupported-evidence details, must stay out of diagnostics.
 METERED_DENIAL_REASONS = {
     'stale uplink evidence': 'stale-evidence',
     'incomplete default-policy evidence': 'incomplete-default-policy',
@@ -34,6 +34,8 @@ METERED_DENIAL_REASONS = {
     'selected uplink identity is unknown': 'identity-unknown',
     'held on a metered or unknown network': 'policy-hold',
     'incomplete uplink evidence': 'incomplete-evidence',
+    'incomplete uplink evidence or invalid metering policy': 'incomplete-evidence-or-invalid-policy',
+    'router is unreachable': 'router-unreachable',
 }
 
 
@@ -44,7 +46,11 @@ def tailscale_status_reason(status: object, address: str) -> Optional[str]:
     if status['BackendState'] != 'Running':
         return 'backend-not-running'
     own, peers = status.get('Self'), status.get('Peer', {})
-    if not isinstance(own, dict) or type(own.get('Online')) is not bool or not isinstance(peers, dict):
+    if not isinstance(own, dict) or type(own.get('Online')) is not bool:
+        return 'invalid-response'
+    if peers is None:  # Tailscale may encode an empty peer map as JSON null.
+        return 'peer-missing'
+    if not isinstance(peers, dict):
         return 'invalid-response'
     matches, peer_online = 0, None
     for row in peers.values():

@@ -1,4 +1,5 @@
 """Fail-closed remote setup/admission through the offsite CLI, with disposable files."""
+from dataclasses import replace
 import json
 import os
 import unittest
@@ -7,6 +8,10 @@ from unittest.mock import patch
 from offsite_remote import RemoteRepository, tailscale_status_reason
 from offsite_repository import Commands, Interrupted
 from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SECRET
+from pi.tests.metered.test_admission import evidence
+from shared.metered.admission import cloud_permits
+from shared.metered.config import first_run_config
+from shared.metered.records import HostPolicy
 
 ADDRESS = '100.64.0.10'
 SENTINEL = 'private-probe-data-DO-NOT-LOG'
@@ -29,6 +34,7 @@ class TailscaleStatusTests(unittest.TestCase):
             (status(peer=False), 'peer-offline'),
             (status(local=False, peer=False), 'self-and-peer-offline'),
             (status(count=0), 'peer-missing'),
+            ({**status(), 'Peer': None}, 'peer-missing'),
             (status(count=2), 'peer-duplicate'),
             ({**status(), 'Peer': {'other': {'TailscaleIPs': [SENTINEL]}}}, 'peer-missing'),
             (status(local=1), 'invalid-response'),
@@ -83,6 +89,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual((evidence['result'], evidence['cause']), ('failed', cause))
         for secret in (SENTINEL, SECRET, ADDRESS):
             self.assertNotIn(secret, result.stdout + result.stderr + raw)
+        return evidence
 
     def test_admission_failure_reasons_are_recorded_without_probe_data(self):
         cases = (
@@ -93,6 +100,7 @@ class RemoteTests(unittest.TestCase):
             ('metered.response', json.dumps({'allowed': 1, 'reason': SENTINEL}), 'metered:invalid-response'),
             ('metered.response', SENTINEL, 'metered:invalid-response'),
             ('tailscale.response', SENTINEL, 'tailscale-status:invalid-response'),
+            ('tailscale.response', json.dumps({**status(), 'Peer': None}), 'tailscale-status:peer-missing'),
             ('tailscale.response', json.dumps(status(backend=SENTINEL)), 'tailscale-status:backend-not-running'),
             ('offline', '', 'tailscale-status:self-and-peer-offline'),
             ('route.response', json.dumps([{'dev': SENTINEL}]), 'route:wrong-device'),
@@ -115,6 +123,9 @@ class RemoteTests(unittest.TestCase):
             ('selected uplink identity is unknown', 'identity-unknown'),
             ('held on a metered or unknown network', 'policy-hold'),
             ('incomplete uplink evidence', 'incomplete-evidence'),
+            ('incomplete uplink evidence or invalid metering policy', 'incomplete-evidence-or-invalid-policy'),
+            ('router is unreachable', 'router-unreachable'),
+            (f'router is unreachable; {SENTINEL}', 'denied'),
             (f'selected uplink is not online: {SENTINEL}', 'denied'),
             ({'private': SENTINEL}, 'denied'),
         )
@@ -124,12 +135,37 @@ class RemoteTests(unittest.TestCase):
                 response.write_text(json.dumps({'allowed': False, 'reason': reason}))
                 self.assert_check_refused(f'metered:{token}')
 
+    def test_real_metering_reasons_distinguish_evidence_loss_from_policy_hold(self):
+        raw = evidence()
+        paid = 'fixture-paid-uplink'
+        raw['ubnt'].update(ssid_verified=paid, ssid_configured=paid)
+        offline = {**raw, 'ubnt': {**raw['ubnt'], 'connected': False}}
+        unreachable = {**raw, 'router': {**raw['router'], 'reachable': False}}
+        unsupported = {**unreachable, 'ipv6_defaults': [{}]}
+        config = replace(first_run_config(), metered_ssids=[paid])
+        cases = ((offline, 'uplink-offline'), (unreachable, 'router-unreachable'),
+                 (raw, 'policy-hold'), (unsupported, 'denied'))
+        for sample, token in cases:
+            with self.subTest(token=token):
+                allowed, reason = cloud_permits(sample, config, HostPolicy(), None, 100, 'pi.offsite_backup')
+                self.assertIs(allowed, False)
+                (self.f.root / 'metered.response').write_text(json.dumps({'allowed': allowed, 'reason': reason}))
+                self.assert_check_refused(f'metered:{token}')
+
     def test_missing_metered_executable_is_an_os_error(self):
         self.f.cfg.commands['metered'] = str(self.f.root / SENTINEL)
         self.f.write_config()
         self.assert_check_refused('metered:os-error')
 
-    def test_after_verification_refusal_reaches_backup_history_and_notification(self):
+    def test_check_duration_stays_positive_when_the_wall_clock_steps_back(self):
+        (self.f.root / 'step-clock-on-denial').touch()
+        (self.f.root / 'denied').touch()
+        record = self.assert_check_refused('metered:denied')
+        self.assertLess(record['finished'], record['started'])
+        self.assertGreater(record['duration_seconds'], 0)
+
+    def test_after_verification_refusal_reaches_history_and_notification_despite_clock_step(self):
+        (self.f.root / 'step-clock-on-denial').touch()
         (self.f.root / 'metered.after-verify').write_text(json.dumps({'allowed': False, 'reason': SENTINEL}))
         before = len(self.f.calls())
         result = self.f.run('backup', '--remote', '--label', self.f.label, '--only', 'borg')
@@ -139,9 +175,16 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual([row[-2:] for row in calls if row[0] == 'restic'], [['cat', 'config']])
         notify, = [row for row in calls if row[0] == 'notify']
         saved = (self.f.cfg.state / 'status.json').read_text()
+        state = json.loads(saved)
+        self.assertEqual(state['cause'], cause)
+        self.assertNotIn('history_error', state, state.get('history_error'))
         history = (self.f.cfg.state / 'history.json').read_text()
-        self.assertEqual(json.loads(saved)['cause'], cause)
-        self.assertEqual(json.loads(history)[self.f.label]['borg']['latest']['cause'], cause)
+        latest = json.loads(history)[self.f.label]['borg']['latest']
+        self.assertEqual(latest['cause'], cause)
+        self.assertLess(latest['finished'], state['started'])
+        self.assertLess(state['finished'], state['started'])
+        self.assertGreater(latest['duration_seconds'], 0)
+        self.assertGreaterEqual(state['duration_seconds'], latest['duration_seconds'])
         self.assertIn(cause, notify[2])
         self.assertNotIn(SENTINEL, result.stdout + result.stderr + saved + history + str(notify))
 

@@ -273,6 +273,19 @@ class RemoteGuardStopTests(unittest.TestCase):
             self.repo.network_guard()
         self.assertEqual(str(caught.exception), 'Stopped by SIGTERM; rerun when parked to resume')
 
+    def test_stop_racing_a_metered_denial_is_reported_as_the_stop(self):
+        run = self.repo.commands.run
+
+        def deny(name, *args, **kwargs):
+            if name != 'metered':
+                return run(name, *args, **kwargs)
+            self.repo.commands.cancelled = 'SIGTERM'
+            return json.dumps({'allowed': False, 'reason': 'held on a metered or unknown network'})
+
+        with patch.object(self.repo.commands, 'run', side_effect=deny), self.assertRaises(Interrupted) as caught:
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), 'Stopped by SIGTERM; rerun when parked to resume')
+
     def test_failing_admission_command_without_a_stop_is_classified_by_type(self):
         for error_type, reason in ((CommandTimedOut, 'timeout'), (RuntimeError, 'other-command-error')):
             with self.subTest(reason=reason), self.failing_admit(cancel=False, error_type=error_type):
