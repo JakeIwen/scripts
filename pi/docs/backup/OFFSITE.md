@@ -541,12 +541,15 @@ The launcher then closes the legacy lock and execs the snapshot's
 its snapshot as its last step; a snapshot left by a killed run goes at the next
 start. `test_offsite_snapshot_closure.py` rescans the sources and fails when the
 declared closure misses a file or frozen code names a live scripts path. Live
-data (secrets, state, hooks, `/etc`) and live boundaries are declared separately
-and never copied. Remote admission runs the live `backup/icloud_uplink.py`
-(and its live `connectivity_status.py` import) via `runuser -u pi` to use pi's
-SSH identity without granting access to the root-only snapshot, passing root
-lock descriptors or inheriting the root environment. The live metering `admit`
-CLI imports the current package release by design.
+data (secrets, state, hooks, `/etc`) and live boundaries (the metering `admit`
+CLI, which imports the current package release by design) are declared
+separately and never copied. Remote admission pins `backup/icloud_uplink.py`
+and `connectivity_status.py` in the snapshot. The collector checks IPv4 and
+IPv6 routing as root, the user running the backup, and runs only router and
+antenna SSH as `pi` for the SSH identity. Those SSH children inherit neither
+the root environment nor backup lock descriptors and do not multiplex
+connections; the existing iCloud collector running entirely as `pi` still
+uses its private connection cache.
 
 `status`, `dashboard` and `rates` run live code without locks. They must read
 what an older running snapshot writes, and a rollback's older readers what a newer
@@ -571,10 +574,6 @@ return to remote runs.
   installer runs its own staged code. Never deploy or roll back the backup cohort
   to a revision without granular offsite locks while `job-offsite` is held; stop
   the run first.
-- Every fresh remote admission uses the installed collector. A subsequent
-  probe in a running offsite job can see a replacement collector after deploy,
-  so its evidence must stay compatible with the live metering CLI. An unavailable
-  collector or unrecognized evidence refuses admission.
 - With pre-granular drain code installed, the emergency ignition path still frees
   the drive (it kills holders of the disk lock file), but the normal path refuses
   to unmount it.

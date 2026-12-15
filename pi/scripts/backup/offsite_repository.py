@@ -114,7 +114,7 @@ class Commands:
         return self.execute(name, *args, accept=accept, **kwargs)[0]
 
     def execute(self, name, *args, accept, timeout=60, input_text=None, line=None, guard=None, cleanup=False,
-                rest_auth=None, rclone_env=None, redact=(), holds=True, on_stop=None, unprivileged=False):
+                rest_auth=None, rclone_env=None, redact=(), holds=True, on_stop=None):
         """Run one fixed command; returns (exit code, output).
 
         The output and every `line` are the command's raw text, so parsed JSON is
@@ -125,18 +125,15 @@ class Commands:
         transport's RCLONE_* values; afterwards any rclone server restic left
         behind is stopped. holds=False passes only the job descriptor; on_stop
         runs once if a stop arrives while a cleanup command (which ignores stops) still runs.
-        unprivileged=True withholds the root environment and all lock descriptors.
         """
         if not cleanup:
             self.allowed()
         argv = [self.cfg.commands[name], *map(str, args)]
-        environment = ({'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'} if unprivileged else
-                       self._environment(name, holds, rest_auth, rclone_env))
-        descriptors = self.locks.fds(resources=holds)
+        environment = self._environment(name, holds, rest_auth, rclone_env)
         hidden = (*redact, *(rest_auth[1:] if rest_auth else ()))
         with subprocess.Popen(argv, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
-                              pass_fds=() if unprivileged else descriptors, start_new_session=True,
+                              pass_fds=self.locks.fds(resources=holds), start_new_session=True,
                               preexec_fn=no_core_dumps if name == 'restic' else None) as child:
             try:
                 if input_text is not None:

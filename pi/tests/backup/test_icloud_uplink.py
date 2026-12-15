@@ -17,11 +17,13 @@ class CollectorTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         home = mock.patch('icloud_uplink.Path.home', return_value=Path(temp.name))
         home.start(); self.addCleanup(home.stop)
+        euid = mock.patch('icloud_uplink.os.geteuid', return_value=1000)
+        self.euid = euid.start(); self.addCleanup(euid.stop)
 
-    def collect(self, members, ssid='SafeWifi', fail_antenna=False):
+    def collect(self, members, ssid='SafeWifi', fail_antenna=False, *, use_real_runner=False):
         calls = []
-        def command(args, timeout):
-            calls.append(args)
+        def command(args, timeout, **kwargs):
+            calls.append((args, kwargs) if use_real_runner else args)
             if args[:3] == ['/usr/bin/ip', '-j', '-6']:
                 output = '[]'
             elif args[0] == '/usr/bin/ip':
@@ -37,7 +39,52 @@ class CollectorTests(unittest.TestCase):
                           + 'RADIO clientwan {"ssid":"PhoneHotspot","bssid":"00:11:22:33:44:55","mode":"Client"}\n'
                           + 'UP lifiwan false\n')
             return subprocess.CompletedProcess(args, 0, output, '')
+        if use_real_runner:
+            with mock.patch('icloud_uplink.subprocess.run', side_effect=command):
+                return collect(wall_clock=lambda: 1000), calls
         return collect(command, lambda: 1000), calls
+
+    def test_root_wraps_only_ssh_and_leaves_routes_under_root(self):
+        self.euid.return_value = 0
+        home = Path.home()
+        with (mock.patch.dict('os.environ', {'ROOT_ONLY_FIXTURE': 'private'}, clear=True),
+              mock.patch('icloud_uplink.connectivity_status.UBNT_IDENTITY', str(home / '.ssh/id_rsa')),
+              mock.patch('icloud_uplink.connectivity_status.SSH', '/not/the/ssh/binary')):
+            evidence, calls = self.collect([('wan', 100)], use_real_runner=True)
+        self.assertTrue(decide(evidence, now=1000)[0])
+        ipv4, ipv6, router, antenna = calls
+        self.assertEqual(ipv4[0], ['/usr/bin/ip', '-j', '-4', 'route', 'get', '1.1.1.1'])
+        self.assertEqual(ipv6[0], ['/usr/bin/ip', '-j', '-6', 'route', 'show', 'default'])
+        for _, kwargs in (ipv4, ipv6):
+            self.assertNotIn('env', kwargs)
+            self.assertNotIn('pass_fds', kwargs)
+        for argv, kwargs in (router, antenna):
+            self.assertEqual(argv[:7], ['/usr/sbin/runuser', '-u', 'pi', '--', '/usr/bin/ssh', '-S', 'none'])
+            self.assertEqual(kwargs['env'], {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+            self.assertTrue(kwargs['close_fds'])
+            self.assertNotIn('pass_fds', kwargs)
+        self.assertEqual(router[0][-3:-1], ['--', icloud_uplink.connectivity_status.ROUTER_TARGET])
+        self.assertEqual(antenna[0][-5:-1], ['-i', '~/.ssh/id_rsa', '--', icloud_uplink.connectivity_status.UBNT_TARGET])
+        self.assertFalse((home / '.vanpi-icloud-uplink').exists())
+
+    def test_pi_keeps_direct_ssh_and_private_connection_sharing(self):
+        _, calls = self.collect([('wan', 100)], use_real_runner=True)
+        for argv, kwargs in calls[2:]:
+            self.assertEqual(argv[0], icloud_uplink.connectivity_status.SSH)
+            self.assertIn('ControlMaster=auto', argv)
+            self.assertIn('ControlPersist=30s', argv)
+            self.assertIn(f'ControlPath={Path.home()}/.vanpi-icloud-uplink/%C', argv)
+            self.assertNotIn('env', kwargs)
+        antenna = calls[-1][0]
+        self.assertEqual(antenna[antenna.index('-i') + 1], icloud_uplink.connectivity_status.UBNT_IDENTITY)
+
+    def test_root_leaves_configured_identity_for_pi_to_resolve(self):
+        self.euid.return_value = 0
+        for path in ('~/.ssh/custom', '/home/pi/.ssh/custom'):
+            with self.subTest(path=path), mock.patch.dict('os.environ', {'CONNECTIVITY_UBNT_IDENTITY': path}):
+                _, calls = self.collect([('wan', 100)])
+            antenna = calls[-1]
+            self.assertEqual(antenna[antenna.index('-i') + 1], path)
 
     def test_unused_antenna_is_not_queried(self):
         evidence, calls = self.collect([('clientwan', 100)], fail_antenna=True)

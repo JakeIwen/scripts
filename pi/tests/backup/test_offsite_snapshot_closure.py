@@ -28,7 +28,7 @@ INLINE_IMPORT = re.compile(r'\bimport ([A-Za-z_][A-Za-z0-9_]*)')
 def entry_points(root):
     """The worker plus every command it runs from its own snapshot root."""
     seeds = {'backup/offsite_backup.py'}
-    for path in (*command_paths(root).values(), *remote_commands().values()):
+    for path in (*command_paths(root).values(), *remote_commands(root).values()):
         if Path(path).is_relative_to(root) and path.endswith(('.sh', '.py')):
             seeds.add(Path(path).relative_to(root).as_posix())
     return seeds
@@ -87,6 +87,8 @@ def scan(root):
                 hit = hit.resolve().relative_to(root.resolve()).as_posix()
                 if hit not in LIVE_BOUNDARIES:
                     queue.append(hit)
+                elif kind == 'import':
+                    escapes.append((relative, hit))
             elif not (kind == 'import' and token[:-3] in sys.stdlib_module_names):
                 unresolved.append((relative, token))
     return reached, escapes, unclassified, unresolved
@@ -117,6 +119,25 @@ class ClosureTests(unittest.TestCase):
         self.assertIn('backup/new_helper.sh', reached)
         self.assertIn(('samba_share_control.sh', '/home/pi/scripts/backup/backup_conf.sh'), escapes)
         self.assertIn(('samba_share_control.sh', '/home/pi/elsewhere/data'), unclassified)
+
+    def test_scanner_refuses_import_of_live_python_boundary(self):
+        import shutil
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'scripts'
+            for relative in FROZEN_IMPLEMENTATION:
+                (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(SCRIPTS / relative, root / relative)
+            boundary = 'backup/live_probe.py'
+            (root / boundary).write_text('pass\n')
+            caller = 'backup/offsite_backup.py'
+            with (root / caller).open('a') as stream:
+                stream.write('\nimport live_probe\n')
+            with patch.dict(LIVE_BOUNDARIES, {boundary: 'live CLI only'}):
+                _, escapes, _, unresolved = scan(root)
+            self.assertEqual(escapes, [(caller, boundary)])
+            self.assertEqual(unresolved, [])
 
     def test_boundaries_and_data_never_overlap_the_frozen_tree(self):
         for relative in FROZEN_IMPLEMENTATION:

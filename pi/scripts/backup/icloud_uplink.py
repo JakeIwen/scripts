@@ -89,7 +89,33 @@ ROUTER_ROUTES = ("printf '__VAN_DASH_DEFAULT_POLICY__='; "
                  "/usr/sbin/mwan3 policies")
 
 
-def probe_ssh_args(target, identity=None):
+RUNUSER = '/usr/sbin/runuser'
+
+
+def run_probe_command(args, timeout):
+    if args[0] == RUNUSER:
+        # The collector holds root's job descriptors, but pi's read-only SSH does not need them.
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, close_fds=True,
+                              env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    return connectivity_status.run_command(args, timeout=timeout)
+
+
+def antenna_identity(as_pi):
+    identity = connectivity_status.UBNT_IDENTITY
+    if not as_pi:
+        return identity
+    configured = os.environ.get('CONNECTIVITY_UBNT_IDENTITY')
+    if configured is not None:
+        return configured  # OpenSSH resolves a tilde as pi; preserve explicit absolute paths.
+    # connectivity_status already expanded the default against root's home at import time.
+    return '~/' + Path(identity).relative_to(Path.home()).as_posix()
+
+
+def probe_ssh_args(target, identity=None, *, as_pi=False):
+    args = connectivity_status._ssh_args(target, identity)
+    if as_pi:
+        # Never create or trust a multiplexing socket in pi's home from root.
+        return [RUNUSER, '-u', 'pi', '--', '/usr/bin/ssh', '-S', 'none', *args[1:-1], '--', args[-1]]
     # Reuse the authenticated LAN connection, never the probe result. Slow
     # antenna key exchange otherwise suspends cloud traffic on every check.
     directory = Path.home() / '.vanpi-icloud-uplink'
@@ -97,14 +123,14 @@ def probe_ssh_args(target, identity=None):
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError('unsafe uplink connection directory')
-    args = connectivity_status._ssh_args(target, identity)
     return args[:-1] + ['-o', 'ControlMaster=auto', '-o', 'ControlPersist=30s',
                        '-o', 'ControlPath=' + str(directory / '%C'), args[-1]]
 
 
-def collect(command=connectivity_status.run_command, wall_clock=time.time):
+def collect(command=run_probe_command, wall_clock=time.time):
     # Backup admission needs fresh routing/association evidence, not dashboard
     # radio statistics or a reachability ping to an unused antenna.
+    as_pi = os.geteuid() == 0
     evidence = {'checked_at': wall_clock(), 'ubnt': {}}
     route = command(['/usr/bin/ip', '-j', '-4', 'route', 'get', '1.1.1.1'], timeout=5)
     route.check_returncode()
@@ -115,7 +141,7 @@ def collect(command=connectivity_status.run_command, wall_clock=time.time):
     ipv6 = command(['/usr/bin/ip', '-j', '-6', 'route', 'show', 'default'], timeout=5)
     ipv6.check_returncode()
     evidence['ipv6_defaults'] = json.loads(ipv6.stdout)
-    query = command(probe_ssh_args(connectivity_status.ROUTER_TARGET)
+    query = command(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=as_pi)
                     + [ROUTER_ROUTES + '\n' + ROUTER_IDENTITIES], timeout=10)
     query.check_returncode()
     policy, members = connectivity_status.parse_mwan3_default_route(query.stdout)
@@ -146,7 +172,7 @@ def collect(command=connectivity_status.run_command, wall_clock=time.time):
     if any(m['name'] == 'wan' and m['percent'] > 0 for m in members):
         association, radio = connectivity_status.collect_ubnt_association(
             command, probe_ssh_args(connectivity_status.UBNT_TARGET,
-                                    connectivity_status.UBNT_IDENTITY),
+                                    antenna_identity(as_pi), as_pi=as_pi),
             connectivity_status.UBNT_STATUS_COMMAND)
         association.check_returncode()
         evidence['ubnt'] = {'reachable': True, **radio,
