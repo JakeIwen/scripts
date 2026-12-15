@@ -1,8 +1,12 @@
 """Admission keeps selected-route checks without unrelated dashboard probes."""
 import ast
 import json
+import os
+import signal
 import subprocess
 import tempfile
+import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,6 +14,8 @@ from unittest import mock
 import icloud_uplink
 from icloud_uplink import collect, decide as admission_command
 from pi.tests.backup.metered_fixtures import decide
+from pi.tests.backup.offsite_fixtures import command_double
+from shared.tests.process_state import alive, require_ps
 
 
 class CollectorTests(unittest.TestCase):
@@ -40,7 +46,14 @@ class CollectorTests(unittest.TestCase):
                           + 'UP lifiwan false\n')
             return subprocess.CompletedProcess(args, 0, output, '')
         if use_real_runner:
-            with mock.patch('icloud_uplink.subprocess.run', side_effect=command):
+            def spawn(args, **kwargs):
+                result = command(args, None, **kwargs)
+                child = mock.MagicMock(returncode=result.returncode)
+                child.__enter__.return_value = child
+                child.communicate.return_value = (result.stdout, result.stderr)
+                return child
+            with (mock.patch('icloud_uplink.subprocess.run', side_effect=command),
+                  mock.patch('icloud_uplink.subprocess.Popen', side_effect=spawn)):
                 return collect(wall_clock=lambda: 1000), calls
         return collect(command, lambda: 1000), calls
 
@@ -62,6 +75,7 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(argv[:7], ['/usr/sbin/runuser', '-u', 'pi', '--', '/usr/bin/ssh', '-S', 'none'])
             self.assertEqual(kwargs['env'], {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
             self.assertTrue(kwargs['close_fds'])
+            self.assertTrue(kwargs['start_new_session'])
             self.assertNotIn('pass_fds', kwargs)
         self.assertEqual(router[0][-3:-1], ['--', icloud_uplink.connectivity_status.ROUTER_TARGET])
         self.assertEqual(antenna[0][-5:-1], ['-i', '~/.ssh/id_rsa', '--', icloud_uplink.connectivity_status.UBNT_TARGET])
@@ -127,6 +141,94 @@ class CollectorTests(unittest.TestCase):
         directory.rmdir()
         directory.symlink_to(Path.home(), target_is_directory=True)
         with self.assertRaises(ValueError): probe_ssh_args('unused')
+
+
+STALLING_RUNUSER = r'''import os
+from pathlib import Path
+import signal
+import sys
+
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    ready = Path(sys.argv[1])
+    staging = ready.with_suffix('.tmp')
+    staging.write_text(f'{os.getppid()} {os.getpid()}')
+    staging.rename(ready)
+    while True:
+        signal.pause()
+os.wait()
+'''
+
+
+class DelegatedProcessTests(unittest.TestCase):
+    def setUp(self):
+        require_ps()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.ready = Path(temporary.name) / 'pids'
+        self.double = str(command_double(STALLING_RUNUSER))
+        self.addCleanup(self.clear_survivors)
+
+    def clear_survivors(self):
+        if self.ready.exists():
+            for pid in self.pids():
+                if alive(pid):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def pids(self):
+        deadline = time.monotonic() + 10
+        while not self.ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(self.ready.exists(), 'command double did not fork')
+        return tuple(map(int, self.ready.read_text().split()))
+
+    def assert_gone(self, pids):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and any(map(alive, pids)):
+            time.sleep(0.02)
+        self.assertFalse(any(map(alive, pids)), f'delegated probe left processes alive: {pids}')
+
+    def test_timeout_kills_wrapper_and_ssh_grandchild(self):
+        wait = icloud_uplink.wait_for_ssh
+
+        def wait_after_ready(*args):
+            self.assertTrue(all(map(alive, self.pids())))
+            return wait(*args)
+
+        with (mock.patch('icloud_uplink.RUNUSER', self.double),
+              mock.patch('icloud_uplink.wait_for_ssh', side_effect=wait_after_ready)):
+            with self.assertRaises(subprocess.TimeoutExpired) as expired:
+                icloud_uplink.run_probe_command([self.double, str(self.ready)], timeout=0.1)
+        self.assertEqual(expired.exception.timeout, 0.1)
+        self.assert_gone(self.pids())
+
+    def test_outer_stop_reaps_detached_ssh_group(self):
+        runner = """
+import os
+import sys
+import icloud_uplink
+icloud_uplink.RUNUSER = sys.argv[1]
+try:
+    icloud_uplink.run_probe_command(sys.argv[1:], timeout=30)
+except InterruptedError:
+    raise SystemExit(17)
+"""
+        with subprocess.Popen([sys.executable, '-B', '-c', runner, self.double, str(self.ready)],
+                              start_new_session=True) as collector:
+            try:
+                pids = self.pids()
+                self.assertEqual(os.getpgid(pids[0]), pids[0])
+                self.assertNotEqual(os.getpgid(pids[0]), collector.pid)
+                self.assertEqual(os.getpgid(pids[1]), pids[0])
+                os.killpg(collector.pid, signal.SIGTERM)
+                self.assertEqual(collector.wait(timeout=5), 17)
+                self.assert_gone(pids)
+            finally:
+                if collector.poll() is None:
+                    collector.kill()
 
 
 if __name__ == '__main__':

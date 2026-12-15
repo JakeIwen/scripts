@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Read-only, fail-closed uplink evidence for the direct iCloud uploader."""
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import sys
@@ -90,13 +92,66 @@ ROUTER_ROUTES = ("printf '__VAN_DASH_DEFAULT_POLICY__='; "
 
 
 RUNUSER = '/usr/sbin/runuser'
+SSH_STOP_POLL_SECONDS = 0.2
+SSH_STOP_GRACE_SECONDS = 0.25
+
+
+def terminate_ssh_group(child):
+    # Keep the leader unreaped until after both signals, so its process group ID
+    # cannot be reused while we are still responsible for the SSH descendants.
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGTERM)
+    time.sleep(SSH_STOP_GRACE_SECONDS)
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+
+
+def wait_for_ssh(child, args, timeout, stopped):
+    deadline = time.monotonic() + timeout
+    while True:
+        if stopped():
+            raise InterruptedError('uplink SSH stopped')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        try:
+            return child.communicate(timeout=min(remaining, SSH_STOP_POLL_SECONDS))
+        except subprocess.TimeoutExpired:
+            pass  # Check the stop flag while the child is in its own session.
+
+
+def run_delegated_ssh(args, timeout):
+    stopping = False
+
+    def stop(_signum, _frame):
+        # Do not raise during Popen: a signal can arrive just after it forks.
+        nonlocal stopping
+        stopping = True
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        # runuser forks SSH in this same process group. Neither child needs
+        # the collector's root environment or backup lock descriptors.
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              close_fds=True, start_new_session=True,
+                              env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}) as child:
+            try:
+                stdout, stderr = wait_for_ssh(child, args, timeout, lambda: stopping)
+            except BaseException:
+                terminate_ssh_group(child)
+                raise
+            if stopping:
+                raise InterruptedError('uplink SSH stopped')
+            return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def run_probe_command(args, timeout):
     if args[0] == RUNUSER:
-        # The collector holds root's job descriptors, but pi's read-only SSH does not need them.
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, close_fds=True,
-                              env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+        return run_delegated_ssh(args, timeout)
     return connectivity_status.run_command(args, timeout=timeout)
 
 
