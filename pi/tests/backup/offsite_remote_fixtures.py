@@ -23,6 +23,13 @@ if name == 'metered':
         raise SystemExit(2)
     # The real admit CLI reads evidence to EOF; exiting first races the parent's pipe write.
     json.load(sys.stdin)
+if (root / (name + '.exit')).exists():
+    print((root / (name + '.exit')).read_text())
+    raise SystemExit(47)
+if (root / (name + '.response')).exists():
+    print((root / (name + '.response')).read_text())
+    raise SystemExit(0)
+if name == 'metered':
     print(json.dumps({'allowed': not (root/'denied').exists(), 'reason':'fixture'}))
 elif name == 'route':
     print(json.dumps([{'dev':'eth0' if (root/'wrong-route').exists() else 'tailscale0'}]))
@@ -85,6 +92,19 @@ def _loaded_host_execute(self, name, *args, timeout=60, **kwargs):
     return _execute(self, name, *args, timeout=None if timeout is None else max(timeout, 180), **kwargs)
 '''
         patches = "patch('offsite_repository.Commands.execute', _loaded_host_execute)"
+        after_verify = self.root / 'metered.after-verify'
+        if after_verify.exists():
+            setup += f'''
+from pathlib import Path
+from offsite_remote import RemoteRepository
+_verify = RemoteRepository.verify
+def _fail_admission_after_verify(self):
+    result = _verify(self)
+    pending = Path({str(after_verify)!r})
+    pending.replace(pending.with_name('metered.response'))
+    return result
+'''
+            patches += ", patch.object(RemoteRepository, 'verify', _fail_admission_after_verify)"
         if self.loopback:
             # The production parser still validates the Tailscale-only endpoint.
             # This fixture alone redirects transport to a random loopback port.

@@ -9,16 +9,63 @@ after that check; the docs record that residual race.
 """
 import json
 from pathlib import Path
+from typing import Optional
 
 from offsite_config import LIVE_ROOT, METERED_CLI, REMOTE_CONFIG, REMOTE_CONSUMER, TRANSPORT_KINDS, TransportKind
 from offsite_config import validate_transport
-from offsite_repository import Interrupted, LocalRepository, no_core_dumps, password, records, redacted
+from offsite_repository import CommandFailed, CommandTimedOut, Interrupted, LocalRepository
+from offsite_repository import no_core_dumps, password, records, redacted
 import offsite_smb
 from protected_json import read_protected_json
 
 # The only restic commands a repository being registered (init-remote) may run.
 REGISTERING_COMMANDS = (('init',), ('cat', 'config'))
 VERIFY_COMMAND = ('cat', 'config')
+ADMISSION_REFUSAL = ('Remote offsite admission denied or unknown; '
+                     'retry explicitly after checking uplink and Tailscale')
+COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'os-error',
+                  RuntimeError: 'other-command-error'}
+# The live CLI's known public reasons (shared/metered/{rules,admission}.py). All other text,
+# including the collector's unsupported-evidence details, must stay out of diagnostics.
+METERED_DENIAL_REASONS = {
+    'stale uplink evidence': 'stale-evidence',
+    'incomplete default-policy evidence': 'incomplete-default-policy',
+    'selected uplink is not online': 'uplink-offline',
+    'selected uplink identity is unknown': 'identity-unknown',
+    'held on a metered or unknown network': 'policy-hold',
+    'incomplete uplink evidence': 'incomplete-evidence',
+}
+
+
+def tailscale_status_reason(status: object, address: str) -> Optional[str]:
+    """Classify decoded local status for a configured address; None permits admission to continue."""
+    if not isinstance(status, dict) or not isinstance(status.get('BackendState'), str):
+        return 'invalid-response'
+    if status['BackendState'] != 'Running':
+        return 'backend-not-running'
+    own, peers = status.get('Self'), status.get('Peer', {})
+    if not isinstance(own, dict) or type(own.get('Online')) is not bool or not isinstance(peers, dict):
+        return 'invalid-response'
+    matches, peer_online = 0, None
+    for row in peers.values():
+        if not isinstance(row, dict):
+            return 'invalid-response'
+        ips = row.get('TailscaleIPs', [])
+        # Keep the previous membership semantics, including for unexpected JSON containers.
+        if not isinstance(ips, (list, str, dict)):
+            return 'invalid-response'
+        if address in ips:
+            matches += 1
+            peer_online = row.get('Online')
+    if matches == 0:
+        return 'peer-missing'
+    if matches != 1:
+        return 'peer-duplicate'
+    if type(peer_online) is not bool:
+        return 'invalid-response'
+    if not own['Online']:
+        return 'self-and-peer-offline' if not peer_online else 'self-offline'
+    return None if peer_online else 'peer-offline'
 
 
 def remote_commands(code_root=None):
@@ -94,37 +141,63 @@ class RemoteRepository(LocalRepository):
         self.commands.allowed()
         if self.transport is None:
             self.configure()
+        reason = self._admission_refusal()
+        if reason is not None:
+            # A stop that lands while a check fails or times out is the real cause.
+            self.commands.allowed()
+            phase = 'after-identity-verification' if self.verified else 'before-identity-verification'
+            raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
+
+    def _admission_refusal(self):
+        # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
+        stage, failure = 'transport', 'reread-failed'
         try:
             if transport_config(self.cfg.state / REMOTE_CONFIG) != self.transport:
-                raise ValueError('Remote configuration changed')
+                return 'transport:changed'
             # A repository being registered has no record to compare yet.
+            stage = 'registration'
             if not self.registering and records(self.cfg)['repos'].get(self.label) != self.marker:
-                raise ValueError('Remote registration changed')
+                return 'registration:changed'
+            stage, failure = 'password', 'check-failed'
             password(self.cfg)
             # Reuse the existing evidence collector via its deployed CLI, not its
             # historical import bootstrap or cached dashboard connectivity state.
+            stage, failure = 'uplink', None
             evidence = self.commands.run('uplink', timeout=35)
-            verdict = json.loads(self.commands.run('metered', 'admit', REMOTE_CONSUMER,
-                                                  input_text=evidence, timeout=6))
-            if verdict.get('allowed') is not True:
-                raise ValueError('denied')
-            status = json.loads(self.commands.run('tailscale', 'status', '--json', timeout=5))
-            peer = [row for row in status.get('Peer', {}).values()
-                    if self.transport['address'] in row.get('TailscaleIPs', [])]
-            if (status.get('BackendState') != 'Running' or status.get('Self', {}).get('Online') is not True
-                    or len(peer) != 1 or peer[0].get('Online') is not True):
-                raise ValueError('Tailscale peer unavailable')
-            route = json.loads(self.commands.run('route', '-j', '-4', 'route', 'get',
-                                                  self.transport['address'], timeout=5))
-            if not isinstance(route, list) or len(route) != 1 or route[0].get('dev') != 'tailscale0':
-                raise ValueError('Remote route is not Tailscale')
+            stage = 'metered'
+            response = self.commands.run('metered', 'admit', REMOTE_CONSUMER, input_text=evidence, timeout=6)
+            failure = 'invalid-response'
+            verdict = json.loads(response)
+            allowed = verdict.get('allowed')
+            if allowed is False:
+                reason = verdict.get('reason')
+                denial = METERED_DENIAL_REASONS.get(reason, 'denied') if isinstance(reason, str) else 'denied'
+                return f'metered:{denial}'
+            if allowed is not True:
+                return 'metered:invalid-response'
+            stage, failure = 'tailscale-status', None
+            response = self.commands.run('tailscale', 'status', '--json', timeout=5)
+            failure = 'invalid-response'
+            reason = tailscale_status_reason(json.loads(response), self.transport['address'])
+            if reason is not None:
+                return f'tailscale-status:{reason}'
+            stage, failure = 'route', None
+            response = self.commands.run('route', '-j', '-4', 'route', 'get', self.transport['address'], timeout=5)
+            failure = 'invalid-response'
+            route = json.loads(response)
+            if not isinstance(route, list) or len(route) != 1 or not isinstance(route[0], dict):
+                return 'route:invalid-response'
+            dev = route[0].get('dev')
+            if dev != 'tailscale0':
+                return 'route:wrong-device' if isinstance(dev, str) else 'route:invalid-response'
+            return None
         except Interrupted:
             raise
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError) as exc:
-            # A stop that lands while an admission command is failing or timing out (a loaded host)
-            # is the real cause; reporting the admission failure would hide it from history.
-            self.commands.allowed()
-            raise Interrupted('Remote offsite admission denied or unknown; retry explicitly after checking uplink and Tailscale') from None
+            if failure is None:
+                failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
+                               'invalid-response')
+            return f'{stage}:{failure}'
 
     def exact_mount(self, label=None, *, cleanup=False):
         if label is not None:

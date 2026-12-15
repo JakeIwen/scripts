@@ -4,9 +4,47 @@ import os
 import unittest
 from unittest.mock import patch
 
-from offsite_remote import RemoteRepository
+from offsite_remote import RemoteRepository, tailscale_status_reason
 from offsite_repository import Commands, Interrupted
 from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SECRET
+
+ADDRESS = '100.64.0.10'
+SENTINEL = 'private-probe-data-DO-NOT-LOG'
+REFUSAL = ('Remote offsite admission denied or unknown; '
+           'retry explicitly after checking uplink and Tailscale')
+
+
+def status(*, backend='Running', local: object = True, peer: object = True, count=1):
+    return {'BackendState': backend, 'Self': {'Online': local}, 'Peer': {
+        str(i): {'Online': peer, 'TailscaleIPs': [ADDRESS]} for i in range(count)
+    }}
+
+
+class TailscaleStatusTests(unittest.TestCase):
+    def test_status_classification_preserves_the_admission_predicate(self):
+        cases = (
+            (status(), None),
+            (status(backend=SENTINEL), 'backend-not-running'),
+            (status(local=False), 'self-offline'),
+            (status(peer=False), 'peer-offline'),
+            (status(local=False, peer=False), 'self-and-peer-offline'),
+            (status(count=0), 'peer-missing'),
+            (status(count=2), 'peer-duplicate'),
+            ({**status(), 'Peer': {'other': {'TailscaleIPs': [SENTINEL]}}}, 'peer-missing'),
+            (status(local=1), 'invalid-response'),
+            (status(peer=SENTINEL), 'invalid-response'),
+            ({**status(), 'Self': None}, 'invalid-response'),
+            ({**status(), 'Peer': []}, 'invalid-response'),
+            ({**status(), 'Peer': {'bad': None}}, 'invalid-response'),
+            ({**status(), 'Peer': {'bad': {'TailscaleIPs': None}}}, 'invalid-response'),
+            ({**status(), 'Peer': {'legacy': {'Online': True, 'TailscaleIPs': ADDRESS}}}, None),
+            ({}, 'invalid-response'),
+            ([], 'invalid-response'),
+            (None, 'invalid-response'),
+        )
+        for index, (value, reason) in enumerate(cases):
+            with self.subTest(index=index):
+                self.assertEqual(tailscale_status_reason(value, ADDRESS), reason)
 
 
 class RemoteTests(unittest.TestCase):
@@ -33,20 +71,79 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(evidence['result'], 'ok')
         self.assertGreater(evidence['duration_seconds'], 0)
 
-    def test_probe_failure_invalid_json_and_denial_refuse_with_same_message(self):
-        for case in ('probe-failed', 'probe-non-json', 'denied'):
-            with self.subTest(case=case):
-                flag = self.f.root / case
-                flag.touch()
+    def assert_check_refused(self, reason):
+        before = len(self.f.calls())
+        result = self.check()
+        self.assertEqual(result.returncode, 143, result.stderr)
+        cause = f'{REFUSAL} [before-identity-verification:{reason}]'
+        self.assertIn(cause, result.stderr)
+        self.assertFalse(any(row[0] == 'restic' for row in self.f.calls()[before:]))
+        raw = (self.f.cfg.state / 'remote-check.json').read_text()
+        evidence = json.loads(raw)
+        self.assertEqual((evidence['result'], evidence['cause']), ('failed', cause))
+        for secret in (SENTINEL, SECRET, ADDRESS):
+            self.assertNotIn(secret, result.stdout + result.stderr + raw)
+
+    def test_admission_failure_reasons_are_recorded_without_probe_data(self):
+        cases = (
+            ('uplink.exit', SENTINEL, 'uplink:exit'),
+            ('probe-non-json', '', 'metered:exit'),
+            ('metered.exit', SENTINEL, 'metered:exit'),
+            ('metered.response', json.dumps({'allowed': False, 'reason': SENTINEL}), 'metered:denied'),
+            ('metered.response', json.dumps({'allowed': 1, 'reason': SENTINEL}), 'metered:invalid-response'),
+            ('metered.response', SENTINEL, 'metered:invalid-response'),
+            ('tailscale.response', SENTINEL, 'tailscale-status:invalid-response'),
+            ('tailscale.response', json.dumps(status(backend=SENTINEL)), 'tailscale-status:backend-not-running'),
+            ('offline', '', 'tailscale-status:self-and-peer-offline'),
+            ('route.response', json.dumps([{'dev': SENTINEL}]), 'route:wrong-device'),
+            ('route.response', json.dumps([SENTINEL]), 'route:invalid-response'),
+        )
+        for name, output, reason in cases:
+            with self.subTest(name=name, reason=reason):
+                flag = self.f.root / name
+                flag.write_text(output)
                 try:
-                    before = len(self.f.calls())
-                    result = self.check()
-                    self.assertEqual(result.returncode, 143, result.stderr)
-                    self.assertIn('Remote offsite admission denied or unknown; retry explicitly after '
-                                  'checking uplink and Tailscale', result.stderr)
-                    self.assertFalse(any(row[0] == 'restic' for row in self.f.calls()[before:]))
+                    self.assert_check_refused(reason)
                 finally:
                     flag.unlink()
+
+    def test_metered_denial_discloses_only_exact_known_reasons(self):
+        cases = (
+            ('stale uplink evidence', 'stale-evidence'),
+            ('incomplete default-policy evidence', 'incomplete-default-policy'),
+            ('selected uplink is not online', 'uplink-offline'),
+            ('selected uplink identity is unknown', 'identity-unknown'),
+            ('held on a metered or unknown network', 'policy-hold'),
+            ('incomplete uplink evidence', 'incomplete-evidence'),
+            (f'selected uplink is not online: {SENTINEL}', 'denied'),
+            ({'private': SENTINEL}, 'denied'),
+        )
+        response = self.f.root / 'metered.response'
+        for reason, token in cases:
+            with self.subTest(token=token):
+                response.write_text(json.dumps({'allowed': False, 'reason': reason}))
+                self.assert_check_refused(f'metered:{token}')
+
+    def test_missing_metered_executable_is_an_os_error(self):
+        self.f.cfg.commands['metered'] = str(self.f.root / SENTINEL)
+        self.f.write_config()
+        self.assert_check_refused('metered:os-error')
+
+    def test_after_verification_refusal_reaches_backup_history_and_notification(self):
+        (self.f.root / 'metered.after-verify').write_text(json.dumps({'allowed': False, 'reason': SENTINEL}))
+        before = len(self.f.calls())
+        result = self.f.run('backup', '--remote', '--label', self.f.label, '--only', 'borg')
+        self.assertEqual(result.returncode, 143, result.stdout + result.stderr)
+        cause = f'{REFUSAL} [after-identity-verification:metered:denied]'
+        calls = self.f.calls()[before:]
+        self.assertEqual([row[-2:] for row in calls if row[0] == 'restic'], [['cat', 'config']])
+        notify, = [row for row in calls if row[0] == 'notify']
+        saved = (self.f.cfg.state / 'status.json').read_text()
+        history = (self.f.cfg.state / 'history.json').read_text()
+        self.assertEqual(json.loads(saved)['cause'], cause)
+        self.assertEqual(json.loads(history)[self.f.label]['borg']['latest']['cause'], cause)
+        self.assertIn(cause, notify[2])
+        self.assertNotIn(SENTINEL, result.stdout + result.stderr + saved + history + str(notify))
 
     def test_remote_config_must_be_private_literal_tailscale_and_separate_secret(self):
         self.f.remote_config.chmod(0o644)
@@ -81,33 +178,33 @@ class RemoteTests(unittest.TestCase):
         self.assertNotEqual(self.check().returncode, 0)
         self.assertEqual(self.f.calls()[before:], [])
 
-    def test_metered_denial_unknown_and_offline_never_contact_repository(self):
-        for name in ('denied', 'offline', 'wrong-route'):
-            path = self.f.root / name
-            path.touch()
-            before = len(self.f.calls())
-            result = self.check()
-            self.assertEqual(result.returncode, 143, result.stderr)
-            self.assertFalse(any(row[0] == 'restic' for row in self.f.calls()[before:]))
-            self.assertEqual(json.loads((self.f.cfg.state / 'remote-check.json').read_text())['result'], 'failed')
-            path.unlink()
-        self.f.cfg.commands['metered'] = '/not/installed'
-        self.f.config_file.write_text(json.dumps(__import__('dataclasses').asdict(self.f.cfg), default=str))
-        self.assertEqual(self.check().returncode, 143)
-
-    def test_running_guard_refuses_config_or_registration_loss(self):
+    def test_guarded_rereads_distinguish_unreadable_records_from_changes(self):
         repo = RemoteRepository(self.f.cfg, Commands(self.f.cfg, self.f.locks()), self.f.label)
         with patch.dict(os.environ, self.f.env):
             repo.network_guard()
-            original = self.f.remote_config.read_bytes()
-            self.f.remote_config.unlink()
-            with self.assertRaises(Interrupted):
-                repo.network_guard()
-            self.f.remote_config.write_bytes(original)
-            self.f.remote_config.chmod(0o600)
-            (self.f.cfg.state / 'repos.json').write_text('{"schema":1,"repos":{}}')
-            with self.assertRaises(Interrupted):
-                repo.network_guard()
+            transport = self.f.remote_config
+            registry = self.f.cfg.state / 'repos.json'
+            changes = (
+                (transport, None, 'transport:reread-failed'),
+                (transport, json.dumps({**repo.transport, 'port': 8089}), 'transport:changed'),
+                (registry, SENTINEL, 'registration:reread-failed'),
+                (registry, '{"schema":1,"repos":{}}', 'registration:changed'),
+                (self.f.cfg.password, None, 'password:check-failed'),
+            )
+            for path, replacement, reason in changes:
+                with self.subTest(reason=reason):
+                    original = path.read_bytes()
+                    if replacement is None:
+                        path.unlink()
+                    else:
+                        path.write_text(replacement)
+                    try:
+                        with self.assertRaises(Interrupted) as caught:
+                            repo.network_guard()
+                        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:{reason}]')
+                    finally:
+                        path.write_bytes(original)
+                        path.chmod(0o600)
 
     def test_decrypted_config_identity_mismatch_stops_before_backup(self):
         self.f.state['repo_id'] = 'f' * 64

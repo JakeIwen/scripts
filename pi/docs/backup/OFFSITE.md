@@ -205,6 +205,30 @@ validated block-device inventory instead), or `{state, reason}` for remote targe
 or `unknown/target-unverified`. An online Tailscale peer is never proof that the
 receiver has the correct disk; full target verification remains a run-time guard.
 
+For `Remote offsite admission denied or unknown`, read the bracketed
+`[phase:stage:reason]` before explicitly retrying. The phase says whether this
+run had already verified the decrypted repository ID. The stage identifies
+what to check:
+
+- `transport`, `registration`, `password`: check the private config, registered
+  record or encryption-password file. `reread-failed` means the guarded reread
+  failed; `changed` means a successful reread no longer matched.
+- `uplink`, `metered`: check fresh uplink collection and the metered decision.
+  `uplink-offline` and `identity-unknown` describe evidence gaps that can occur
+  during handover; `policy-hold` means policy refused on a metered or unknown network.
+  A stale or incomplete report has its own reason. `denied` is a negative
+  verdict with no recognized public reason, not a failed command.
+- `tailscale-status`, `route`: check the local Tailscale backend, local/peer
+  online flags, unique peer match or route device. `wrong-device` is a route to
+  a different interface; `invalid-response` means the reply could not be used.
+
+For command failures, `exit` means a nonzero exit, `timeout` the output-reader
+deadline, `os-error` an OS error, and `other-command-error` a separate runtime
+failure. The suffix never includes raw probe data. The two remote evidence
+files keep only the latest attempt of each operation and are overwritten by
+later attempts; consult captured command output or the unit journal for older
+refusals from logged runs.
+
 The root-private `/var/lib/vanpi-offsite/history.json` retains each label/source's
 `latest` terminal outcome and `last_ok` (null until success). Entries include the
 source outcome, `finished` epoch and `target_kind` (`local` or `remote`), preserving

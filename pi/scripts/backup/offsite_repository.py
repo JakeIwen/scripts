@@ -53,6 +53,10 @@ class CommandFailed(RuntimeError):
         self.output = output
 
 
+class CommandTimedOut(RuntimeError):
+    """The command output reader reached its deadline."""
+
+
 def secret_forms(secret):
     """The secret as printed raw and inside JSON strings (Go's encoder also escapes <, > and &)."""
     escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
@@ -195,7 +199,7 @@ class Commands:
                     on_stop()
                     on_stop = None
                 if timeout is not None and now - started > timeout:
-                    raise RuntimeError('command timed out')
+                    raise CommandTimedOut('command timed out')
                 if guard and now >= next_guard:
                     guard()
                     next_guard = time.monotonic() + GUARD_SECONDS
