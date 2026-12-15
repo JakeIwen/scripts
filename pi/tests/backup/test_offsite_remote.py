@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from offsite_remote import RemoteRepository
+from offsite_remote import RemoteRepository, remote_commands
 from offsite_repository import Commands, Interrupted
 from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SECRET
 
@@ -32,6 +32,32 @@ class RemoteTests(unittest.TestCase):
         evidence = json.loads((self.f.cfg.state / 'remote-check.json').read_text())
         self.assertEqual(evidence['result'], 'ok')
         self.assertGreater(evidence['duration_seconds'], 0)
+
+    def test_check_invokes_live_uplink_as_pi(self):
+        # The subprocess fixture substitutes only the executable for the uplink command.
+        self.assertEqual(remote_commands()['uplink'], '/usr/sbin/runuser')
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(row) for row in (self.f.root / 'uplink-calls.jsonl').read_text().splitlines()]
+        self.assertTrue(calls)
+        for argv in calls:
+            self.assertEqual(argv, ['-u', 'pi', '--', '/usr/bin/python3', '-B',
+                                    '/home/pi/scripts/backup/icloud_uplink.py'])
+
+    def test_probe_failure_invalid_json_and_denial_refuse_with_same_message(self):
+        for case in ('probe-failed', 'probe-non-json', 'denied'):
+            with self.subTest(case=case):
+                flag = self.f.root / case
+                flag.touch()
+                try:
+                    before = len(self.f.calls())
+                    result = self.check()
+                    self.assertEqual(result.returncode, 143, result.stderr)
+                    self.assertIn('Remote offsite admission denied or unknown; retry explicitly after '
+                                  'checking uplink and Tailscale', result.stderr)
+                    self.assertFalse(any(row[0] == 'restic' for row in self.f.calls()[before:]))
+                finally:
+                    flag.unlink()
 
     def test_remote_config_must_be_private_literal_tailscale_and_separate_secret(self):
         self.f.remote_config.chmod(0o644)

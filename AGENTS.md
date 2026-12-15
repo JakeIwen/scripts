@@ -1829,6 +1829,9 @@ The active design is represented by:
   writes status/processed-versus-packed byte metrics; `offsite_mounts.sh` reuses
   label helpers. `offsite_remote.py` owns known-ID REST auth and fresh
   `pi.offsite_backup` metered/Tailscale admission for uploads and readback.
+  It runs the live `backup/icloud_uplink.py` as `pi` for the SSH identity,
+  without inheriting root lock descriptors or environment; the live
+  metering CLI decides from that evidence.
   `offsite_receipts.py` commits/read-verifies encrypted completion receipts instead
   of deleting snapshot tags on append-only targets, and owns check/restore evidence.
   `offsite_dashboard.py` owns durable per-label/source `history.json` (`latest` and

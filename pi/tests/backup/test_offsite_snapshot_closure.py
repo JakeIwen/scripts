@@ -28,7 +28,7 @@ INLINE_IMPORT = re.compile(r'\bimport ([A-Za-z_][A-Za-z0-9_]*)')
 def entry_points(root):
     """The worker plus every command it runs from its own snapshot root."""
     seeds = {'backup/offsite_backup.py'}
-    for path in (*command_paths(root).values(), *remote_commands(root).values()):
+    for path in (*command_paths(root).values(), *remote_commands().values()):
         if Path(path).is_relative_to(root) and path.endswith(('.sh', '.py')):
             seeds.add(Path(path).relative_to(root).as_posix())
     return seeds
@@ -81,7 +81,7 @@ def scan(root):
                 elif not token.startswith(LIVE_DATA) and token.rstrip('/') != str(LIVE_ROOT):
                     unclassified.append((relative, token))
                 continue
-            # Sibling first, then the scripts root (icloud_uplink.py imports from its parent).
+            # Look beside the caller and in the scripts root.
             hit = next((candidate for candidate in (path.parent / token, root / token) if candidate.is_file()), None)
             if hit is not None:
                 hit = hit.resolve().relative_to(root.resolve()).as_posix()

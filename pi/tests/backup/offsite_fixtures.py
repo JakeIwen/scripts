@@ -72,8 +72,7 @@ fixture=json.loads(Path(os.environ['OFFSITE_FIXTURE']).read_text())
 if fixture.get('snapshot_commands') and cfg.code_root:
     # Run these helpers from the snapshot, as production does, instead of PATH fakes.
     from offsite_config import command_paths
-    from offsite_remote import remote_commands
-    paths={**command_paths(cfg.code_root), **remote_commands(cfg.code_root)}
+    paths=command_paths(cfg.code_root)
     cfg.commands.update({name: paths[name] for name in fixture['snapshot_commands']})
 clock=nullcontext()
 if 'sample_times' in fixture:

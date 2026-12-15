@@ -12,8 +12,9 @@ offsite_snapshot.py copy and verify the closure, and execs the frozen worker.
 The copy differs from the checkout only in data paths (secrets, the ignition
 flag, backup preferences, and the worker's Config, which its entry point reads
 from the fixture JSON), in an optional gate before the snapshot copy, and in
-the device-facing helpers (restic and the mount, Samba, ntfy and uplink
-helpers), which are the offsite_fake_command double run from the snapshot. The
+the device-facing helpers (restic and the mount, Samba and ntfy helpers),
+which are the offsite_fake_command double run from the snapshot. Remote
+admission uses a separate double for the live collector. The
 installer fence with its registry guard, and the drain, run unmodified against
 the same registry from outside the namespace, as installers and
 umount_disks.sh do.
@@ -45,16 +46,14 @@ if __name__ == '__main__':
     # the helpers still resolve from this snapshot, as in production.
     from pathlib import Path
     from offsite_config import command_paths
-    from offsite_remote import remote_commands
     values = json.loads(Path(os.environ['OFFSITE_CONFIG']).read_text())
     for key in ('state', 'password', 'mount_root', 'by_id', 'drain', 'ignition', 'borg'):
         values[key] = Path(values[key])
     code = os.environ.get('OFFSITE_CODE_ROOT') or None
     values['code_root'] = Path(code) if code else None
     if code:
-        frozen = {**command_paths(code), **remote_commands(code)}
-        values['commands'].update({name: frozen[name] for name in ('restic', 'rclone', 'mounts', 'samba', 'notify',
-                                                                   'uplink')})
+        frozen = command_paths(code)
+        values['commands'].update({name: frozen[name] for name in ('restic', 'rclone', 'mounts', 'samba', 'notify')})
     if os.environ.get('OFFSITE_E2E_RCLONE'):
         # The rclone double stands in for /usr/local/bin/rclone, which configure-smb checks.
         import offsite_remote_init
@@ -287,7 +286,7 @@ class OffsiteEndToEndTests(DeploymentFixture):
         self.assertEqual(run.returncode, 0, output)
         self.assertEqual(self.f.status()['result'], 'ok')
 
-    def test_run_finishes_from_its_snapshot_after_the_live_tree_moves(self):
+    def test_local_run_survives_but_remote_admission_refuses_after_live_tree_moves(self):
         moved = Path(f'{self.f.live}.moved')
         code = self.f.cfg.state / 'code'
         for remote, sources in ((False, ('time-machine', 'movingparts', 'borg')), (True, ('borg', 'movingparts'))):
@@ -298,19 +297,19 @@ class OffsiteEndToEndTests(DeploymentFixture):
                 self.f.update(move_live=str(self.f.live), manifest_ok=None, source_conf=True, sourced_conf=[])
                 run = self.backup(*sources, remote=remote)
                 output = self.finish(run)
-                self.assertEqual(run.returncode, 0, output)
+                self.assertEqual(run.returncode, 143 if remote else 0, output)
                 self.assertTrue(moved.is_dir(), 'the live tree never moved')
                 self.f.reload()
                 self.assertTrue(self.f.state['manifest_ok'])
-                frozen = [row for row in self.f.executions() if row['name'] in ('restic', 'mounts', 'samba', 'notify')
-                          or row['path'].endswith('icloud_uplink.py')]
+                frozen = [row for row in self.f.executions() if row['name'] in ('restic', 'mounts', 'samba', 'notify')]
                 self.assertIn('notify', {row['name'] for row in frozen})
                 for row in frozen:
                     self.assertTrue(Path(row['path']).is_relative_to(code), row)
-                if remote:
-                    self.assertTrue(any(row['path'].endswith('icloud_uplink.py') for row in frozen))
                 sourced = self.f.state['sourced_conf']
-                self.assertTrue(any(entry['live_present'] is False for entry in sourced), sourced)
+                if remote:
+                    self.assertIn('Remote offsite admission denied or unknown', self.f.status()['cause'])
+                else:
+                    self.assertTrue(any(entry['live_present'] is False for entry in sourced), sourced)
                 for entry in sourced:
                     # The snapshot's backup_conf.sh ran its own settings helper on the preferences.
                     self.assertEqual((entry['status'], entry['keep_daily']), (0, '21'), entry)

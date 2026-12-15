@@ -8,10 +8,9 @@ config ID to the registration (plan review R5). The share could still be swapped
 after that check; the docs record that residual race.
 """
 import json
-from pathlib import Path
 
-from offsite_config import LIVE_ROOT, METERED_CLI, REMOTE_CONFIG, REMOTE_CONSUMER, TRANSPORT_KINDS, TransportKind
-from offsite_config import validate_transport
+from offsite_config import (LIVE_ROOT, METERED_CLI, REMOTE_CONFIG, REMOTE_CONSUMER, TRANSPORT_KINDS,
+                            UPLINK_HELPER, TransportKind, validate_transport)
 from offsite_repository import Interrupted, LocalRepository, no_core_dumps, password, records, redacted
 import offsite_smb
 from protected_json import read_protected_json
@@ -21,12 +20,10 @@ REGISTERING_COMMANDS = (('init',), ('cat', 'config'))
 VERIFY_COMMAND = ('cat', 'config')
 
 
-def remote_commands(code_root=None):
-    # The uplink collector is frozen with the run; metering admission stays the live CLI.
-    root = LIVE_ROOT if code_root is None else Path(code_root)
+def remote_commands():
     return {
         'tailscale': '/usr/bin/tailscale',
-        'uplink': str(root / 'backup' / 'icloud_uplink.py'),
+        'uplink': '/usr/sbin/runuser',
         'metered': str(LIVE_ROOT / METERED_CLI),
         'route': '/usr/bin/ip',
     }
@@ -48,7 +45,7 @@ class RemoteRepository(LocalRepository):
         REGISTERING_COMMANDS run, with no marker check and no verify()."""
         super().__init__(cfg, commands, label)
         # Optional binaries are not consulted for any local v1 operation.
-        for name, path in remote_commands(cfg.code_root).items():
+        for name, path in remote_commands().items():
             commands.cfg.commands.setdefault(name, path)
         self.registering = registering
         self.marker = self.transport = self.auth = self.rclone_env = self.transport_kind = None
@@ -101,9 +98,9 @@ class RemoteRepository(LocalRepository):
             if not self.registering and records(self.cfg)['repos'].get(self.label) != self.marker:
                 raise ValueError('Remote registration changed')
             password(self.cfg)
-            # Reuse the existing evidence collector via its deployed CLI, not its
-            # historical import bootstrap or cached dashboard connectivity state.
-            evidence = self.commands.run('uplink', timeout=35)
+            # Run the deployed collector with pi's SSH identity; the snapshot is root-only.
+            evidence = self.commands.run('uplink', '-u', 'pi', '--', '/usr/bin/python3', '-B',
+                                         LIVE_ROOT / UPLINK_HELPER, timeout=35, unprivileged=True)
             verdict = json.loads(self.commands.run('metered', 'admit', REMOTE_CONSUMER,
                                                   input_text=evidence, timeout=6))
             if verdict.get('allowed') is not True:

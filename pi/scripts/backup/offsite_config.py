@@ -131,6 +131,7 @@ SNAPSHOT_RCLONE = 'bin/rclone'
 # this installer; the snapshot reads it from the live tree.
 RESTIC_INSTALLER = 'backup/install_restic.sh'
 METERED_CLI = 'vanpi-metered'
+UPLINK_HELPER = 'backup/icloud_uplink.py'
 # Every file the run imports, runs or sources, relative to the scripts root.
 # test_offsite_snapshot_closure.py rescans the sources and fails on any miss.
 FROZEN_IMPLEMENTATION = (
@@ -141,7 +142,7 @@ FROZEN_IMPLEMENTATION = (
     'backup/backup_priority_control.py', 'backup/backup_setting_fields.py', 'backup/backup_settings.py',
     'backup/backup_settings_control.py', 'backup/cloud_backup_control.py',
     'backup/cloud_backup_requests.py', 'backup/hotspare_rotation.py', 'backup/icloud_progress.py',
-    'backup/icloud_status.py', 'backup/icloud_uplink.py', 'backup/mac_capture_control.py',
+    'backup/icloud_status.py', 'backup/mac_capture_control.py',
     'backup/offsite_availability.py', 'backup/offsite_backup.py', 'backup/offsite_config.py',
     'backup/offsite_control.py', 'backup/offsite_dashboard.py',
     'backup/offsite_locks.py', 'backup/offsite_mounts.sh', 'backup/offsite_prepare.py',
@@ -149,11 +150,12 @@ FROZEN_IMPLEMENTATION = (
     'backup/offsite_repository.py',
     'backup/offsite_run.py', 'backup/offsite_samba.py', 'backup/offsite_smb.py', 'backup/offsite_snapshot.py',
     'backup/protected_json.py', 'backup/stale_mount_recovery.sh', 'backup/time_machine_store.py',
-    'backup/upload_speed_log.py', 'connectivity_status.py', 'disk_policy.sh', 'fix_hfs_fs.sh',
+    'backup/upload_speed_log.py', 'disk_policy.sh', 'fix_hfs_fs.sh',
     'mount_disks.sh', 'ntfy_send.sh', 'samba_share_control.sh',
 )
 # Live scripts-tree paths that frozen code names on purpose and that stay live.
 LIVE_BOUNDARIES = {
+    UPLINK_HELPER: 'fresh evidence as pi, which cannot traverse the root-only snapshot',
     METERED_CLI: 'fresh metering admission CLI; it imports the current package release by design',
     'backup/offsite_backup.sh': 'explicit remote resume starts the stable launcher to take a fresh code snapshot',
     'backup/pi_backup.sh': 'identity abort_backup.sh --user matches in a live command line; never run',
