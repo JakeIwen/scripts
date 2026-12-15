@@ -26,7 +26,8 @@ class CollectorTests(unittest.TestCase):
         euid = mock.patch('icloud_uplink.os.geteuid', return_value=1000)
         self.euid = euid.start(); self.addCleanup(euid.stop)
 
-    def collect(self, members, ssid='SafeWifi', fail_antenna=False, *, use_real_runner=False):
+    def collect(self, members, ssid='SafeWifi', fail_antenna=False, *, use_real_runner=False,
+                router_text=str, antenna_text=str):
         calls = []
         def command(args, timeout, **kwargs):
             calls.append((args, kwargs) if use_real_runner else args)
@@ -37,9 +38,9 @@ class CollectorTests(unittest.TestCase):
             elif 'iwconfig ath0' in args[-1]:
                 if fail_antenna:
                     raise subprocess.TimeoutExpired(args, timeout)
-                output = f'ath0 ESSID:"{ssid}" Access Point: 00:11:22:33:44:55\ntarget_ssid={ssid}\n'
+                output = antenna_text(f'ath0 ESSID:"{ssid}" Access Point: 00:11:22:33:44:55\ntarget_ssid={ssid}\n')
             else:
-                output = ('__VAN_DASH_DEFAULT_POLICY__=balanced\nCurrent ipv4 policies:\nbalanced:\n'
+                output = router_text('__VAN_DASH_DEFAULT_POLICY__=balanced\nCurrent ipv4 policies:\nbalanced:\n'
                           + ''.join(f' {name} ({weight}%)\n' for name, weight in members)
                           + 'Current ipv6 policies:\nRULE default_rule_v4\nUP clientwan true\n'
                           + 'RADIO clientwan {"ssid":"PhoneHotspot","bssid":"00:11:22:33:44:55","mode":"Client"}\n'
@@ -100,6 +101,21 @@ class CollectorTests(unittest.TestCase):
             antenna = calls[-1]
             self.assertEqual(antenna[antenna.index('-i') + 1], path)
 
+    def test_damaged_ssh_banners_are_ignored_but_damaged_evidence_refuses(self):
+        self.euid.return_value = 0
+        identity = mock.patch('icloud_uplink.connectivity_status.UBNT_IDENTITY', str(Path.home() / '.ssh/id_rsa'))
+        identity.start(); self.addCleanup(identity.stop)
+        def banner(output):
+            return 'Login banner: \ufffd\n' + output
+        evidence, _ = self.collect([('wan', 100)], router_text=banner, antenna_text=banner)
+        self.assertTrue(decide(evidence, now=1000)[0])
+        for fields in ({'router_text': lambda text: text.replace('balanced', 'bal\ufffdanced')},
+                       {'router_text': lambda text: text.replace('wan (100%)', 'wa\ufffdn (100%)')},
+                       {'router_text': lambda text: text.replace('PhoneHotspot', 'Phone\ufffdHotspot')},
+                       {'antenna_text': lambda text: text.replace('SafeWifi', 'Safe\ufffdWifi')}):
+            with self.subTest(fields=tuple(fields)), self.assertRaisesRegex(ValueError, 'undecodable uplink evidence'):
+                self.collect([('wan', 100)], **fields)
+
     def test_unused_antenna_is_not_queried(self):
         evidence, calls = self.collect([('clientwan', 100)], fail_antenna=True)
         self.assertTrue(decide(evidence, now=1000)[0])
@@ -150,6 +166,9 @@ import sys
 
 if os.fork() == 0:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    # Self-clean if a regression strands the fake; the test never kills an observed PID.
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(15)
     ready = Path(sys.argv[1])
     staging = ready.with_suffix('.tmp')
     staging.write_text(f'{os.getppid()} {os.getpid()}')
@@ -167,16 +186,6 @@ class DelegatedProcessTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.ready = Path(temporary.name) / 'pids'
         self.double = str(command_double(STALLING_RUNUSER))
-        self.addCleanup(self.clear_survivors)
-
-    def clear_survivors(self):
-        if self.ready.exists():
-            for pid in self.pids():
-                if alive(pid):
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
 
     def pids(self):
         deadline = time.monotonic() + 10
@@ -229,6 +238,37 @@ except InterruptedError:
             finally:
                 if collector.poll() is None:
                     collector.kill()
+
+
+class ReapedLeaderTests(unittest.TestCase):
+    def command(self):
+        return [sys.executable, '-I', '-B', '-c', "import os; os.write(1, b'\\xff'); os.write(2, b'\\xfe')"]
+
+    def test_non_utf8_output_after_exit_never_signals_the_group(self):
+        with mock.patch('icloud_uplink.os.killpg') as signal_group:
+            result = icloud_uplink.run_delegated_ssh(self.command(), timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '\ufffd', '\ufffd'))
+        signal_group.assert_not_called()
+
+    def test_timeout_stop_and_wait_error_after_reaping_never_signal_the_group(self):
+        for outcome, exception in (('timeout', subprocess.TimeoutExpired),
+                                   ('stop', InterruptedError), ('error', RuntimeError)):
+            def reap_then_fail(child, args, timeout, stopped):
+                stdout, stderr = child.communicate(timeout=5)
+                self.assertEqual(child.returncode, 0)
+                if outcome == 'stop':
+                    signal.raise_signal(signal.SIGTERM)
+                    self.assertTrue(stopped())
+                    return stdout, stderr
+                if outcome == 'timeout':
+                    raise subprocess.TimeoutExpired(args, timeout)
+                raise RuntimeError('simulated post-wait error')
+
+            with (self.subTest(outcome=outcome), mock.patch('icloud_uplink.os.killpg') as signal_group,
+                  mock.patch('icloud_uplink.wait_for_ssh', side_effect=reap_then_fail)):
+                with self.assertRaises(exception):
+                    icloud_uplink.run_delegated_ssh(self.command(), timeout=5)
+                signal_group.assert_not_called()
 
 
 if __name__ == '__main__':

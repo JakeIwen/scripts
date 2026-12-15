@@ -97,13 +97,15 @@ SSH_STOP_GRACE_SECONDS = 0.25
 
 
 def terminate_ssh_group(child):
-    # Keep the leader unreaped until after both signals, so its process group ID
-    # cannot be reused while we are still responsible for the SSH descendants.
-    with suppress(ProcessLookupError):
-        os.killpg(child.pid, signal.SIGTERM)
-    time.sleep(SSH_STOP_GRACE_SECONDS)
-    with suppress(ProcessLookupError):
-        os.killpg(child.pid, signal.SIGKILL)
+    # Only signal while Popen still owns the unreaped leader. Do not poll or
+    # wait between signals, even if TERM has already made the leader exit.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if child.returncode is not None:
+            return
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, sig)
+        if sig == signal.SIGTERM:
+            time.sleep(SSH_STOP_GRACE_SECONDS)
     child.wait()
 
 
@@ -132,8 +134,10 @@ def run_delegated_ssh(args, timeout):
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         # runuser forks SSH in this same process group. Neither child needs
-        # the collector's root environment or backup lock descriptors.
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        # the collector's root environment or backup lock descriptors. If the
+        # collector cannot handle TERM, the outer group's KILL cannot reach SSH.
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding='utf-8', errors='replace',
                               close_fds=True, start_new_session=True,
                               env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}) as child:
             try:
@@ -153,6 +157,28 @@ def run_probe_command(args, timeout):
     if args[0] == RUNUSER:
         return run_delegated_ssh(args, timeout)
     return connectivity_status.run_command(args, timeout=timeout)
+
+
+def ssh_evidence_command(command, as_pi, prefix):
+    if not as_pi:
+        return command
+
+    def run(args, timeout):
+        result = command(args, timeout=timeout)
+        if result.returncode == 0 and '\ufffd' in result.stdout:
+            # Ignore a damaged leading banner, but never admit a lossy SSID,
+            # route member or rule (two damaged SSIDs could compare equal).
+            lines = result.stdout.splitlines(keepends=True)
+            for index, line in enumerate(lines):
+                if line.lstrip().startswith(prefix):
+                    evidence = ''.join(lines[index:])
+                    if '\ufffd' not in evidence:
+                        return subprocess.CompletedProcess(args, 0, evidence, result.stderr)
+                    break
+            raise ValueError('undecodable uplink evidence')
+        return result
+
+    return run
 
 
 def antenna_identity(as_pi):
@@ -196,8 +222,9 @@ def collect(command=run_probe_command, wall_clock=time.time):
     ipv6 = command(['/usr/bin/ip', '-j', '-6', 'route', 'show', 'default'], timeout=5)
     ipv6.check_returncode()
     evidence['ipv6_defaults'] = json.loads(ipv6.stdout)
-    query = command(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=as_pi)
-                    + [ROUTER_ROUTES + '\n' + ROUTER_IDENTITIES], timeout=10)
+    router_command = ssh_evidence_command(command, as_pi, '__VAN_DASH_DEFAULT_POLICY__=')
+    query = router_command(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=as_pi)
+                           + [ROUTER_ROUTES + '\n' + ROUTER_IDENTITIES], timeout=10)
     query.check_returncode()
     policy, members = connectivity_status.parse_mwan3_default_route(query.stdout)
     evidence['router'] = {'reachable': True, 'default_policy': policy, 'route_members': members}
@@ -226,8 +253,8 @@ def collect(command=run_probe_command, wall_clock=time.time):
     evidence['wireless_uplinks'] = uplinks
     if any(m['name'] == 'wan' and m['percent'] > 0 for m in members):
         association, radio = connectivity_status.collect_ubnt_association(
-            command, probe_ssh_args(connectivity_status.UBNT_TARGET,
-                                    antenna_identity(as_pi), as_pi=as_pi),
+            ssh_evidence_command(command, as_pi, 'ath0 '),
+            probe_ssh_args(connectivity_status.UBNT_TARGET, antenna_identity(as_pi), as_pi=as_pi),
             connectivity_status.UBNT_STATUS_COMMAND)
         association.check_returncode()
         evidence['ubnt'] = {'reachable': True, **radio,
