@@ -216,11 +216,15 @@ what to check:
 - `uplink`, `metered`: check fresh uplink collection and the metered decision.
   `uplink-offline` and `identity-unknown` describe evidence gaps that can occur
   during handover; `policy-hold` means policy refused on a metered or unknown network.
-  A stale or incomplete report has its own reason. `denied` is a negative
-  verdict with no recognized public reason, not a failed command.
+  `router-unreachable` means the collector could not reach the router;
+  `incomplete-evidence-or-invalid-policy` means the admission CLI could not
+  evaluate the evidence or policy. `denied` is a negative verdict with no
+  recognized public reason, not a failed command.
 - `tailscale-status`, `route`: check the local Tailscale backend, local/peer
-  online flags, unique peer match or route device. `wrong-device` is a route to
-  a different interface; `invalid-response` means the reply could not be used.
+  online flags, unique peer match or route device. `peer-missing` means no
+  matching peer, including when `Peer` is null or an empty map. `wrong-device`
+  is a route to a different interface; `invalid-response` means the reply
+  could not be used.
 
 For command failures, `exit` means a nonzero exit, `timeout` the output-reader
 deadline, `os-error` an OS error, and `other-command-error` a separate runtime

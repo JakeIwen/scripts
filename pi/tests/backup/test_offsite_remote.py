@@ -164,8 +164,16 @@ class RemoteTests(unittest.TestCase):
         self.assertLess(record['finished'], record['started'])
         self.assertGreater(record['duration_seconds'], 0)
 
+    def test_after_verification_refusal_reaches_history_and_notification(self):
+        self.assert_after_verification_refusal_recorded()
+
     def test_after_verification_refusal_reaches_history_and_notification_despite_clock_step(self):
         (self.f.root / 'step-clock-on-denial').touch()
+        state, latest = self.assert_after_verification_refusal_recorded()
+        self.assertLess(latest['finished'], state['started'])
+        self.assertLess(state['finished'], state['started'])
+
+    def assert_after_verification_refusal_recorded(self):
         (self.f.root / 'metered.after-verify').write_text(json.dumps({'allowed': False, 'reason': SENTINEL}))
         before = len(self.f.calls())
         result = self.f.run('backup', '--remote', '--label', self.f.label, '--only', 'borg')
@@ -181,12 +189,11 @@ class RemoteTests(unittest.TestCase):
         history = (self.f.cfg.state / 'history.json').read_text()
         latest = json.loads(history)[self.f.label]['borg']['latest']
         self.assertEqual(latest['cause'], cause)
-        self.assertLess(latest['finished'], state['started'])
-        self.assertLess(state['finished'], state['started'])
         self.assertGreater(latest['duration_seconds'], 0)
         self.assertGreaterEqual(state['duration_seconds'], latest['duration_seconds'])
         self.assertIn(cause, notify[2])
         self.assertNotIn(SENTINEL, result.stdout + result.stderr + saved + history + str(notify))
+        return state, latest
 
     def test_remote_config_must_be_private_literal_tailscale_and_separate_secret(self):
         self.f.remote_config.chmod(0o644)

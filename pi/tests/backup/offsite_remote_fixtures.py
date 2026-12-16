@@ -103,7 +103,8 @@ def _loaded_host_execute(self, name, *args, timeout=60, **kwargs):
             setup += '''
 import time
 # Step only the evidence timestamp clock; command deadlines and other logic stay real.
-_evidence_clock = SimpleNamespace(time=lambda: time.time() - _clock_step, monotonic=time.monotonic)
+_evidence_clock = SimpleNamespace(**vars(time))
+_evidence_clock.time = lambda: time.time() - _clock_step
 '''
             patches += (", patch('offsite_run.time', _evidence_clock), patch('offsite_receipts.time', _evidence_clock)"
                         ", patch('offsite_dashboard.time', _evidence_clock)")
