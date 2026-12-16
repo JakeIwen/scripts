@@ -236,9 +236,12 @@ can retry: they must first prove the payload is paused. They wait five seconds
 before the first fresh check and, if it still times out or finds stale uplink
 evidence, 15 seconds before the second. The paused checks allow up to 15 seconds
 each for metered admission, metered status and antenna; 10 each for Tailscale
-status and route; and the usual 35 for the uplink collector. The strict evidence
-limit stays 30 seconds per check. The 90-second window caps settling and probe
-time so the paused payload does not approach the backend's idle timeout.
+status and route; and the usual 35 for the uplink collector. All paused checks
+must finish with uplink evidence no more than 30 seconds old, measured from both
+the collector timestamp and the monotonic start of that check. The 90-second
+window caps settling and probe time so the paused payload does not approach the
+backend's idle timeout. A confirmed pause does not count toward the restic
+command's execution timeout; advisory and schedule deadlines still run.
 Other runs, including `vanpi-offsite-resume.service` and direct commands, stop
 the transfer on the first refusal. See [unattended backups](OFFSITE_SCHEDULE.md).
 A successful retry logs

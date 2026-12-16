@@ -10,9 +10,10 @@ import sys
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import offsite_smb
+import offsite_unlimited
 from offsite_remote import RemoteRepository, tailscale_status_reason
 from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json, records
 from offsite_schedule_state import SCHEDULE
@@ -121,7 +122,7 @@ class AdmissionRetryTests(unittest.TestCase):
         return patch.object(self.commands, 'run', side_effect=run_with_timeouts)
 
     def fake_clock(self, *, after_sleep=None, after_pause=None, paused=True):
-        clock = SimpleNamespace(now=time.monotonic(), sleeps=[], events=[])
+        clock = SimpleNamespace(now=time.monotonic(), wall_offset=0, sleeps=[], events=[])
 
         def sleep(seconds):
             self.assertGreater(seconds, 0)
@@ -140,7 +141,7 @@ class AdmissionRetryTests(unittest.TestCase):
             if paused:
                 clock.events.append('resumed')
 
-        times = SimpleNamespace(time=time.time, monotonic=lambda: clock.now, sleep=sleep)
+        times = SimpleNamespace(time=lambda: time.time() + clock.wall_offset, monotonic=lambda: clock.now, sleep=sleep)
         for module in ('offsite_remote', 'offsite_repository', 'offsite_unlimited'):
             self.enterContext(patch(f'{module}.time', times))
         if paused is not None:
@@ -232,21 +233,77 @@ class AdmissionRetryTests(unittest.TestCase):
         self.assertEqual(sum(clock.sleeps), 5)
         self.assertEqual(clock.events, ['paused'])
 
-    def test_pass_arriving_at_paused_ceiling_does_not_resume(self):
+    def test_bounded_metadata_command_finishes_after_a_long_confirmed_pause(self):
+        clock = self.fake_clock(paused=None)
+        deadline = self.commands.deadline = clock.now + 120
+        run = Commands.run.__get__(self.commands)
+        self.commands.cfg.commands['restic'] = sys.executable
+        payload = Mock()
+        marker = self.fixture.root / 'metadata-read'
+        program = ('import pathlib, sys, time\n'
+                   'print("metadata", flush=True)\n'
+                   'until = time.monotonic() + 5\n'
+                   'while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < until:\n'
+                   '    time.sleep(0.01)\n'
+                   'sys.exit(not pathlib.Path(sys.argv[1]).exists())\n')
+
+        def guard():
+            clock.now += 6.1  # A slow unpaused probe is still charged to the command.
+            with self.commands.pause_payload() as paused:
+                self.assertTrue(paused)
+                clock.now += 58.1
+            self.assertEqual(self.commands.deadline, deadline)
+
+        with patch('offsite_smb.PayloadPause', return_value=payload):
+            output = run('restic', '-c', program, marker, timeout=60, guard=guard, line=lambda _: marker.touch())
+        self.assertEqual(output, 'metadata\n')
+        payload.resume.assert_called_once_with()
+        self.assertEqual(self.commands.deadline, deadline)
+
+    def test_ordinary_paused_retry_rejects_expired_monotonic_evidence(self):
+        self.assert_ordinary_paused_retry_expired('now')
+
+    def test_ordinary_paused_retry_rejects_expired_wall_clock_evidence(self):
+        self.assert_ordinary_paused_retry_expired('wall_offset')
+
+    def assert_ordinary_paused_retry_expired(self, clock_field):
         clock = self.fake_clock()
-        started = clock.now
-        # An ordinary remote transfer has no strict schedule freshness guard to
-        # reject this late result; the paused window must fence the resume itself.
         repo = RemoteRepository(self.fixture.cfg, self.commands, self.fixture.label)
         run = self.commands.run
 
-        def late_route(name, *args, **kwargs):
-            result = run(name, *args, **kwargs)
+        def slow_route(name, *args, **kwargs):
             if name == 'route':
-                clock.now = started + 90
-            return result
+                setattr(clock, clock_field, getattr(clock, clock_field) + 34)
+            return run(name, *args, **kwargs)
 
-        with (patch.object(self.commands, 'run', side_effect=late_route),
+        with (patch.object(self.commands, 'run', side_effect=slow_route),
+              self.time_out(('tailscale', 'status', '--json')), self.assertRaises(Interrupted) as caught):
+            repo.network_guard()
+        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:uplink:stale-evidence]')
+        self.assertEqual(self.commands.calls.count(('uplink', ())), 3)
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_ordinary_paused_retry_resumes_with_fresh_evidence(self):
+        clock = self.fake_clock()
+        repo = RemoteRepository(self.fixture.cfg, self.commands, self.fixture.label)
+        with self.time_out(('tailscale', 'status', '--json')):
+            repo.network_guard()
+        self.assertEqual(self.commands.calls.count(('uplink', ())), 2)
+        self.assertEqual(clock.events, ['paused', 'resumed'])
+        self.assertIn(' (attempt 1)\n', self.stderr.getvalue())
+
+    def test_pass_arriving_at_paused_ceiling_does_not_resume(self):
+        clock = self.fake_clock()
+        started = clock.now
+        repo = RemoteRepository(self.fixture.cfg, self.commands, self.fixture.label)
+        check = offsite_unlimited.check_fresh
+
+        def late_result(evidence, started_at):
+            check(evidence, started_at)
+            clock.now = started + 90
+
+        with (patch('offsite_unlimited.check_fresh', side_effect=late_result),
               self.time_out(('tailscale', 'status', '--json')), self.assertRaises(Interrupted) as caught):
             repo.network_guard()
         self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:tailscale-status:timeout]')

@@ -82,6 +82,7 @@ class Commands:
         self.deadline = None if budget is None else time.monotonic() + budget
         self._probe_cleanup_deadline = None
         self._payload = None
+        self._paused_seconds = 0.0
 
     def budget_left(self):
         return self.deadline is None or time.monotonic() < self.deadline
@@ -122,9 +123,12 @@ class Commands:
             except OSError:
                 # Incomplete tree evidence must never license a retry with a live payload.
                 paused = False
+            paused_at = time.monotonic() if paused else None
             yield paused
-            if paused:
+            if paused_at is not None:
                 payload.resume()
+                # Credit only a confirmed pause that ended in a successful resume.
+                self._paused_seconds += time.monotonic() - paused_at
 
     @contextmanager
     def signals(self):
@@ -190,7 +194,8 @@ class Commands:
                               pass_fds=self.locks.fds(resources=holds), start_new_session=True,
                               preexec_fn=no_core_dumps if name == 'restic' else None) as child:
             payload = None
-            previous = self._payload
+            previous_payload, previous_pause = self._payload, self._paused_seconds
+            self._paused_seconds = 0.0
             try:
                 if name == 'restic' and guard is not None:
                     from offsite_smb import PayloadPause
@@ -213,7 +218,7 @@ class Commands:
                     raise CommandFailed(f'{name} exited {rc}: {redacted(output, hidden)[-3000:].strip()}', output)
                 return rc, output
             finally:
-                self._payload = previous
+                self._payload, self._paused_seconds = previous_payload, previous_pause
                 self._finish_child(child, payload, self.cfg.commands['rclone'] if rclone_env is not None else None)
 
     def _finish_child(self, child, payload, rclone):
@@ -281,7 +286,8 @@ class Commands:
                 elif on_stop is not None and self.stop_cause():
                     on_stop()
                     on_stop = None
-                if timeout is not None and now - started > timeout:
+                # Pausing stops the payload's clock, not the advisory or schedule clocks.
+                if timeout is not None and now - started - self._paused_seconds > timeout:
                     raise CommandTimedOut('command timed out')
                 if guard and now >= next_guard:
                     guard()

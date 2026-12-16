@@ -242,7 +242,7 @@ class RemoteRepository(LocalRepository):
             for attempt, delay in enumerate(PAUSED_RETRY_DELAYS, start=1):
                 if not _retryable_admission(reason) or not self._settle_paused(delay, deadline):
                     break
-                refusal = self._admission_refusal(PAUSED_RETRY_TIMEOUTS)
+                refusal = self._admission_refusal(PAUSED_RETRY_TIMEOUTS, require_fresh=True)
                 self.commands.allowed()
                 if refusal is not None:
                     reason = refusal
@@ -272,7 +272,7 @@ class RemoteRepository(LocalRepository):
             return 'advisory:timeout'
         return reason
 
-    def _admission_refusal(self, timeouts=ADMISSION_TIMEOUTS):
+    def _admission_refusal(self, timeouts=ADMISSION_TIMEOUTS, *, require_fresh=False):
         # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
         stage, failure = 'transport', 'reread-failed'
         try:
@@ -340,8 +340,9 @@ class RemoteRepository(LocalRepository):
                 stage, failure = 'schedule', 'reread-failed'
                 if not self._schedule_matches() or records(self.cfg)['repos'].get(self.label) != self.marker:
                     return 'schedule:changed'
+            if unlimited or require_fresh:
                 stage, failure = 'uplink', 'stale-evidence'
-                strict.check_fresh(evidence, started)
+                strict.check_fresh(evidence if unlimited else decode(raw), started)
             return None
         except Interrupted:
             raise
