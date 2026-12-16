@@ -229,8 +229,13 @@ what to check:
 
 For command failures, `exit` means a nonzero exit, `timeout` the output-reader
 deadline, `os-error` an OS error, and `other-command-error` a separate runtime
-failure. The guard checks once more with fresh evidence after a command timeout
-or the strict guard's `uplink:stale-evidence`; a successful retry logs
+failure. After a command timeout or the strict guard's `uplink:stale-evidence`,
+the guard checks once more with fresh evidence before a transfer starts, and
+during a transfer only inside `vanpi-offsite-auto.service` or
+`vanpi-offsite.service`, which pause the payload for the retry (see
+[unattended backups](OFFSITE_SCHEDULE.md)). Other runs, including
+`vanpi-offsite-resume.service` and direct commands, stop the transfer on the
+first refusal. A successful retry logs
 `offsite: admission check retried after [phase:stage:reason]` to stderr.
 The suffix never includes raw probe data. The two remote evidence
 files keep only the latest attempt of each operation and are overwritten by
