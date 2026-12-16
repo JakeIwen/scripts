@@ -44,10 +44,11 @@ spent collecting evidence. No rules are added to the router.
 
 The timer checks five minutes after boot and about 15 minutes after the
 preceding service exits. An hourly fallback also checks readiness if the
-first trigger was skipped; it cannot bypass the recorded retry time. When the
-route is unknown or a hold is in force, no transfer continues waiting for it
-to recover. The worker stops the transfer and releases resources; the next
-eligible tick starts from a new code snapshot and rechecks everything. A
+first trigger was skipped; it cannot bypass the recorded retry time. The worker
+repeats the full admission check once with fresh evidence after a probe timeout
+or expired uplink evidence, unless a stop is requested. Any other refusal, or
+any refusal on that second check, stops the transfer and releases resources;
+the next eligible tick starts from a new code snapshot and rechecks everything. A
 Tailscale control connection may take 15–17 minutes to recover. The job does
 not reset unrelated connections to speed this up.
 

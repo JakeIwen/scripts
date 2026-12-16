@@ -229,7 +229,10 @@ what to check:
 
 For command failures, `exit` means a nonzero exit, `timeout` the output-reader
 deadline, `os-error` an OS error, and `other-command-error` a separate runtime
-failure. The suffix never includes raw probe data. The two remote evidence
+failure. The guard checks once more with fresh evidence after a command timeout
+or the strict guard's `uplink:stale-evidence`; a successful retry logs
+`offsite: admission check retried after [phase:stage:reason]` to stderr.
+The suffix never includes raw probe data. The two remote evidence
 files keep only the latest attempt of each operation and are overwritten by
 later attempts; consult captured command output or the unit journal for older
 refusals from logged runs.

@@ -9,6 +9,7 @@ after that check; the docs record that residual race.
 """
 import json
 from pathlib import Path
+import sys
 import time
 from typing import Optional
 
@@ -27,6 +28,9 @@ ADMISSION_REFUSAL = ('Remote offsite admission denied or unknown; '
                      'retry explicitly after checking uplink and Tailscale')
 COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'os-error',
                   RuntimeError: 'other-command-error'}
+RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]),
+                                         ('uplink', 'stale-evidence')})
+METERED_READ_TIMEOUT = 10
 # Exact public reasons from the live metering CLI and shared evaluator. Other text,
 # including joined unsupported-evidence details, must stay out of diagnostics.
 METERED_DENIAL_REASONS = {
@@ -187,11 +191,21 @@ class RemoteRepository(LocalRepository):
         if self.transport is None:
             self.configure()
         reason = self._admission_refusal()
-        if reason is not None:
-            # A stop that lands while a check fails or times out is the real cause.
+        if reason is None:
+            return
+        # A stop that lands while a check fails or times out is the real cause.
+        self.commands.allowed()
+        phase = 'after-identity-verification' if self.verified else 'before-identity-verification'
+        stage, _, failure = reason.partition(':')
+        if {(None, failure), (stage, failure)} & RETRYABLE_ADMISSION_FAILURES:
+            # A slow probe is not a verdict; only a complete fresh pass can admit.
+            first_reason = reason
+            reason = self._admission_refusal()
             self.commands.allowed()
-            phase = 'after-identity-verification' if self.verified else 'before-identity-verification'
-            raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
+            if reason is None:
+                print(f'offsite: admission check retried after [{phase}:{first_reason}]', file=sys.stderr)
+                return
+        raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
 
     def _admission_refusal(self):
         # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
@@ -224,14 +238,15 @@ class RemoteRepository(LocalRepository):
                 evidence = decode(raw)
                 need_antenna = strict.check_evidence(evidence, schedule['ssid'])
             stage, failure = 'metered', None
-            response = self.commands.run('metered', 'admit', REMOTE_CONSUMER, input_text=raw, timeout=6)
+            response = self.commands.run('metered', 'admit', REMOTE_CONSUMER,
+                                         input_text=raw, timeout=METERED_READ_TIMEOUT)
             failure = 'invalid-response'
             reason = metered_refusal(decode(response), unlimited)
             if reason:
                 return reason
             if schedule is not None:
                 stage, failure = 'metered-status', None
-                response = self.commands.run('metered', 'status', '--json', timeout=6)
+                response = self.commands.run('metered', 'status', '--json', timeout=METERED_READ_TIMEOUT)
                 failure = 'invalid-response'
                 strict.check_policy(decode(response), schedule['ssid'], evidence)
             stage, failure = 'tailscale-status', None

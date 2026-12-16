@@ -1,13 +1,19 @@
 """Fail-closed remote setup/admission through the offsite CLI, with disposable files."""
+from contextlib import redirect_stderr
 from dataclasses import replace
+import io
 import json
 import os
+import time
 import unittest
 from unittest.mock import patch
 
 from offsite_remote import RemoteRepository, tailscale_status_reason
-from offsite_repository import Commands, Interrupted
-from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SECRET
+from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json, records
+from offsite_schedule_state import SCHEDULE
+from offsite_unlimited import ROUTER_FLAG
+from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SECRET, SmbFixture
+from pi.tests.backup.test_offsite_unlimited import GuardCommands, PIN
 from pi.tests.metered.test_admission import evidence
 from shared.metered.admission import cloud_permits
 from shared.metered.config import first_run_config
@@ -51,6 +57,86 @@ class TailscaleStatusTests(unittest.TestCase):
         for index, (value, reason) in enumerate(cases):
             with self.subTest(index=index):
                 self.assertEqual(tailscale_status_reason(value, ADDRESS), reason)
+
+
+class AdmissionRetryTests(unittest.TestCase):
+    def setUp(self):
+        fixture = SmbFixture()
+        self.addCleanup(fixture.close)
+        result = fixture.prepare_replayed()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.enterContext(patch.dict(os.environ, fixture.env))
+        self.commands = GuardCommands(fixture)
+        self.repo = RemoteRepository(fixture.cfg, self.commands, fixture.label)
+        schedule = dict(schema=1, label=fixture.label, enabled=True, enabled_at=int(time.time()),
+                        repo_id=records(fixture.cfg)['repos'][fixture.label]['repo_id'], ssid=PIN)
+        durable_json(fixture.cfg.state / SCHEDULE, schedule)
+        self.repo.require_unlimited(schedule)
+        self.stderr = self.enterContext(redirect_stderr(io.StringIO()))
+
+    def time_out(self, *steps, stop=False):
+        failures = list(steps)
+        run = self.commands.run
+
+        def run_with_timeouts(name, *args, **kwargs):
+            if failures and failures[0] == (name, *args):
+                failures.pop(0)
+                if stop:
+                    self.commands.cfg.ignition.touch()
+                raise CommandTimedOut(SENTINEL)
+            return run(name, *args, **kwargs)
+
+        return patch.object(self.commands, 'run', side_effect=run_with_timeouts)
+
+    def test_metered_status_timeout_after_identity_retries_the_full_guard_once(self):
+        self.repo.verify()
+        self.commands.calls.clear()
+        with self.time_out(('metered', 'status', '--json')) as run:
+            self.repo.network_guard()
+        status_reads = [call for call in run.call_args_list if call.args == ('metered', 'status', '--json')]
+        self.assertEqual([call.kwargs['timeout'] for call in status_reads], [10, 10])
+        admit_reads = [call for call in run.call_args_list if call.args[:2] == ('metered', 'admit')]
+        self.assertEqual([call.kwargs['timeout'] for call in admit_reads], [10, 10])
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
+        self.assertEqual(self.stderr.getvalue(),
+                         'offsite: admission check retried after [after-identity-verification:metered-status:timeout]\n')
+
+    def test_two_timeouts_report_the_second_reason_without_a_third_attempt(self):
+        route = ('route', '-j', '-4', 'route', 'get', self.commands.address)
+        with self.time_out(('metered', 'status', '--json'), route), self.assertRaises(Interrupted) as caught:
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:route:timeout]')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
+        self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_stale_metered_denial_is_not_a_retryable_uplink_refusal(self):
+        self.commands.admit = {'allowed': False, 'reason': 'stale uplink evidence'}
+        with self.assertRaises(Interrupted) as caught:
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:metered:stale-evidence]')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 1)
+        self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_stop_between_attempts_wins(self):
+        with self.time_out(('metered', 'status', '--json'), stop=True), self.assertRaises(Interrupted) as caught:
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), 'Ignition is on; rerun when parked to resume')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 1)
+        self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_expired_uplink_evidence_restarts_the_freshness_window(self):
+        clock = [1.0]
+
+        def slow_first_antenna(result):
+            if 'unassociated' in result and clock[0] == 1.0:
+                clock[0] += 31
+
+        self.commands.after_probe = slow_first_antenna
+        with patch('offsite_unlimited.time.monotonic', side_effect=lambda: clock[0]):
+            self.repo.network_guard()
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
+        self.assertEqual(self.stderr.getvalue(),
+                         'offsite: admission check retried after [before-identity-verification:uplink:stale-evidence]\n')
 
 
 class RemoteTests(unittest.TestCase):
