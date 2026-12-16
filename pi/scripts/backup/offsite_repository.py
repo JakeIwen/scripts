@@ -182,7 +182,7 @@ class Commands:
             try:
                 if name == 'restic' and guard is not None:
                     from offsite_smb import PayloadPause
-                    payload = self._payload = PayloadPause(child.pid, self.cfg.commands['rclone'] if rclone_env else None)
+                    payload = self._payload = PayloadPause(child, self.cfg.commands['rclone'] if rclone_env else None)
                 input_data = None
                 if input_text is not None:
                     if self.deadline is None:

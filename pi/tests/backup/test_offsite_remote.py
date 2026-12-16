@@ -1,15 +1,17 @@
 """Fail-closed remote setup/admission through the offsite CLI, with disposable files."""
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr
 from dataclasses import replace
 import io
 import json
 import os
 import select
+import signal
 import sys
 import time
 import unittest
 from unittest.mock import patch
 
+import offsite_smb
 from offsite_remote import RemoteRepository, tailscale_status_reason
 from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json, records
 from offsite_schedule_state import SCHEDULE
@@ -76,7 +78,8 @@ def stopped(*_):
 
 signal.signal(signal.SIGTERM, stopped)
 if level:
-    child = subprocess.Popen([sys.executable, __file__, str(level - 1)], start_new_session=True)
+    child = subprocess.Popen([sys.executable, __file__, str(level - 1)],
+                             start_new_session=not (root / 'same-session').exists())
 (root / f'pid-{level}').write_text(str(os.getpid()))
 with (root / f'bytes-{level}').open('ab', buffering=0) as output:
     while not (root / 'finish-payload').exists():
@@ -165,25 +168,31 @@ class AdmissionRetryTests(unittest.TestCase):
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
         self.assertEqual(self.stderr.getvalue(),
                          'offsite: admission check retried after [before-identity-verification:uplink:stale-evidence]\n')
-    def assert_payload_retry(self, outcome):
+    def start_real_payload(self):
         self.repo.verify()
         root = self.fixture.root
         payload = root / 'restic-pulse'
         payload.write_text(f'#!{sys.executable}\n' + PULSE_PROGRAM)
         payload.chmod(0o700)
         self.commands.cfg.commands.update(restic=str(payload), stall=sys.executable)
+        return root
+
+    def wait_for_payload(self, predicate):
+        deadline = time.monotonic() + 8
+        while not predicate():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+
+    def assert_payload_retry(self, outcome, *, cgroup='0::/system.slice/vanpi-offsite-auto.service', fallback=False):
+        root = self.start_real_payload()
+        if outcome == 'unmanaged':
+            (root / 'same-session').touch()
         counters = [root / f'bytes-{level}' for level in range(3)]
         handles = []
         run = self.commands.run
         real_run = Commands.run.__get__(self.commands)
         phase = 'prelaunch'
         sizes = None
-
-        def wait_for(predicate):
-            deadline = time.monotonic() + 8
-            while not predicate():
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.01)
 
         def counts():
             return [path.stat().st_size for path in counters]
@@ -197,7 +206,7 @@ class AdmissionRetryTests(unittest.TestCase):
                 finally:
                     phase = 'postexit'
             if phase == 'first' and name == 'metered' and args == ('status', '--json'):
-                wait_for(lambda: all(path.is_file() and path.stat().st_size for path in counters))
+                self.wait_for_payload(lambda: all(path.is_file() and path.stat().st_size for path in counters))
                 for level in range(3):
                     fd = os.pidfd_open(int((root / f'pid-{level}').read_text()))
                     self.addCleanup(os.close, fd)
@@ -205,6 +214,7 @@ class AdmissionRetryTests(unittest.TestCase):
                 phase = 'retry'
                 return real_run('stall', '-c', 'import time; time.sleep(120)', timeout=0.15)
             if phase == 'retry' and name == 'uplink' and args == (ROUTER_FLAG,):
+                self.assertNotEqual(outcome, 'unmanaged', 'unmanaged payload must interrupt rather than retry')
                 sizes = counts()
                 time.sleep(0.15)
                 self.assertEqual(counts(), sizes)
@@ -217,12 +227,15 @@ class AdmissionRetryTests(unittest.TestCase):
                     raise KeyboardInterrupt
                 phase = 'finishing-retry'
             elif phase == 'finishing-retry' and name == 'uplink' and args == (ROUTER_FLAG,):
-                wait_for(lambda: all(now > before for now, before in zip(counts(), sizes)))
+                self.wait_for_payload(lambda: all(now > before for now, before in zip(counts(), sizes)))
                 (root / 'finish-payload').touch()
                 phase = 'resumed'
             return run(name, *args, **kwargs)
 
-        with patch.object(self.commands, 'run', side_effect=run_payload), patch('offsite_repository.GUARD_SECONDS', 0.05):
+        discovery = patch('offsite_smb._task_children', return_value=None) if fallback else nullcontext()
+        with (patch.object(self.commands, 'run', side_effect=run_payload),
+              patch('offsite_repository.GUARD_SECONDS', 0.05),
+              patch('offsite_smb._service_cgroup', return_value=cgroup), discovery):
             if outcome == 'pass':
                 self.repo.restic('backup')
                 self.assertTrue((root / 'finish-payload').is_file())
@@ -230,7 +243,8 @@ class AdmissionRetryTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     self.repo.restic('backup')
             else:
-                cause = 'metered:policy-hold' if outcome == 'deny' else 'Ignition is on'
+                cause = {'deny': 'metered:policy-hold', 'stop': 'Ignition is on',
+                         'unmanaged': 'metered-status:timeout'}[outcome]
                 with self.assertRaisesRegex(Interrupted, cause):
                     self.repo.restic('backup')
         self.assertEqual(len(handles), 3)
@@ -255,6 +269,102 @@ class AdmissionRetryTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
     def test_keyboard_interrupt_during_retry_terminates_every_stopped_payload_member(self):
         self.assert_payload_retry('exception')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
+    def test_ppid_fallback_scans_only_after_the_owned_restic_is_stopped(self):
+        scan = offsite_smb._payload_members
+
+        def verify_stopped(root, rclone, deadline):
+            state = (offsite_smb.PROC / str(root) / 'stat').read_bytes().rsplit(b')', 1)[1].split()[0]
+            self.assertEqual(state, b'T')
+            return scan(root, rclone, deadline)
+
+        with patch('offsite_smb._payload_members', side_effect=verify_stopped) as discovery:
+            self.assert_payload_retry('pass', cgroup='0::/system.slice/vanpi-offsite.service', fallback=True)
+        self.assertTrue(discovery.called)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
+    def test_matching_unit_name_in_a_user_slice_does_not_allow_a_retry(self):
+        self.assert_payload_retry('unmanaged', cgroup='0::/user.slice/user-1000.slice/vanpi-offsite.service')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'uses a Linux supervisor, payloads and pidfds')
+    def test_sigkill_at_unmanaged_retry_boundary_leaves_no_stopped_payload(self):
+        root = self.start_real_payload()
+        counters = [root / f'bytes-{level}' for level in range(3)]
+        self.enterContext(patch.dict(os.environ, {'INVOCATION_ID': 'd' * 32}))
+        read_fd, write_fd = os.pipe()
+        supervisor = os.fork()
+        if supervisor == 0:
+            os.close(read_fd)
+            try:
+                self.run_unmanaged_supervisor(write_fd, counters)
+            finally:
+                os._exit(2)
+        os.close(write_fd)
+        payloads = []
+        try:
+            poller = select.poll()
+            poller.register(read_fd, select.POLLIN)
+            self.assertTrue(poller.poll(15_000), 'no retry/teardown notification from supervisor')
+            decision = os.read(read_fd, 1)
+            for level in range(3):
+                payloads.append(os.pidfd_open(int((root / f'pid-{level}').read_text())))
+            os.kill(supervisor, signal.SIGKILL)
+            self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(supervisor, 0)[1]), -signal.SIGKILL)
+            supervisor = None
+            self.assertEqual(decision, b'I', 'supervisor retried instead of interrupting')
+            sizes = [path.stat().st_size for path in counters]
+            self.wait_for_payload(lambda: all(path.stat().st_size > n for path, n in zip(counters, sizes)))
+        finally:
+            os.close(read_fd)
+            if supervisor is not None:
+                os.kill(supervisor, signal.SIGKILL)
+                os.waitpid(supervisor, 0)
+            for fd in payloads:
+                offsite_smb.signal_quietly(signal.pidfd_send_signal, fd, signal.SIGTERM)
+                offsite_smb.signal_quietly(signal.pidfd_send_signal, fd, signal.SIGCONT)
+            (root / 'finish-payload').touch()
+            for fd in payloads:
+                poller = select.poll()
+                poller.register(fd, select.POLLIN)
+                try:
+                    if not poller.poll(3000):
+                        offsite_smb.signal_quietly(signal.pidfd_send_signal, fd, signal.SIGKILL)
+                        self.assertTrue(poller.poll(3000), 'fixture payload did not exit')
+                finally:
+                    os.close(fd)
+
+    def run_unmanaged_supervisor(self, pipe, counters):
+        fake_run, real_run = self.commands.run, Commands.run.__get__(self.commands)
+        finish = self.commands._finish_child
+        active = timed_out = False
+
+        def checkpoint(decision):
+            os.write(pipe, decision)
+            signal.pause()
+
+        def run_payload(name, *args, **kwargs):
+            nonlocal active, timed_out
+            if name == 'restic':
+                active = True
+                return real_run(name, *args, **kwargs)
+            if active and timed_out and name == 'uplink':
+                checkpoint(b'R')
+            if active and name == 'metered' and args == ('status', '--json'):
+                self.wait_for_payload(lambda: all(path.is_file() and path.stat().st_size for path in counters))
+                timed_out = True
+                raise CommandTimedOut(SENTINEL)
+            return fake_run(name, *args, **kwargs)
+
+        def at_teardown(child, payload, rclone):
+            if active and timed_out:
+                checkpoint(b'I')
+            finish(child, payload, rclone)
+
+        with (patch('offsite_smb._service_cgroup', return_value='0::/'),
+              patch.object(self.commands, 'run', side_effect=run_payload),
+              patch.object(self.commands, '_finish_child', side_effect=at_teardown)):
+            self.repo.restic('backup')
 
 
 class RemoteTests(unittest.TestCase):

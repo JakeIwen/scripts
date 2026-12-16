@@ -50,14 +50,20 @@ or the strict guard's `uplink:stale-evidence`, unless a stop is requested. A
 `metered:stale-evidence` denial is not retried. Readiness shares a 60-second
 budget across both passes and won't retry after it runs out.
 
-An active transfer pauses before the fresh check and resumes only on a pass.
-Restic, rclone and their descendants produce no new bytes while paused, though
-already-queued kernel socket data may still drain. A fresh verdict does not
-retroactively cover bytes sent before the pause. Any other refusal, or any
-refusal on that second check, stops the transfer and releases resources;
-the next eligible tick starts from a new code snapshot and rechecks everything. A
-Tailscale control connection may take 15–17 minutes to recover. The job does
-not reset unrelated connections to speed this up.
+Only an active transfer in the dedicated `vanpi-offsite-auto.service` or
+`vanpi-offsite.service` systemd cgroup pauses before a fresh check and resumes
+only on a pass. These units kill remaining cgroup processes if the supervisor
+dies. Direct CLI runs interrupt on the first refusal once a payload is active;
+a pre-launch retry is still allowed. Restic, rclone and their descendants
+produce no new bytes while paused, though already-queued kernel socket data may
+still drain. A fresh verdict does not retroactively cover bytes sent before the
+pause. The pause delays backend work; SMB timeouts can still abort a transfer
+and leave partial packs. Live DSM behavior has not been verified.
+
+Any other refusal, or any refusal on that second check, stops the transfer
+and releases resources; the next eligible tick starts from a new code snapshot
+and rechecks everything. A Tailscale control connection may take 15–17 minutes
+to recover. The job does not reset unrelated connections to speed this up.
 
 Unsuccessful attempts back off for 30 minutes, one hour, two hours and then
 four hours. After a network refusal (`network-refused`) or a stall

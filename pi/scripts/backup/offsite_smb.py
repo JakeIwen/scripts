@@ -121,7 +121,21 @@ def processes(proc=Path('/proc')):
 
 PROC = Path('/proc')
 PAUSE_SECONDS = 2
-STOPPED_STATES = frozenset('TtZX')
+STOPPED_STATES = frozenset((b'T', b't', b'Z', b'X'))
+# Both dedicated launchers use KillMode=mixed with the final cgroup SIGKILL.
+OFFSITE_SERVICE_CGROUPS = frozenset({
+    '0::/system.slice/vanpi-offsite-auto.service',
+    '0::/system.slice/vanpi-offsite.service',
+})
+
+
+def _service_cgroup():
+    return (PROC / 'self/cgroup').read_text().strip()
+
+
+def _check_pause_deadline(deadline):
+    if time.monotonic() >= deadline:
+        raise TimeoutError('offsite payload discovery deadline')
 
 
 def _proc_stat(path):
@@ -131,72 +145,140 @@ def _proc_stat(path):
         return None
 
 
-def _payload_members(root, rclone):
-    # Children can leave restic's process group. Keep its full session and the
-    # ancestry of any frozen rclone server (the same anchor as the orphan reaper).
-    members = {root, *(lingering(processes(), rclone) if rclone is not None else ())}
+def _task_paths(pid, deadline):
+    try:
+        with os.scandir(PROC / str(pid) / 'task') as tasks:
+            for task in tasks:
+                _check_pause_deadline(deadline)
+                yield Path(task.path)
+    except (FileNotFoundError, ProcessLookupError):
+        return
+
+
+def _task_children(pid, deadline):
+    children = set()
+    for task in _task_paths(pid, deadline):
+        try:
+            for child in (task / 'children').read_bytes().split():
+                _check_pause_deadline(deadline)
+                children.add(int(child))
+        except (FileNotFoundError, ProcessLookupError):
+            if task.exists():
+                return None  # A running kernel may omit CONFIG_CHECKPOINT_RESTORE.
+    return children
+
+
+def _payload_members(root, rclone, deadline):
+    # The fallback and orphan check run only after the initial restic SIGSTOP.
+    # The server's frozen executable is unique to this run, as in the reaper.
+    members = {root}
     rows = {}
-    for pid in process_ids(PROC):
-        row = _proc_stat(PROC / str(pid) / 'stat')
-        if row is not None:
+    prefix = b'' if rclone is None else b'\0'.join(map(os.fsencode, (rclone, *SERVE_PREFIX, '')))
+    with os.scandir(PROC) as processes:
+        for entry in processes:
+            _check_pause_deadline(deadline)
+            if not entry.name.isdigit():
+                continue
+            pid, path = int(entry.name), Path(entry.path)
+            row = _proc_stat(path / 'stat')
+            if row is None:
+                continue
             rows[pid] = row
-            if int(row[3]) == root:
-                members.add(pid)
+            try:
+                if int(row[3]) == root:
+                    members.add(pid)
+                elif prefix:
+                    with (path / 'cmdline').open('rb', buffering=0) as cmdline:
+                        if cmdline.read(len(prefix)) == prefix:
+                            members.add(pid)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
     while True:
-        children = {pid for pid, row in rows.items() if int(row[1]) in members} - members
+        children = set()
+        for pid, row in rows.items():
+            _check_pause_deadline(deadline)
+            if pid not in members and int(row[1]) in members:
+                children.add(pid)
         if not children:
             return {pid: rows[pid][19] for pid in members if pid in rows}
         members.update(children)
 
 
-def _threads_stopped(pid):
-    tasks = PROC / str(pid) / 'task'
-    try:
-        ids = process_ids(tasks)
-    except (FileNotFoundError, ProcessLookupError):
-        return True
-    return all((row := _proc_stat(tasks / str(tid) / 'stat')) is None
-               or row[0].decode() in STOPPED_STATES for tid in ids)
+def _threads_stopped(pid, deadline):
+    return all((row := _proc_stat(task / 'stat')) is None or row[0] in STOPPED_STATES
+               for task in _task_paths(pid, deadline))
 
 
 class PayloadPause:
     """Temporary pidfds for a retry; the command supervisor still owns teardown."""
 
-    def __init__(self, root, rclone):
-        self.root, self.rclone = root, rclone
+    def __init__(self, child, rclone):
+        self.root, self.rclone = child.pid, rclone
         self.handles = {}
 
-    def _stop(self, pid, started):
+    def _stop(self, pid, started, deadline):
+        _check_pause_deadline(deadline)
+        if pid in self.handles:
+            original, _ = self.handles[pid]
+            if original is not None and started != original:
+                raise ProcessLookupError('offsite payload identity changed')
+            return
         try:
             fd = os.pidfd_open(pid)
         except ProcessLookupError:
             return
         try:
-            stat = _proc_stat(PROC / str(pid) / 'stat')
-            if stat is not None and stat[19] == started:
+            # The Popen child has not been reaped; no lookup precedes its SIGSTOP.
+            if started is None or ((row := _proc_stat(PROC / str(pid) / 'stat')) and row[19] == started):
+                _check_pause_deadline(deadline)
                 self.handles[pid] = (started, fd)
                 signal_quietly(signal.pidfd_send_signal, fd, signal.SIGSTOP)
         finally:
             if self.handles.get(pid) != (started, fd):
                 os.close(fd)
 
+    def _stop_children(self, allowed, deadline):
+        pending = [self.root]
+        seen = {self.root}
+        while pending:
+            allowed()
+            _check_pause_deadline(deadline)
+            parent = pending.pop()
+            children = _task_children(parent, deadline)
+            if children is None:
+                return False  # Fall back to process ancestry and exact server identity.
+            for pid in children - seen:
+                _check_pause_deadline(deadline)
+                row = _proc_stat(PROC / str(pid) / 'stat')
+                if row is not None and int(row[1]) == parent:
+                    self._stop(pid, row[19], deadline)
+                    if pid in self.handles:
+                        seen.add(pid)
+                        pending.append(pid)
+        return True
+
     def pause(self, allowed):
-        if not sys.platform.startswith('linux'):
-            return False  # No verified tree-stop implementation on other hosts.
+        # A killed supervisor cannot CONT its children; require the service's cgroup backstop.
+        if not sys.platform.startswith('linux') or _service_cgroup() not in OFFSITE_SERVICE_CGROUPS:
+            return False
         deadline = time.monotonic() + PAUSE_SECONDS
+        allowed()
+        self._stop(self.root, None, deadline)
         confirmed = None
         while time.monotonic() < deadline:
             allowed()
-            members = _payload_members(self.root, self.rclone)
+            used_children = self._stop_children(allowed, deadline)
+            required = self.handles if used_children else (self.root,)
+            if not all(_threads_stopped(pid, deadline) for pid in required):
+                confirmed = None
+                time.sleep(0.01)
+                continue
+            members = _payload_members(self.root, self.rclone, deadline)
             for pid, started in members.items():
-                if pid in self.handles and self.handles[pid][0] != started:
-                    return False
-                if pid not in self.handles:
-                    self._stop(pid, started)
-            if time.monotonic() >= deadline:
-                break
-            stopped = all(pid in self.handles and _threads_stopped(pid) for pid in members)
-            if members == confirmed and stopped:
+                self._stop(pid, started, deadline)
+            stopped = all(pid in self.handles and _threads_stopped(pid, deadline) for pid in members)
+            _check_pause_deadline(deadline)
+            if stopped and members == confirmed:
                 return True
             confirmed = members if stopped else None
             time.sleep(0.01)
