@@ -4,6 +4,8 @@ Real command doubles, control, locks and receipt readback; no claim about a real
 """
 from dataclasses import replace
 import os
+import sys
+import time
 from unittest.mock import patch
 
 import backup_locks as locks
@@ -11,7 +13,7 @@ import backup_priority
 import cloud_backup_requests
 from offsite_config import BORG_REPOSITORY_LOCK
 from offsite_control import save_control
-from offsite_repository import durable_json
+from offsite_repository import Commands, durable_json
 import offsite_schedule as schedule
 import offsite_schedule_state as state
 from offsite_unlimited import ROUTER_FLAG
@@ -34,6 +36,39 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertEqual(self.status()['result'], 'interrupted')
         self.assertEqual(self.progress()['next_at'], self.clock.time() + state.BACKOFF[0])
         self.assertIsNone(self.progress()['sources']['exfat512']['last_ok'])
+
+    def test_advisory_supervisor_clock_jump_does_not_start_a_second_pass(self):
+        self.cfg.commands['stall'] = sys.executable
+
+        def jump(commands, name, args):
+            if name == 'uplink':
+                self.clock.advance(schedule.ADVISORY_BUDGET + 1)
+                Commands.execute(commands, 'stall', '-c', 'raise SystemExit(99)', accept=(0,))
+
+        self.on_command = jump
+        with patch('offsite_repository.time', self.clock):
+            self.assertIn('uplink:timeout', self.ready(os.EX_TEMPFAIL))
+        self.assertEqual(self.named('uplink'), [(ROUTER_FLAG,)])
+        self.assertFalse(self.ledger.exists())
+
+    def test_advisory_caps_a_second_pass_helper_to_the_remaining_shared_budget(self):
+        self.cfg.commands['stall'] = sys.executable
+        budget = 8
+
+        def stall(commands, name, args):
+            if name != 'uplink':
+                return
+            timeout = 0.15 if len(self.named('uplink')) == 1 else 120
+            Commands.execute(commands, 'stall', '-c', 'import time; time.sleep(120)', accept=(0,),
+                             input_text='e' * (256 * 1024), timeout=timeout)
+
+        self.on_command = stall
+        started = time.monotonic()
+        with patch.object(schedule, 'ADVISORY_BUDGET', budget):
+            self.assertIn('uplink:timeout', self.ready(os.EX_TEMPFAIL))
+        self.assertLess(time.monotonic() - started, budget + 6)
+        self.assertEqual(self.named('uplink'), [(ROUTER_FLAG,), (ROUTER_FLAG,)])
+        self.assertFalse(self.ledger.exists())
 
     def test_admission_distinguishes_ineligibility_from_invalid_state(self):
         self.cli('schedule-ready', expected=os.EX_TEMPFAIL)  # job-offsite held

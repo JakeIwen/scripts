@@ -14,7 +14,7 @@ from offsite_config import BORG_REPOSITORY_LOCK, BORG_SOURCE, JOB_KIND, REMOTE_C
 from offsite_config import RemoteControlGuard, Result, TransportKind
 from offsite_control import ControlConflict, admit_backup, read_control
 from offsite_remote import ADMISSION_REFUSAL, RemoteRepository, transport_config
-from offsite_repository import Commands, Interrupted, durable_json, records
+from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json, records
 from offsite_run import Backup
 from offsite_samba import PAUSE_MESSAGE, handle_state
 from offsite_schedule_state import SCHEDULE, TICK, WEEK, Reason, begin, due_sources, finish
@@ -24,6 +24,8 @@ SYNCHRONIZED = Path('/run/systemd/timesync/synchronized')
 NO_PROGRESS = 3600
 TM_DEADLINE = 18 * 3600
 BORG_LEAD_HOURS = 2
+# Leave room for command termination and the launcher below systemd's 90 s default.
+ADVISORY_BUDGET = 60
 
 
 class AdvisoryLocks:
@@ -133,7 +135,7 @@ def tick(cfg, locks=None):
     if os.geteuid() != cfg.owner:
         raise RuntimeError('Run offsite scheduling as root')
     advisory = locks is None
-    commands = Commands(cfg, AdvisoryLocks() if advisory else locks)
+    commands = Commands(cfg, AdvisoryLocks() if advisory else locks, budget=ADVISORY_BUDGET if advisory else None)
     with commands.signals():
         try:
             schedule = load_schedule(cfg)
@@ -172,6 +174,10 @@ def tick(cfg, locks=None):
             admit_backup(repo, [name], expected=control)
         except (LockBusy, ControlConflict):
             return skip('lock busy or control changed', advisory)
+        except CommandTimedOut:
+            if not advisory:
+                raise
+            return skip('advisory:timeout', advisory)
         except Interrupted as exc:
             return skip(interruption_detail(str(exc)), advisory)
         # Never turn a post-admission exception (e.g. a failed durable write) into a skip.

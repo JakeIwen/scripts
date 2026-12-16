@@ -46,8 +46,15 @@ The timer checks five minutes after boot and about 15 minutes after the
 preceding service exits. An hourly fallback also checks readiness if the
 first trigger was skipped; it cannot bypass the recorded retry time. The worker
 repeats the full admission check once with fresh evidence after a probe timeout
-or expired uplink evidence, unless a stop is requested. Any other refusal, or
-any refusal on that second check, stops the transfer and releases resources;
+or the strict guard's `uplink:stale-evidence`, unless a stop is requested. A
+`metered:stale-evidence` denial is not retried. Readiness shares a 60-second
+budget across both passes and won't retry after it runs out.
+
+An active transfer pauses before the fresh check and resumes only on a pass.
+Restic, rclone and their descendants produce no new bytes while paused, though
+already-queued kernel socket data may still drain. A fresh verdict does not
+retroactively cover bytes sent before the pause. Any other refusal, or any
+refusal on that second check, stops the transfer and releases resources;
 the next eligible tick starts from a new code snapshot and rechecks everything. A
 Tailscale control connection may take 15–17 minutes to recover. The job does
 not reset unrelated connections to speed this up.

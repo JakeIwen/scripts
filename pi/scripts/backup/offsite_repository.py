@@ -72,13 +72,47 @@ def redacted(text, hidden):
 
 
 class Commands:
-    def __init__(self, cfg, locks):
+    def __init__(self, cfg, locks, *, budget=None):
         # locks: the admitted offsite_locks.OffsiteLocks whose descriptors children inherit.
         self.cfg, self.locks = cfg, locks
         self.cancelled = None  # the signal's name, once TERM/INT arrives
         self.stopped = None  # the latched stop cause; see stop_cause()
         self.remote_control = None  # admitted remote backup's label and immutable revision
         self.schedule_guard = None  # installed only on an admitted automatic attempt
+        self.deadline = None if budget is None else time.monotonic() + budget
+        self._payload = None
+
+    def budget_left(self):
+        return self.deadline is None or time.monotonic() < self.deadline
+
+    def bounded_timeout(self, timeout):
+        if self.deadline is None:
+            return timeout
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise CommandTimedOut('advisory budget exhausted')
+        return remaining if timeout is None else min(remaining, timeout)
+
+    def run_setup(self, args, *, timeout, **kwargs):
+        try:
+            return subprocess.run(args, timeout=self.bounded_timeout(timeout), **kwargs)
+        except subprocess.TimeoutExpired:
+            raise CommandTimedOut('command timed out') from None
+
+    @contextmanager
+    def pause_payload(self):
+        payload = self._payload
+        if payload is None:
+            yield True
+        else:
+            try:
+                paused = payload.pause(self.allowed)
+            except OSError:
+                # Incomplete tree evidence must never license a retry with a live payload.
+                paused = False
+            yield paused
+            if paused:
+                payload.resume()
 
     @contextmanager
     def signals(self):
@@ -135,6 +169,7 @@ class Commands:
         """
         if not cleanup:
             self.allowed()
+        timeout = self.bounded_timeout(timeout)
         argv = [self.cfg.commands[name], *map(str, args)]
         environment = self._environment(name, holds, rest_auth, rclone_env)
         hidden = (*redact, *(rest_auth[1:] if rest_auth else ()))
@@ -142,30 +177,56 @@ class Commands:
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
                               pass_fds=self.locks.fds(resources=holds), start_new_session=True,
                               preexec_fn=no_core_dumps if name == 'restic' else None) as child:
+            payload = None
+            previous = self._payload
             try:
+                if name == 'restic' and guard is not None:
+                    from offsite_smb import PayloadPause
+                    payload = self._payload = PayloadPause(child.pid, self.cfg.commands['rclone'] if rclone_env else None)
+                input_data = None
                 if input_text is not None:
-                    child.stdin.write(input_text.encode())
-                    child.stdin.close()
-                output = self._read(child, timeout, line, guard, cleanup, on_stop)
+                    if self.deadline is None:
+                        child.stdin.write(input_text.encode())
+                        child.stdin.close()
+                    else:
+                        input_data = memoryview(input_text.encode())
+                output = self._read(child, timeout, line, guard, cleanup, on_stop, input_data)
                 try:
-                    rc = child.wait(timeout=STOP_SECONDS)
+                    rc = child.wait(timeout=self.bounded_timeout(STOP_SECONDS))
                 except subprocess.TimeoutExpired as exc:
+                    if not self.budget_left():
+                        raise CommandTimedOut('advisory budget exhausted') from None
                     raise RuntimeError(f'{name} closed output but failed to exit') from exc
                 if rc not in accept:
                     raise CommandFailed(f'{name} exited {rc}: {redacted(output, hidden)[-3000:].strip()}', output)
                 return rc, output
             finally:
+                self._payload = previous
+                self._finish_child(child, payload, self.cfg.commands['rclone'] if rclone_env is not None else None)
+
+    def _finish_child(self, child, payload, rclone):
+        try:
+            try:
                 if child.poll() is None:
                     signal_group(child, signal.SIGTERM)
-                    try:
-                        child.wait(timeout=STOP_SECONDS)
-                    except subprocess.TimeoutExpired:
-                        signal_group(child, signal.SIGKILL)
-                        child.wait()
-                if rclone_env is not None:
-                    # restic is gone; the run's snapshot (and its rclone) is removed only after this.
+            finally:
+                if payload is not None:
+                    payload.terminate()
+            if child.poll() is None:
+                try:
+                    child.wait(timeout=STOP_SECONDS)
+                except subprocess.TimeoutExpired:
+                    signal_group(child, signal.SIGKILL)
+                    child.wait()
+        finally:
+            try:
+                if rclone is not None:
+                    # restic is gone; the run's snapshot is removed only after the rclone reaper.
                     from offsite_smb import reap
-                    reap(self.cfg.commands['rclone'])
+                    reap(rclone)
+            finally:
+                if payload is not None:
+                    payload.close()
 
     def _environment(self, name, holds, rest_auth, rclone_env):
         # Every held job/disk/data/slot descriptor is inherited (holds=False:
@@ -188,12 +249,15 @@ class Commands:
             environment = {key: value for key, value in environment.items() if key.lower() not in PROXY_VARIABLES}
         return environment
 
-    def _read(self, child, timeout, line, guard, cleanup, on_stop):
+    def _read(self, child, timeout, line, guard, cleanup, on_stop, input_data=None):
         started = time.monotonic()
         next_guard = started
         buffer, output = b'', ''
         with selectors.DefaultSelector() as selector:
             selector.register(child.stdout, selectors.EVENT_READ)
+            if input_data is not None:
+                os.set_blocking(child.stdin.fileno(), False)
+                selector.register(child.stdin, selectors.EVENT_WRITE)
             while selector.get_map():
                 now = time.monotonic()
                 if not cleanup:
@@ -206,11 +270,14 @@ class Commands:
                 if guard and now >= next_guard:
                     guard()
                     next_guard = time.monotonic() + GUARD_SECONDS
-                for key, _ in selector.select(0.25):
+                for key, _ in selector.select(self.bounded_timeout(0.25)):
+                    if key.fileobj is child.stdin:
+                        input_data = self._feed_input(selector, child.stdin, input_data)
+                        continue
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     if not chunk:
                         selector.unregister(key.fileobj)
-                        break
+                        continue
                     buffer += chunk
                     if len(buffer) > 16 * 1024 * 1024:
                         raise RuntimeError('command output exceeded bounded line size')
@@ -230,6 +297,17 @@ class Commands:
                 line(text)
             output += text
         return output
+
+    @staticmethod
+    def _feed_input(selector, stream, data):
+        try:
+            data = data[os.write(stream.fileno(), data):]
+        except BlockingIOError:
+            return data
+        if not data:
+            selector.unregister(stream)
+            stream.close()
+        return data
 
 
 EXIT_RECHECK_SECONDS = 2

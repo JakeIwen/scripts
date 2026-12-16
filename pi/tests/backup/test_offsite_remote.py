@@ -4,6 +4,8 @@ from dataclasses import replace
 import io
 import json
 import os
+import select
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -59,9 +61,35 @@ class TailscaleStatusTests(unittest.TestCase):
                 self.assertEqual(tailscale_status_reason(value, ADDRESS), reason)
 
 
+PULSE_PROGRAM = '''
+import os, signal, subprocess, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+level = int(sys.argv[1]) if len(sys.argv) == 2 else 2
+child = None
+
+def stopped(*_):
+    (root / f'term-{level}').touch()
+    if child is not None:
+        child.wait(timeout=10)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stopped)
+if level:
+    child = subprocess.Popen([sys.executable, __file__, str(level - 1)], start_new_session=True)
+(root / f'pid-{level}').write_text(str(os.getpid()))
+with (root / f'bytes-{level}').open('ab', buffering=0) as output:
+    while not (root / 'finish-payload').exists():
+        output.write(b'x')
+        time.sleep(0.01)
+if child is not None:
+    child.wait(timeout=10)
+'''
+
+
 class AdmissionRetryTests(unittest.TestCase):
     def setUp(self):
-        fixture = SmbFixture()
+        self.fixture = fixture = SmbFixture()
         self.addCleanup(fixture.close)
         result = fixture.prepare_replayed()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -94,9 +122,9 @@ class AdmissionRetryTests(unittest.TestCase):
         with self.time_out(('metered', 'status', '--json')) as run:
             self.repo.network_guard()
         status_reads = [call for call in run.call_args_list if call.args == ('metered', 'status', '--json')]
-        self.assertEqual([call.kwargs['timeout'] for call in status_reads], [10, 10])
+        self.assertEqual([call.kwargs['timeout'] for call in status_reads], [6, 6])
         admit_reads = [call for call in run.call_args_list if call.args[:2] == ('metered', 'admit')]
-        self.assertEqual([call.kwargs['timeout'] for call in admit_reads], [10, 10])
+        self.assertEqual([call.kwargs['timeout'] for call in admit_reads], [6, 6])
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
         self.assertEqual(self.stderr.getvalue(),
                          'offsite: admission check retried after [after-identity-verification:metered-status:timeout]\n')
@@ -137,6 +165,96 @@ class AdmissionRetryTests(unittest.TestCase):
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
         self.assertEqual(self.stderr.getvalue(),
                          'offsite: admission check retried after [before-identity-verification:uplink:stale-evidence]\n')
+    def assert_payload_retry(self, outcome):
+        self.repo.verify()
+        root = self.fixture.root
+        payload = root / 'restic-pulse'
+        payload.write_text(f'#!{sys.executable}\n' + PULSE_PROGRAM)
+        payload.chmod(0o700)
+        self.commands.cfg.commands.update(restic=str(payload), stall=sys.executable)
+        counters = [root / f'bytes-{level}' for level in range(3)]
+        handles = []
+        run = self.commands.run
+        real_run = Commands.run.__get__(self.commands)
+        phase = 'prelaunch'
+        sizes = None
+
+        def wait_for(predicate):
+            deadline = time.monotonic() + 8
+            while not predicate():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+
+        def counts():
+            return [path.stat().st_size for path in counters]
+
+        def run_payload(name, *args, **kwargs):
+            nonlocal phase, sizes
+            if name == 'restic':
+                phase = 'first'
+                try:
+                    return real_run(name, *args, **kwargs)
+                finally:
+                    phase = 'postexit'
+            if phase == 'first' and name == 'metered' and args == ('status', '--json'):
+                wait_for(lambda: all(path.is_file() and path.stat().st_size for path in counters))
+                for level in range(3):
+                    fd = os.pidfd_open(int((root / f'pid-{level}').read_text()))
+                    self.addCleanup(os.close, fd)
+                    handles.append(fd)
+                phase = 'retry'
+                return real_run('stall', '-c', 'import time; time.sleep(120)', timeout=0.15)
+            if phase == 'retry' and name == 'uplink' and args == (ROUTER_FLAG,):
+                sizes = counts()
+                time.sleep(0.15)
+                self.assertEqual(counts(), sizes)
+                if outcome == 'deny':
+                    self.commands.admit = {'allowed': False, 'reason': 'held on a metered or unknown network'}
+                if outcome == 'stop':
+                    self.commands.cfg.ignition.touch()
+                    self.commands.allowed()
+                if outcome == 'exception':
+                    raise KeyboardInterrupt
+                phase = 'finishing-retry'
+            elif phase == 'finishing-retry' and name == 'uplink' and args == (ROUTER_FLAG,):
+                wait_for(lambda: all(now > before for now, before in zip(counts(), sizes)))
+                (root / 'finish-payload').touch()
+                phase = 'resumed'
+            return run(name, *args, **kwargs)
+
+        with patch.object(self.commands, 'run', side_effect=run_payload), patch('offsite_repository.GUARD_SECONDS', 0.05):
+            if outcome == 'pass':
+                self.repo.restic('backup')
+                self.assertTrue((root / 'finish-payload').is_file())
+            elif outcome == 'exception':
+                with self.assertRaises(KeyboardInterrupt):
+                    self.repo.restic('backup')
+            else:
+                cause = 'metered:policy-hold' if outcome == 'deny' else 'Ignition is on'
+                with self.assertRaisesRegex(Interrupted, cause):
+                    self.repo.restic('backup')
+        self.assertEqual(len(handles), 3)
+        for level, fd in enumerate(handles):
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            self.assertTrue(poller.poll(1000), 'payload member did not exit')
+            self.assertEqual((root / f'term-{level}').is_file(), outcome != 'pass')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
+    def test_active_payload_tree_stops_during_retry_and_resumes_only_on_pass(self):
+        self.assert_payload_retry('pass')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
+    def test_denied_retry_terminates_every_stopped_payload_member(self):
+        self.assert_payload_retry('deny')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
+    def test_stop_during_retry_terminates_every_stopped_payload_member(self):
+        self.assert_payload_retry('stop')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
+    def test_keyboard_interrupt_during_retry_terminates_every_stopped_payload_member(self):
+        self.assert_payload_retry('exception')
 
 
 class RemoteTests(unittest.TestCase):

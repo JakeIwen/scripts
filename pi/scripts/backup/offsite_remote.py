@@ -30,7 +30,7 @@ COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'o
                   RuntimeError: 'other-command-error'}
 RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]),
                                          ('uplink', 'stale-evidence')})
-METERED_READ_TIMEOUT = 10
+METERED_READ_TIMEOUT = 6
 # Exact public reasons from the live metering CLI and shared evaluator. Other text,
 # including joined unsupported-evidence details, must stay out of diagnostics.
 METERED_DENIAL_REASONS = {
@@ -179,8 +179,12 @@ class RemoteRepository(LocalRepository):
 
     def configure_smb(self, transport):
         rclone = self.commands.cfg.commands['rclone']
-        offsite_smb.check_rclone_version(rclone)
-        obscured = offsite_smb.obscure(rclone, transport['password'])
+        if self.commands.deadline is None:
+            offsite_smb.check_rclone_version(rclone)
+            obscured = offsite_smb.obscure(rclone, transport['password'])
+        else:
+            offsite_smb.check_rclone_version(rclone, run=self.commands.run_setup)
+            obscured = offsite_smb.obscure(rclone, transport['password'], run=self.commands.run_setup)
         self.path = offsite_smb.restic_repository(transport)
         self.options = tuple(offsite_smb.restic_options(rclone))
         self.rclone_env = offsite_smb.rclone_environment(transport, obscured, {})
@@ -188,24 +192,40 @@ class RemoteRepository(LocalRepository):
 
     def network_guard(self):
         self.commands.allowed()
-        if self.transport is None:
-            self.configure()
-        reason = self._admission_refusal()
+        phase = 'after-identity-verification' if self.verified else 'before-identity-verification'
+        try:
+            if self.transport is None:
+                self.configure()
+        except CommandTimedOut:
+            self.commands.allowed()
+            raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:transport:timeout]') from None
+        reason = self._bounded_admission_refusal()
         if reason is None:
             return
         # A stop that lands while a check fails or times out is the real cause.
         self.commands.allowed()
-        phase = 'after-identity-verification' if self.verified else 'before-identity-verification'
         stage, _, failure = reason.partition(':')
-        if {(None, failure), (stage, failure)} & RETRYABLE_ADMISSION_FAILURES:
-            # A slow probe is not a verdict; only a complete fresh pass can admit.
+        if self.commands.budget_left() and {(None, failure), (stage, failure)} & RETRYABLE_ADMISSION_FAILURES:
             first_reason = reason
-            reason = self._admission_refusal()
-            self.commands.allowed()
-            if reason is None:
-                print(f'offsite: admission check retried after [{phase}:{first_reason}]', file=sys.stderr)
-                return
+            with self.commands.pause_payload() as paused:
+                self.commands.allowed()
+                if paused:
+                    reason = self._bounded_admission_refusal()
+                    self.commands.allowed()
+                # Keep the payload stopped on failure until the command supervisor sends TERM.
+                if reason is not None:
+                    raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
+            print(f'offsite: admission check retried after [{phase}:{first_reason}]', file=sys.stderr)
+            return
         raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
+
+    def _bounded_admission_refusal(self):
+        if not self.commands.budget_left():
+            return 'advisory:timeout'
+        reason = self._admission_refusal()
+        if reason is None and not self.commands.budget_left():
+            return 'advisory:timeout'
+        return reason
 
     def _admission_refusal(self):
         # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
