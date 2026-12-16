@@ -21,8 +21,8 @@ from pi.tests.backup.deploy_fixtures import DeploymentFixture, HELPER
 BACKUP = HELPER.parent / 'scripts' / 'backup'
 SECRETS = '/home/pi/secrets/.bash_variables'
 IGNITION = 'IGNITION_FLAG=/home/pi/hooks/ignition_is_on'
-# Two of the four timers, so recovery must restart exactly the recorded set.
-ACTIVE = ('vanpi-icloud-backup.timer', 'vanpi-time-machine-icloud-resume.timer')
+# A mixed opt-in/legacy subset, so recovery must restart exactly the recorded set.
+ACTIVE = ('vanpi-icloud-backup.timer', 'vanpi-offsite-auto.timer')
 REFUSED = 'did not finish; backup jobs refuse'
 # Each entry point's admission call, as the entry scripts make it.
 JOB_ENTRIES = {
@@ -122,6 +122,8 @@ class RecoveryCase(DeploymentFixture):
 
     def assert_started_exactly_active_timers(self):
         started = {line.split()[-1] for line in self.events().splitlines() if line.startswith('systemctl:start ')}
+        stopped = {line.split()[-1] for line in self.events().splitlines() if line.startswith('systemctl:stop ')}
+        self.assertEqual(stopped, set(ACTIVE))
         self.assertEqual(started, set(ACTIVE))
 
     def assert_recovered(self, journaled=True):

@@ -57,6 +57,49 @@ local_backup_check_bootstrap() { # <stage>: read-only readiness, repeated under 
   }
 }
 
+local_backup_verify_offsite_units() { # <stage> <systemd-analyze>
+  # verify checks that each command exists. On first install neither the live
+  # condition nor necessarily its launcher exists. Rebase only for the staged
+  # check; both installers verify the unmodified units again before commit.
+  local dir=$1/verify-offsite name=$LOCAL_BACKUP_OFFSITE
+  /bin/mkdir -m 0700 "$dir" || return 1
+  /usr/bin/sed "s|^ExecCondition=/home/pi/scripts/|ExecCondition=$1/pi/scripts/|;s|^ExecStart=/home/pi/scripts/|ExecStart=$1/pi/scripts/|" \
+    "$1/pi/services/$name.service" > "$dir/$name.service" || return 1
+  /bin/cp "$1/pi/services/$name.timer" "$dir/$name.timer" || return 1
+  "$2" verify "$dir/$name.service" "$dir/$name.timer"
+}
+
+local_backup_absent_unit() { # <unit>: require positive absence, not a failed manager query
+  local result status=0
+  result=$($LOCAL_BACKUP_SUDO "$LOCAL_BACKUP_SYSTEMCTL" show "$1" -p LoadState -p ActiveState) || status=$?
+  (( status == 0 || status == 4 )) || return 1
+  [[ "$result" == $'LoadState=not-found\nActiveState=inactive' ||
+     "$result" == $'ActiveState=inactive\nLoadState=not-found' ]]
+}
+
+local_backup_record_timers() {
+  local timer state units=$LOCAL_BACKUP_ROOT/etc/systemd/system
+  local -a active=()
+  # The bootstrap predates this opt-in service. A missing unit in /etc must
+  # not shadow a unit from another location or activate a dangling wants link.
+  if [[ ! -e "$units/$LOCAL_BACKUP_OFFSITE.service" ]]; then
+    local_backup_absent_unit "$LOCAL_BACKUP_OFFSITE.service" || return 1
+  fi
+  for timer in "${LOCAL_BACKUP_TIMERS[@]}"; do
+    if [[ "$timer" == "$LOCAL_BACKUP_OFFSITE.timer" && ! -e "$units/$timer" ]]; then
+      [[ ! -L "$units/timers.target.wants/$timer" ]] && local_backup_absent_unit "$timer" || return 1
+      continue
+    fi
+    state=$($LOCAL_BACKUP_SUDO "$LOCAL_BACKUP_SYSTEMCTL" show "$timer" -p ActiveState --value) || return 1
+    case "$state" in
+      active) active+=("$timer") ;;
+      inactive|failed) ;;
+      *) echo "Cannot establish a stable timer state: $timer" >&2; return 1 ;;
+    esac
+  done
+  LOCAL_BACKUP_ACTIVE_TIMERS=("${active[@]}")
+}
+
 local_backup_begin() { # <stage> <pi|tm> <reviewed-hashes>: fence and preflight before publication
   local stage=$1 profile=$2 previous=$3 fd timer state
   . "$local_backup_helper_dir/scripts/backup/backup_locks.sh" || return 1
@@ -97,10 +140,7 @@ local_backup_begin() { # <stage> <pi|tm> <reviewed-hashes>: fence and preflight 
   local_backup_check_bootstrap "$stage" || return 1
   local_backup_preflight "$stage" "$profile" "$previous" || return 1
   local_backup_registry_guard "$stage" || return 1
-  for timer in "${LOCAL_BACKUP_TIMERS[@]}"; do
-    state=$($LOCAL_BACKUP_SUDO "$LOCAL_BACKUP_SYSTEMCTL" show "$timer" -p ActiveState --value) || return 1
-    [[ "$state" != active ]] || LOCAL_BACKUP_ACTIVE_TIMERS+=("$timer")
-  done
+  local_backup_record_timers || { echo 'Cannot establish the pre-deploy timer set.' >&2; return 1; }
   # Recorded durably before the first live change, the timers included.
   local_backup_journal_open "$profile" || return 1
   for timer in "${LOCAL_BACKUP_ACTIVE_TIMERS[@]}"; do

@@ -9,6 +9,7 @@ after that check; the docs record that residual race.
 """
 import json
 from pathlib import Path
+import time
 from typing import Optional
 
 from offsite_config import LIVE_ROOT, METERED_CLI, REMOTE_CONFIG, REMOTE_CONSUMER, TRANSPORT_KINDS, TransportKind
@@ -16,6 +17,7 @@ from offsite_config import validate_transport
 from offsite_repository import CommandFailed, CommandTimedOut, Interrupted, LocalRepository
 from offsite_repository import no_core_dumps, password, records, redacted
 import offsite_smb
+import offsite_unlimited as strict
 from protected_json import read_protected_json
 
 # The only restic commands a repository being registered (init-remote) may run.
@@ -74,6 +76,28 @@ def tailscale_status_reason(status: object, address: str) -> Optional[str]:
     return None if peer_online else 'peer-offline'
 
 
+def metered_refusal(verdict, unlimited):
+    allowed = verdict.get('allowed')
+    reason = verdict.get('reason')
+    if allowed is False:
+        denial = METERED_DENIAL_REASONS.get(reason, 'denied') if isinstance(reason, str) else 'denied'
+        return f'metered:{denial}'
+    if allowed is not True or (unlimited and reason != 'unmetered'):
+        return 'metered:invalid-response'
+    return None
+
+
+def route_refusal(route, expected_address):
+    if not isinstance(route, list) or len(route) != 1 or not isinstance(route[0], dict):
+        return 'route:invalid-response'
+    dev = route[0].get('dev')
+    if dev != 'tailscale0':
+        return 'route:wrong-device' if isinstance(dev, str) else 'route:invalid-response'
+    if expected_address is not None and route[0].get('dst') != expected_address:
+        return 'route:invalid-response'
+    return None
+
+
 def remote_commands(code_root=None):
     # The uplink collector is frozen with the run; metering admission stays the live CLI.
     root = LIVE_ROOT if code_root is None else Path(code_root)
@@ -106,6 +130,21 @@ class RemoteRepository(LocalRepository):
         self.registering = registering
         self.marker = self.transport = self.auth = self.rclone_env = self.transport_kind = None
         self.options, self.secrets, self.verified = (), (), False
+        self.schedule = None
+
+    def require_unlimited(self, schedule):
+        """Pin this run, including manual resume, to its original private opt-in."""
+        from offsite_schedule_state import validate_schedule
+        expected = validate_schedule(schedule, time.time())
+        if (self.registering or not expected['enabled'] or expected['label'] != self.label
+                or (self.schedule is not None and self.schedule != expected)):
+            raise Interrupted('Invalid offsite schedule binding')
+        self.schedule = expected.copy()
+
+    def _schedule_matches(self):
+        from offsite_schedule_state import load_schedule
+        return (self.transport_kind == TransportKind.SMB and self.marker is not None and self.schedule is not None
+                and self.marker['repo_id'] == self.schedule['repo_id'] and load_schedule(self.cfg) == self.schedule)
 
     def configure(self):
         no_core_dumps()  # before remote.json's password (SMB or transport) is read
@@ -124,7 +163,7 @@ class RemoteRepository(LocalRepository):
             raise ValueError('Transport password must not be the restic encryption password')
         if kind == TransportKind.SMB:
             self.configure_smb(transport)
-        elif self.registering:
+        elif self.registering or self.marker is None:
             # A REST receiver authenticates as an already known repository ID.
             raise ValueError('Only a kind smb remote can be initialized from the Pi')
         else:
@@ -158,7 +197,8 @@ class RemoteRepository(LocalRepository):
         # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
         stage, failure = 'transport', 'reread-failed'
         try:
-            if transport_config(self.cfg.state / REMOTE_CONFIG) != self.transport:
+            transport = self.transport
+            if transport is None or transport_config(self.cfg.state / REMOTE_CONFIG) != transport:
                 return 'transport:changed'
             # A repository being registered has no record to compare yet.
             stage = 'registration'
@@ -166,40 +206,66 @@ class RemoteRepository(LocalRepository):
                 return 'registration:changed'
             stage, failure = 'password', 'check-failed'
             password(self.cfg)
-            # Reuse the existing evidence collector via its deployed CLI, not its
-            # historical import bootstrap or cached dashboard connectivity state.
+            schedule = self.schedule
+            unlimited = schedule is not None
+            decode = strict.strict_json if unlimited else json.loads
+            stage, failure = 'schedule', 'reread-failed'
+            if unlimited and not self._schedule_matches():
+                return 'schedule:changed'
+            # Always use the frozen collector and the live admission CLI. No
+            # cached verdict, even when a previous guard succeeded seconds ago.
+            started = time.monotonic()
             stage, failure = 'uplink', None
-            evidence = self.commands.run('uplink', timeout=35)
-            stage = 'metered'
-            response = self.commands.run('metered', 'admit', REMOTE_CONSUMER, input_text=evidence, timeout=6)
+            flags = (strict.ROUTER_FLAG,) if unlimited else ()
+            raw = self.commands.run('uplink', *flags, timeout=35)
+            evidence, need_antenna = None, False
+            if schedule is not None:
+                failure = 'invalid-response'
+                evidence = decode(raw)
+                need_antenna = strict.check_evidence(evidence, schedule['ssid'])
+            stage, failure = 'metered', None
+            response = self.commands.run('metered', 'admit', REMOTE_CONSUMER, input_text=raw, timeout=6)
             failure = 'invalid-response'
-            verdict = json.loads(response)
-            allowed = verdict.get('allowed')
-            if allowed is False:
-                reason = verdict.get('reason')
-                denial = METERED_DENIAL_REASONS.get(reason, 'denied') if isinstance(reason, str) else 'denied'
-                return f'metered:{denial}'
-            if allowed is not True:
-                return 'metered:invalid-response'
+            reason = metered_refusal(decode(response), unlimited)
+            if reason:
+                return reason
+            if schedule is not None:
+                stage, failure = 'metered-status', None
+                response = self.commands.run('metered', 'status', '--json', timeout=6)
+                failure = 'invalid-response'
+                strict.check_policy(decode(response), schedule['ssid'], evidence)
             stage, failure = 'tailscale-status', None
             response = self.commands.run('tailscale', 'status', '--json', timeout=5)
             failure = 'invalid-response'
-            reason = tailscale_status_reason(json.loads(response), self.transport['address'])
+            status = decode(response)
+            reason = tailscale_status_reason(status, transport['address'])
             if reason is not None:
                 return f'tailscale-status:{reason}'
+            if unlimited:
+                strict.check_peer_ips(status)
             stage, failure = 'route', None
-            response = self.commands.run('route', '-j', '-4', 'route', 'get', self.transport['address'], timeout=5)
+            response = self.commands.run('route', '-j', '-4', 'route', 'get', transport['address'], timeout=5)
             failure = 'invalid-response'
-            route = json.loads(response)
-            if not isinstance(route, list) or len(route) != 1 or not isinstance(route[0], dict):
-                return 'route:invalid-response'
-            dev = route[0].get('dev')
-            if dev != 'tailscale0':
-                return 'route:wrong-device' if isinstance(dev, str) else 'route:invalid-response'
+            reason = route_refusal(decode(response), transport['address'] if unlimited else None)
+            if reason:
+                return reason
+            if unlimited:
+                if need_antenna:
+                    stage, failure = 'uplink', 'stale-evidence'
+                    strict.check_fresh(evidence, started)
+                    stage, failure = 'antenna', None
+                    response = self.commands.run('uplink', strict.ANTENNA_FLAG, timeout=12)
+                    failure = 'invalid-response'
+                    strict.require(decode(response).get('unassociated') is True)
+                stage, failure = 'schedule', 'reread-failed'
+                if not self._schedule_matches() or records(self.cfg)['repos'].get(self.label) != self.marker:
+                    return 'schedule:changed'
+                stage, failure = 'uplink', 'stale-evidence'
+                strict.check_fresh(evidence, started)
             return None
         except Interrupted:
             raise
-        except (OSError, ValueError, RuntimeError, TypeError, AttributeError) as exc:
+        except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, OverflowError) as exc:
             if failure is None:
                 failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
                                'invalid-response')
@@ -251,7 +317,7 @@ class RemoteRepository(LocalRepository):
             raise RuntimeError('A repository being registered has no recorded identity to verify')
         password(self.cfg)
         actual = json.loads(self.restic(*VERIFY_COMMAND)).get('id')
-        if actual != self.marker['repo_id']:
+        if self.marker is None or actual != self.marker['repo_id']:
             raise RuntimeError('Unknown repository ID: remote decrypted config does not match registration')
         self.verified = True
         return self.marker

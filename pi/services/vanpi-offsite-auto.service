@@ -1,0 +1,21 @@
+[Unit]
+Description=Attempt one due encrypted offsite backup on an approved unlimited uplink
+ConditionPathExists=/run/systemd/timesync/synchronized
+ConditionPathExists=!/var/lib/vanpi-backup-deploy/maintenance
+ConditionPathExists=!/var/lib/vanpi-backup-deploy/pending
+
+[Service]
+Type=exec
+User=root
+WorkingDirectory=/home/pi/scripts/backup
+UMask=0077
+ExecCondition=/home/pi/scripts/backup/offsite_ready.sh
+ExecStart=/home/pi/scripts/backup/offsite_backup.sh scheduled --remote
+Nice=15
+CPUWeight=5
+IOWeight=5
+IOSchedulingClass=idle
+# The worker must reap its children and release the share and locks itself.
+KillMode=mixed
+TimeoutStopSec=120s
+RuntimeMaxSec=48h

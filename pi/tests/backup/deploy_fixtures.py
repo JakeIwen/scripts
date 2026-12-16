@@ -166,8 +166,16 @@ exec "$command" "$@"
 SYSTEMCTL_SHIM = r'''#!/bin/bash
 set -eu
 if [[ "$1" == show ]]; then
-  # TEST_ACTIVE_TIMERS lists the active timers; by default every timer is.
-  case " ${TEST_ACTIVE_TIMERS:-$2} " in
+  if [[ "$2" == vanpi-offsite-auto.* && ! -e "$LOCAL_BACKUP_ROOT/etc/systemd/system/$2" ]]; then
+    [[ "$*" == *LoadState* && "$*" == *ActiveState* ]] || exit 4
+    printf 'LoadState=%s\nActiveState=inactive\n' "${TEST_OFFSITE_LOAD:-not-found}"
+    exit "${TEST_OFFSITE_STATUS:-4}"
+  fi
+  # Existing cloud timers active, new offsite timer installed but opt-in.
+  if [[ "$2" == vanpi-offsite-auto.timer && -z ${TEST_ACTIVE_TIMERS+x} ]]; then
+    echo inactive; exit 0
+  fi
+  case " ${TEST_ACTIVE_TIMERS-$2} " in
     *" $2 "*) [[ "$2" == *.timer ]] && echo active || echo inactive ;;
     *) echo inactive ;;
   esac

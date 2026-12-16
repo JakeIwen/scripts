@@ -343,6 +343,8 @@ with at most three tests concurrently:
 - `pi.tests.backup.test_backup_admission`: Linux fdinfo/descriptor validation,
   real client inheritance and public worker admission. This remains on the Pi
   because its Linux assertions skip on the Mac.
+- `pi.tests.backup.test_offsite_deploy`: verify the staged offsite units and
+  their readiness wrapper without installing them or enabling a timer.
 
 Every command's name, output and failure status are reported; failures stop
 before publication. Metered admission, generated registry validation, installed
@@ -368,7 +370,7 @@ Linux tools and runs the broader Pi/shared suites; its ordinary unprivileged
 run still skips root-only runtime/spool checks, which need a separate privileged
 run. Neither plain `run_tests.py` nor this deployer starts the lane automatically,
 so a deployment pass alone does **not** certify those broader Linux regressions.
-The four targeted commands above are not a replacement for that coverage.
+The targeted commands above are not a replacement for that coverage.
 
 One-time Mac installation (run from Jacob's normal Terminal, with sudo):
 

@@ -152,6 +152,8 @@ ROOTFS_PATH_BUDGETS_MIB=(
   # The broker keeps 7 days of raw history; observed steady state is 2.7–3.0 GiB.
   /var/lib/van-telemetry:3584
   /var/lib/vanpi-monitor:1229
+  # One frozen worker (including restic and rclone), schedule and progress records.
+  /var/lib/vanpi-offsite:256
   /var/log:1024
   /var/cache/apt:1024
   /home/pi/youtube-cast/releases:512

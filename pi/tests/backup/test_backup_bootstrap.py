@@ -16,6 +16,15 @@ from pi.tests.backup.deploy_fixtures import DeploymentFixture
 
 
 class BootstrapPlanTests(unittest.TestCase):
+    def test_staged_cohort_retains_the_installed_admission_sites(self):
+        # An already bootstrapped host verifies exact snippets from its receipt,
+        # not just the presence of an equivalent call somewhere in the script.
+        for name, fragments in plan.guard_checks(BACKUP).items():
+            with self.subTest(name=name):
+                source = (BACKUP / name).read_text()
+                for fragment in fragments:
+                    self.assertIn(fragment, source)
+
     def test_provider_edits_are_preserved_and_changed_anchors_refuse(self):
         original = subprocess.check_output(['git', '-C', str(REPO), 'show',
                                             PREDECESSOR + ':pi/scripts/backup/offsite_backup.sh'])

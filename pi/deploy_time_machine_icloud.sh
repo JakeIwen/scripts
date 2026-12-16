@@ -52,6 +52,7 @@ gate=$(sudo -n /usr/bin/testparm -s --section-name=mbp2tbkup --parameter-name=pr
 close=$(sudo -n /usr/bin/testparm -s --section-name=mbp2tbkup --parameter-name='preexec close' 2>/dev/null)
 [[ "$close" == Yes || "$close" == yes ]] || exit 1
 /usr/bin/systemd-analyze verify pi/services/vanpi-*icloud*.service pi/services/vanpi-*icloud*.timer
+local_backup_verify_offsite_units "$stage" /usr/bin/systemd-analyze
 sudo -n /usr/bin/python3 pi/scripts/backup/backup_schedule.py --check
 if [[ "$4" == 1 ]]; then
   local_backup_check_bootstrap "$stage"
@@ -60,6 +61,7 @@ if [[ "$4" == 1 ]]; then
 fi
 local_backup_begin "$stage" tm "$3"
 local_backup_publish
+sudo -n /usr/bin/systemd-analyze verify /etc/systemd/system/"$LOCAL_BACKUP_OFFSITE".{service,timer}
 sudo -n /usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/vanpi-backup.conf /etc/tmpfiles.d/vanpi-samba-drain.conf
 [[ -d /run/lock/vanpi-backup && ! -L /run/lock/vanpi-backup &&
    $(/usr/bin/stat -c '%U %G %a' /run/lock/vanpi-backup) == 'root pi 770' ]] || exit 1

@@ -28,7 +28,6 @@ BACKUP_DEPLOY_PLAN=(
   'both|pi/scripts/backup/hotspare_rotation.py|/home/pi/scripts/backup/hotspare_rotation.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/hotspare_rotation.sh|/home/pi/scripts/backup/hotspare_rotation.sh|revision|pi:pi|750|new'
   'both|pi/scripts/backup/clone_to_sd.sh|/home/pi/scripts/backup/clone_to_sd.sh|revision|pi:pi|750|new'
-  'both|pi/scripts/backup/backup_watchdog.sh|/home/pi/scripts/backup/backup_watchdog.sh|revision|pi:pi|750|new'
   'both|pi/scripts/backup/rootfs_budget.sh|/home/pi/scripts/backup/rootfs_budget.sh|revision|pi:pi|750|new'
   'both|pi/scripts/backup/backup_settings.py|/home/pi/scripts/backup/backup_settings.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/backup_settings_control.py|/home/pi/scripts/backup/backup_settings_control.py|revision|pi:pi|750|new'
@@ -51,6 +50,8 @@ BACKUP_DEPLOY_PLAN=(
   'both|pi/scripts/backup/offsite_prepare.py|/home/pi/scripts/backup/offsite_prepare.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_samba.py|/home/pi/scripts/backup/offsite_samba.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_smb.py|/home/pi/scripts/backup/offsite_smb.py|revision|pi:pi|750|new'
+  'both|pi/scripts/backup/offsite_schedule_state.py|/home/pi/scripts/backup/offsite_schedule_state.py|revision|pi:pi|750|new'
+  'both|pi/scripts/backup/offsite_unlimited.py|/home/pi/scripts/backup/offsite_unlimited.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_remote.py|/home/pi/scripts/backup/offsite_remote.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_remote_init.py|/home/pi/scripts/backup/offsite_remote_init.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_receipts.py|/home/pi/scripts/backup/offsite_receipts.py|revision|pi:pi|750|new'
@@ -62,8 +63,12 @@ BACKUP_DEPLOY_PLAN=(
   'both|pi/scripts/backup/offsite_snapshot.py|/home/pi/scripts/backup/offsite_snapshot.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_locks.py|/home/pi/scripts/backup/offsite_locks.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_mounts.sh|/home/pi/scripts/backup/offsite_mounts.sh|revision|pi:pi|750|new'
+  'both|pi/scripts/backup/offsite_schedule.py|/home/pi/scripts/backup/offsite_schedule.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_backup.py|/home/pi/scripts/backup/offsite_backup.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/offsite_backup.sh|/home/pi/scripts/backup/offsite_backup.sh|revision|pi:pi|750|new'
+  'both|pi/scripts/backup/offsite_ready.sh|/home/pi/scripts/backup/offsite_ready.sh|revision|pi:pi|750|new'
+  'both|pi/scripts/backup/offsite_watchdog.py|/home/pi/scripts/backup/offsite_watchdog.py|revision|pi:pi|750|new'
+  'both|pi/scripts/backup/backup_watchdog.sh|/home/pi/scripts/backup/backup_watchdog.sh|revision|pi:pi|750|new'
   'both|pi/scripts/backup/install_restic.sh|/home/pi/scripts/backup/install_restic.sh|revision|pi:pi|750|new'
   'both|pi/scripts/backup/time_machine_verification.py|/home/pi/scripts/backup/time_machine_verification.py|revision|pi:pi|750|new'
   'both|pi/scripts/backup/time_machine_downloads.py|/home/pi/scripts/backup/time_machine_downloads.py|revision|pi:pi|750|new'
@@ -102,6 +107,8 @@ BACKUP_DEPLOY_PLAN=(
   'pi|pi/services/vanpi-icloud-backup.timer|/etc/systemd/system/vanpi-icloud-backup.timer|replace|root:root|644|optional'
   'both|pi/services/vanpi-icloud-backup-resume.service|/etc/systemd/system/vanpi-icloud-backup-resume.service|replace|root:root|644|optional'
   'both|pi/services/vanpi-icloud-backup-resume.timer|/etc/systemd/system/vanpi-icloud-backup-resume.timer|replace|root:root|644|optional'
+  'both|pi/services/vanpi-offsite-auto.service|/etc/systemd/system/vanpi-offsite-auto.service|revision|root:root|644|new'
+  'both|pi/services/vanpi-offsite-auto.timer|/etc/systemd/system/vanpi-offsite-auto.timer|revision|root:root|644|new'
 )
 
 local_backup_plan() { # <pi|tm>

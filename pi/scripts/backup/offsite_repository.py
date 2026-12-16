@@ -78,6 +78,7 @@ class Commands:
         self.cancelled = None  # the signal's name, once TERM/INT arrives
         self.stopped = None  # the latched stop cause; see stop_cause()
         self.remote_control = None  # admitted remote backup's label and immutable revision
+        self.schedule_guard = None  # installed only on an admitted automatic attempt
 
     @contextmanager
     def signals(self):
@@ -102,6 +103,8 @@ class Commands:
             elif self.remote_control is not None:
                 from offsite_control import stop_cause
                 self.stopped = stop_cause(self.cfg, self.remote_control)
+            if self.stopped is None and self.schedule_guard is not None:
+                self.stopped = self.schedule_guard.stop_cause()
         return self.stopped
 
     def allowed(self):

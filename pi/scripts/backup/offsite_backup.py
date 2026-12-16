@@ -41,6 +41,9 @@ def parser(cfg):
     restore.add_argument('--path', required=True)
     restore.add_argument('--target', required=True, help='absolute path to a separate empty directory')
     shared_folder(sub)
+    sub.add_parser('schedule-ready', help='read-only automatic backup preflight')
+    scheduled = sub.add_parser('scheduled', allow_abbrev=False, help='attempt one eligible scheduled source')
+    scheduled.add_argument('--remote', action='store_true', required=True)
     sub.add_parser('status', help='print the current/last run as JSON; does not take the backup lock')
     sub.add_parser('dashboard', help='print status, per-source history and verification evidence; read-only')
     rate = sub.add_parser('rates', help='print per-minute logical processing rates; read-only')
@@ -96,6 +99,9 @@ def mutate(cfg, args, commands):
                              sort_keys=True))
         elif args.command in ('backup', 'resume-run'):
             from offsite_control import admit_backup, resume_backup
+            if getattr(repo, 'remote', False):
+                from offsite_schedule import bind_manual
+                bind_manual(repo)
             if args.command == 'resume-run':
                 selected = resume_backup(repo, args.revision)
             else:
@@ -127,6 +133,7 @@ def discard_snapshot(cfg):
 
 
 def main(argv=None, *, config=None):
+    args = None
     try:
         cfg = config or Config.from_environment()
         args = parser(cfg).parse_args(argv)
@@ -144,14 +151,24 @@ def main(argv=None, *, config=None):
         if args.command == 'configure-smb':
             from offsite_remote_init import start_configure
             return start_configure(cfg, args)
+        if args.command == 'schedule-ready':
+            from offsite_schedule import tick
+            return tick(cfg)
         locks = admit(cfg, prepare=args.command == 'prepare-disk')
         try:
+            if args.command == 'scheduled':
+                from offsite_schedule import tick
+                return tick(cfg, locks)
             return mutate(cfg, args, Commands(cfg, locks))
         finally:
             locks.close_resources()
             if cfg.code_root is not None:
                 discard_snapshot(cfg)
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        if args and args.command in ('schedule-ready', 'scheduled'):
+            print(f'offsite: {args.command} could not record a handled outcome ({type(exc).__name__})',
+                  file=sys.stderr, flush=True)
+            return 1
         print(f'offsite: {exc}', file=sys.stderr, flush=True)
         return 143 if isinstance(exc, Interrupted) else 1
 

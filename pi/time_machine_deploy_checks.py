@@ -18,6 +18,8 @@ TARGET_TESTS = (
     ('pi/tests/storage/test_backup_locks.sh', ('/bin/bash',)),
     ('pi/tests/backup/test_backup_admission.py',
      ('/usr/bin/python3', '-B', '-m', 'unittest')),
+    ('pi/tests/backup/test_offsite_deploy.py',
+     ('/usr/bin/python3', '-B', '-m', 'unittest')),
 )
 SUPPORT_SOURCES = (
     'pi/__init__.py',

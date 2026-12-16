@@ -1,7 +1,8 @@
 # Offsite NAS receiver and remote runs
 
-This is an **on-demand** extension of [the local seed tool](OFFSITE.md). It changes
-neither the four source selections nor the iCloud jobs, their settings, cadence or
+The native REST receiver is an **on-demand** extension of [the local seed tool](OFFSITE.md).
+The [optional automatic schedule](OFFSITE_SCHEDULE.md) is for SMB targets only.
+Neither changes the four source selections nor the iCloud jobs, their settings, cadence or
 uplink permissions. Get the link working and collect run/check/restore evidence
 before deciding those policies. The 5 TB `FORT-MPLS-5TB` is priority 10; a separately
 seeded 14 TB drive uses priority 20. Never deploy this cohort while either local
@@ -212,15 +213,14 @@ collects fresh existing uplink evidence and asks `vanpi-metered admit
 pi.offsite_backup`, checks a running Tailscale client and the configured peer's
 online state and a kernel route through the Pi's `tailscale0`, then repeats during
 and after the operation. Lost/unknown/denied
-admission interrupts the process; there is no automatic retry. Guard polling uses
+admission interrupts the process; manual commands do not retry. Guard polling uses
 the existing five-second cadence plus bounded collector/CLI execution time, not
 a promise of instantaneous cost cancellation. The immediate drive fence is
 server-side and does not depend on this cadence.
 
-The existing **exclusive legacy fd 9 lock** remains the whole-run admission fence,
-including checks/restore tests; it already excludes both cloud-upload-slot holders
-and other backups. No second slot is acquired, no lock ordering is inverted, and
-no runtime backup lock file is invented. Ignition, exact source mounts, no-cache,
+Remote operations hold `job-offsite` and the cloud upload slot. The legacy lock
+is shared only for the frozen code copy; see [Locks](OFFSITE.md#locks).
+Ignition, exact source mounts, no-cache,
 Samba drain/zero handles/final image inventory and local cleanup remain unchanged.
 The remote target is never locally mounted or unmounted. Plain local `backup` and
 `check` still work without NAS config, Tailscale or remote permission tools.
@@ -235,8 +235,8 @@ sudo /home/pi/scripts/backup/offsite_backup.sh status
 ```
 
 Use the local runbook's transient systemd-run wrapper for long operations and its
-Time Machine release procedure before `--only time-machine`. No new daemon or
-backup timer is installed. `status.json` saves duration, overall/per-source result,
+Time Machine release procedure before `--only time-machine`. These commands do
+not enable a timer. `status.json` saves duration, overall/per-source result,
 full source and receipt IDs, and per-source `logical_bytes_processed` versus
 `newly_added_packed_bytes` from restic's summary. Packed bytes exclude already
 present deduplicated data and are **not measured wire bytes** (HTTP/encryption and

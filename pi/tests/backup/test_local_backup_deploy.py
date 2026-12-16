@@ -9,7 +9,48 @@ import sys
 import unittest
 
 from pi.tests.backup.deploy_fixtures import (DeploymentFixture, DeploymentTestCase, HELPER,
-                                             POLICIES_WITH_HASHES, REGISTRY_SOURCE, digest)
+                                             POLICIES_WITH_HASHES, REGISTRY_SOURCE, SYSTEMCTL_SHIM, digest)
+
+
+class TimerDiscoveryTests(DeploymentTestCase):
+    def setUp(self):
+        super().setUp()
+        self.units = self.root / 'etc/systemd/system'
+        self.units.mkdir(parents=True)
+        systemctl = self.root / 'systemctl'
+        systemctl.write_text(SYSTEMCTL_SHIM)
+        systemctl.chmod(0o700)
+        self.env.update(LOCAL_BACKUP_SUDO='', LOCAL_BACKUP_SYSTEMCTL=str(systemctl),
+                        LOCAL_BACKUP_ROOT=str(self.root), TEST_ROOT=str(self.root))
+
+    def timers(self, **options):
+        self.env.update(options)
+        return self.shell('local_backup_record_timers; printf "%s\\n" "${LOCAL_BACKUP_ACTIVE_TIMERS[@]}"')
+
+    def test_first_install_preserves_only_active_cloud_timers(self):
+        selected = 'vanpi-icloud-backup.timer vanpi-time-machine-icloud.timer'
+        for status in ('0', '4'):
+            result = self.timers(TEST_ACTIVE_TIMERS=selected, TEST_OFFSITE_STATUS=status)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), selected.split())
+        self.assertFalse((self.root / 'events').exists())
+
+    def test_missing_units_must_be_proven_absent_without_a_dangling_enablement(self):
+        self.assertNotEqual(self.timers(TEST_OFFSITE_STATUS='1').returncode, 0)
+        self.assertNotEqual(self.timers(TEST_OFFSITE_STATUS='0', TEST_OFFSITE_LOAD='loaded').returncode, 0)
+        wants = self.units / 'timers.target.wants'
+        wants.mkdir()
+        (wants / 'vanpi-offsite-auto.timer').symlink_to('../vanpi-offsite-auto.timer')
+        self.assertNotEqual(self.timers(TEST_OFFSITE_LOAD='not-found').returncode, 0)
+        self.assertFalse((self.root / 'events').exists())
+
+    def test_opt_in_timer_is_tracked_only_when_active(self):
+        for suffix in ('timer', 'service'):
+            (self.units / ('vanpi-offsite-auto.' + suffix)).touch()
+        for active in ('vanpi-icloud-backup.timer vanpi-offsite-auto.timer', 'vanpi-icloud-backup.timer'):
+            result = self.timers(TEST_ACTIVE_TIMERS=active)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), active.split())
 
 
 class DeploymentPlanTests(DeploymentTestCase):
@@ -40,7 +81,15 @@ class DeploymentPlanTests(DeploymentTestCase):
                     ('offsite_locks.py', 'offsite_backup.py'),
                     ('offsite_snapshot.py', 'offsite_backup.sh'),
                     ('offsite_mounts.sh', 'offsite_backup.sh'),
+                    ('offsite_config.py', 'offsite_schedule_state.py'),
+                    ('offsite_schedule_state.py', 'offsite_watchdog.py'),
+                    ('offsite_watchdog.py', 'backup_watchdog.sh'),
+                    ('offsite_unlimited.py', 'offsite_remote.py'),
+                    ('offsite_schedule.py', 'offsite_backup.py'),
                     ('offsite_backup.py', 'offsite_backup.sh'),
+                    ('offsite_backup.sh', 'offsite_ready.sh'),
+                    ('offsite_ready.sh', 'vanpi-offsite-auto.service'),
+                    ('vanpi-offsite-auto.service', 'vanpi-offsite-auto.timer'),
                     ('disk_policy.py', 'icloud_backup.py')]:
                 names = [Path(name).name for name in sources]
                 self.assertLess(names.index(dependency), names.index(consumer))

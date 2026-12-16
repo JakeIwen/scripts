@@ -22,6 +22,7 @@ class Backup:
         self.repo, self.cfg, self.commands = repo, repo.cfg, repo.commands
         self.sources = {name: self.cfg.sources()[name] for name in selected}
         self.locks = self.commands.locks
+        self.schedule_guard = self.commands.schedule_guard
         self.target_owned = False
         self.target_verified = False
         self.deferred_releases = []  # labels a stopping phase mounted; cleanup() releases them
@@ -55,12 +56,18 @@ class Backup:
         try:
             event = json.loads(text)
         except ValueError:
-            print(self.repo.redact(text), flush=True)
+            if self.schedule_guard is None:
+                print(self.repo.redact(text), flush=True)
             return
+        if not isinstance(event, dict):
+            raise ValueError('Unexpected restic progress format')
         kind = event.get('message_type')
         if kind == 'summary':
             self.summary = event
         elif kind == 'status':
+            if self.schedule_guard is not None:
+                self.commands.allowed()
+                self.schedule_guard.observe(event)
             done, total = event.get('bytes_done', 0), event.get('total_bytes')
             elapsed = event.get('seconds_elapsed', 0)
             rate = done / elapsed if elapsed > 0 else None
@@ -72,7 +79,8 @@ class Backup:
             self.save()
         elif kind == 'error':
             self.errors.append(event)
-            print(self.repo.redact(text), flush=True)
+            if self.schedule_guard is None:
+                print(self.repo.redact(text), flush=True)
 
     def phase(self, name, source, wait):
         """One source under its own locks: disk shared, then Borg's repository.
@@ -149,6 +157,8 @@ class Backup:
                 '--one-file-system', '--compression', source.compression]
         for exclude in source.excludes:
             args.extend(('--exclude', exclude))
+        if name == 'time-machine' and self.schedule_guard is not None:
+            self.schedule_guard.reserve_capture(self.commands, source.paths[0])
         context = quiesced(self.repo, source.paths[0]) if name == 'time-machine' else nullcontext(None)
         with context as source_guard:
             def guard():
@@ -204,8 +214,9 @@ class Backup:
         return True
 
     def run_sources(self):
+        wait = 0 if self.schedule_guard is not None else None
         deferred = [(name, source) for name, source in self.sources.items()
-                    if not self.run_source(name, source)]
+                    if not self.run_source(name, source, wait=wait)]
         for name, source in deferred:
             self.run_source(name, source, wait=self.cfg.borg_wait)
         self.state['result'] = (Result.OK if all(row['result'] == Result.OK for row in
@@ -251,7 +262,10 @@ class Backup:
                               'default' if self.state['result'] == Result.OK else 'high', cleanup=True)
         except (OSError, RuntimeError) as exc:
             self.state['notification_error'] = str(exc)
-            print('Notification failed: ' + str(exc), flush=True)
+            if self.schedule_guard is None:
+                print('Notification failed: ' + str(exc), flush=True)
+            else:
+                print('Scheduled success recorded; notification failed', flush=True)
 
     def run(self):
         private_directory(self.cfg.state, self.cfg.owner)
@@ -284,7 +298,10 @@ class Backup:
             self.state['target_kind'] = TargetKind.REMOTE if self.remote else TargetKind.LOCAL
             self.state['transport_kind'] = self.repo.transport_kind
             self.state['progress_measure'] = 'logical source bytes, not network throughput'
-            self.notify()
+            # The scheduler publishes a fixed journal result and notifies only after durable success.
+            if self.schedule_guard is None:
+                self.notify()
             self.save()
-        print(json.dumps(self.state, sort_keys=True), flush=True)
+        if self.schedule_guard is None:
+            print(json.dumps(self.state, sort_keys=True), flush=True)
         return 0 if self.state['result'] == Result.OK else (143 if self.state['result'] == Result.INTERRUPTED else 1)

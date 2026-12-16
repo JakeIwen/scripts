@@ -33,7 +33,7 @@ class GateFixture(unittest.TestCase):
         for source in sources:
             destination = self.repo / source
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(REPO / source, destination)
+            shutil.copy2(REPO / source, destination)
         self.env['PYTHONPATH'] = str(self.repo) + ':' + str(self.repo / 'pi/scripts/backup')
         return sources
 
@@ -86,7 +86,8 @@ class GateTests(GateFixture):
         self.assertNotIn('pi/services/vanpi-icloud-backup.service', sources)
         for arguments in [('-m', 'pi.generate_backup_lock_registry', '--check'),
                           ('-m', 'unittest', 'pi.tests.backup.test_time_machine_runtime'),
-                          ('-m', 'unittest', 'pi.tests.backup.test_backup_admission')]:
+                          ('-m', 'unittest', 'pi.tests.backup.test_backup_admission'),
+                          ('-m', 'unittest', 'pi.tests.backup.test_offsite_deploy')]:
             result = subprocess.run([sys.executable, '-B', *arguments], cwd=self.repo,
                                     env=self.env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -237,7 +238,9 @@ else:
 print(('0' * 64 if os.environ.get('FAIL_EVENT') == 'hash' else
        hashlib.sha256(path.read_bytes()).hexdigest()) + '  ' + name)
 ''', python=True)
-        (self.repo / 'pi/backup_local_deploy.sh').write_text('''
+        helper = self.repo / 'pi/backup_local_deploy.sh'
+        # Exercise the real staged unit checks; stub only live operations and Git.
+        helper.write_text((REPO / 'pi/backup_local_deploy.sh').read_text() + '''
 local_backup_previous_hashes() { echo reviewed; }
 local_backup_check_bootstrap() {
   echo bootstrap-check >> "$TEST_ROOT/events"
@@ -266,7 +269,9 @@ local_backup_commit() { echo commit >> "$TEST_ROOT/events"; }
         self.assertIn('schedule:--check', events)
         self.assertIn('bootstrap-check', events)
         self.assertTrue(any(event.startswith('metered:admit ') for event in events))
-        self.assertTrue(any(event.startswith('systemd-analyze:verify ') for event in events))
+        self.assertTrue(any(event.startswith('systemd-analyze:verify ') and
+                            '/verify-offsite/vanpi-offsite-auto.service' in event and
+                            '/verify-offsite/vanpi-offsite-auto.timer' in event for event in events))
         self.assertEqual(sum(event.startswith('testparm:') for event in events), 2)
         self.assertFalse(set(events) & {'begin', 'publish', 'commit', 'schedule:--apply', 'capture-request'})
         self.assertFalse(any(event.startswith(('systemctl:', 'systemd-tmpfiles:')) for event in events))
@@ -323,8 +328,10 @@ local_backup_commit() { echo commit >> "$TEST_ROOT/events"; }
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         events = self.events()
         expected = ['local-suite', 'schedule:--check', 'begin', 'publish',
+                    'systemd-analyze:verify /etc/systemd/system/vanpi-offsite-auto.service',
                     'systemd-tmpfiles:', 'systemctl:daemon-reload', 'commit',
                     'schedule:--apply', 'capture-request', 'systemctl:enable --now']
+        self.assertFalse(any('offsite' in event for event in events if event.startswith('systemctl:enable')))
         indices = [next(index for index, event in enumerate(events) if event.startswith(prefix))
                    for prefix in expected]
         self.assertEqual(indices, sorted(indices))

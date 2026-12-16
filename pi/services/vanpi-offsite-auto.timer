@@ -1,0 +1,13 @@
+[Unit]
+Description=Check for a due offsite backup 15 minutes after each attempt
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+# A failed startup condition may leave no inactive transition to re-arm on.
+# This wakes the same service; its due check still enforces the retry floor.
+OnCalendar=hourly
+Unit=vanpi-offsite-auto.service
+
+[Install]
+WantedBy=timers.target

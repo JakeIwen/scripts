@@ -2,9 +2,10 @@
 
 Seed an encrypted restic repository on a borrowed USB HDD while it is attached to
 vanpi, then move it to a friend's Synology. Local v1 remains independent of the NAS.
-On-demand v2 adds a native append-only receiver and a Tailscale-only `rest:` target;
-see [NAS setup and remote operation](OFFSITE_NAS.md). No automatic schedule,
-retention/prune, or automatic retry is installed. The actual loaner is the **5 TB
+Remote backups use Tailscale with a [shared folder](#shared-folder-target-no-nas-admin)
+or the [native REST receiver](OFFSITE_NAS.md). Only a registered SMB repository
+can opt into the [weekly schedule and automatic retries](OFFSITE_SCHEDULE.md).
+There is no automatic retention or prune. The actual loaner is the **5 TB
 FORT-MPLS-5TB**, priority 10; the later 14 TB drive uses priority 20. Capacity figures
 are nominal, not a fit guarantee. A running seed executes from its own frozen code
 snapshot, so the backup cohort may be deployed forward during it; see
@@ -276,8 +277,9 @@ control never signals the PID in status and never stops another cloud/local job.
 A saved hold means **stop requested**, not proof cleanup has finished.
 
 Resume launches one transient `vanpi-offsite-resume.service` with `KillMode=mixed`,
-using the normal launcher and its `resume-run --remote` worker boundary. No schedule,
-timer, automatic retry, or timed pause is added. The worker must acquire `job-offsite`,
+using the normal launcher and its `resume-run --remote` worker boundary. Resume
+itself creates no timer. The [separate schedule](OFFSITE_SCHEDULE.md) respects
+manual holds and never clears one. The worker must acquire `job-offsite`,
 take its frozen code snapshot and normal resource locks, match the stored repository
 ID and original source selection, and pass fresh remote identity/network admission
 before clearing the hold. A newer pause invalidates a pending resume by revision.

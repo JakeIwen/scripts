@@ -85,15 +85,19 @@ def save_control(cfg, value, **changes):
     return updated
 
 
-def admit_backup(repo, selected):
+def admit_backup(repo, selected, *, expected=None):
     """Called with job-offsite held, before any source work, never for a local seed."""
     with control_lock(repo.cfg):
         previous = read_control(repo.cfg, repo.label)
+        if expected is not None and previous != expected:
+            raise ControlConflict('Remote offsite control changed during scheduled admission')
         if previous is not None and previous['paused']:
             raise ControlConflict('Remote offsite backup is paused; use explicit resume')
         marker = records(repo.cfg)['repos'].get(repo.label)
         if marker is None:
             raise ValueError('Remote target is not a registered seeded repository')
+        if expected is not None and marker['repo_id'] != expected['repo_id']:
+            raise ValueError('The scheduled repository identity changed')
         value = save_control(repo.cfg, {'schema': SCHEMA, 'label': repo.label,
                              'repo_id': marker['repo_id'], 'sources': selected, 'paused': False})
     repo.commands.remote_control = RemoteControlGuard(repo.label, value['revision'])

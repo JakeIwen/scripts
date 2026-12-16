@@ -132,6 +132,14 @@ elif [ "$UNMOUNT_AFTER" != 1 ] && [ ! -f "$IGNITION_FLAG" ]; then
 fi
 [ -f "$IGNITION_FLAG" ] && status+=" (van running, disk checks skipped)"
 
+# Offsite has its own weekly deduplication; do not mix its findings into the
+# existing daily notification. A broken helper itself is a watchdog problem.
+if [[ -n "${BORG_REPO:-}" ]] && ! BORG_REPO="$BORG_REPO" OFFSITE_IGNITION_FLAG="$IGNITION_FLAG" \
+    /usr/bin/python3 -E -B "$backup_script_dir/offsite_watchdog.py" \
+    "${BACKUP_WATCHDOG_NOTIFY:-/home/pi/scripts/ntfy_send.sh}"; then
+  problems+=("offsite schedule watchdog could not complete; check the daily watchdog log")
+fi
+
 echo "[$(date '+%F %T')] $status problems: ${#problems[@]}"
 # The count alone told nobody what the problems were; keep their text in the log.
 for problem in "${problems[@]+"${problems[@]}"}"; do

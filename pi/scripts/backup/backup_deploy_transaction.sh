@@ -12,8 +12,9 @@ LOCAL_BACKUP_SYSTEMCTL=${LOCAL_BACKUP_SYSTEMCTL:-/usr/bin/systemctl}
 LOCAL_BACKUP_ROOT=${LOCAL_BACKUP_ROOT:-}
 LOCAL_BACKUP_PI_OWNER=${LOCAL_BACKUP_PI_OWNER:-pi:pi}
 LOCAL_BACKUP_ROOT_OWNER=${LOCAL_BACKUP_ROOT_OWNER:-root:root}
+LOCAL_BACKUP_OFFSITE=vanpi-offsite-auto
 LOCAL_BACKUP_TIMERS=(vanpi-icloud-backup.timer vanpi-time-machine-icloud.timer
-  vanpi-icloud-backup-resume.timer vanpi-time-machine-icloud-resume.timer)
+  vanpi-icloud-backup-resume.timer vanpi-time-machine-icloud-resume.timer "$LOCAL_BACKUP_OFFSITE.timer")
 LOCAL_BACKUP_PROC_LOCKS=${LOCAL_BACKUP_PROC_LOCKS:-/proc/locks}
 LOCAL_BACKUP_STAGED_REGISTRY=pi/scripts/backup/backup_lock_registry.sh
 LOCAL_BACKUP_SYNC=${LOCAL_BACKUP_SYNC:-/usr/bin/sync}

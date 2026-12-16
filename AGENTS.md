@@ -48,6 +48,7 @@ compare it with this checkout. Deployed files may differ from the repository.
 | `pi/scripts/system_event_monitor.py` | system-event-monitor, crash-capture and network-recorder consumers | `pi/scripts/system_monitor/` plus the stable shim |
 | `pi/sync_scripts.sh` | Mac non-backup broad sync | `pi/backup_sync_client.py`, `pi/scripts/update_services.sh`, `pi/scripts/backup/backup_deploy_sync.py` |
 | `pi/scripts/backup/` | backup units, timers, cron and scoped deployers | the feature folder and `pi/backup_local_deploy.sh` |
+| `pi/scripts/backup/offsite_ready.sh` and `offsite_backup.sh scheduled --remote` | `vanpi-offsite-auto.service` from the opt-in timer | `pi/scripts/backup/offsite_schedule.py`; [operations](pi/docs/backup/OFFSITE_SCHEDULE.md) |
 | `pi/scripts/backup/offsite_backup.sh` (`pause` / `resume --remote`) | van-dashboard guarded backup controls and root CLI | `pi/scripts/backup/offsite_control.py`; revisions from `dashboard` |
 | `/usr/local/lib/vanpi-backup-deploy/recover` | independent root cron `/etc/cron.d/vanpi-backup-deploy` | `pi/backup_deploy_bootstrap.py` and `pi/scripts/backup/backup_bootstrap_*.py`; outside cohort rollback |
 | `pi/scripts/smart_watch.sh` | `vanpi-smart-watch.timer`; alerts on the `NTFY_WARNING_URL` topic | the script; see `pi/docs/monitoring/SMART.md` |
@@ -1279,7 +1280,7 @@ compare it with this checkout. Deployed files may differ from the repository.
   against temporary source/live directories and a fixture Git repository.
   `pi/time_machine_deploy_checks.py` is the Time Machine deployer's Python 3.9+
   target-test/source manifest: `--files` combines its check dependencies with
-  `local_backup_sources tm`; `--run` runs the four isolated Linux target commands
+  `local_backup_sources tm`; `--run` runs the isolated Linux target commands
   at most three at a time, without caching. `deploy_time_machine_icloud.sh --check`
   stages and checks only; it exits before the deployment fence or activation.
   `pi/tests/backup/test_time_machine_deploy_checks.py` exercises those public CLIs
@@ -1845,7 +1846,13 @@ The active design is represented by:
   `offsite_availability.py` reads bounded local Tailscale/route evidence for the dashboard;
   it never contacts the receiver and never claims an online peer proves a mounted target.
   Both modules ship in the targeted cohort and frozen closure; provider deploy precedes dashboard.
-  `install_restic.sh` pins restic 0.19.1. No schedule or automatic retry is installed.
+  `install_restic.sh` pins restic 0.19.1. The optional SMB timer uses
+  `offsite_schedule.py` for readiness and one fresh attempt, never automatic
+  resume of a held plan. `offsite_schedule_state.py` owns the private opt-in
+  and per-repository progress. `offsite_unlimited.py` adds strict uplink
+  checks for scheduled targets; neither a temporary approval nor Tailscale
+  reachability replaces them. `offsite_watchdog.py` checks the timer and
+  overdue sources independently. See [scheduling](pi/docs/backup/OFFSITE_SCHEDULE.md).
   `remote.json` has a `kind` (`rest` default, `smb`). `offsite_smb.py` owns the smb
   runtime (repository string, rclone options and environment, obscure, version check,
   reaper); `offsite_remote_init.py` owns `configure-smb` (it reads the password
@@ -1937,7 +1944,8 @@ the staged `pi/scripts/backup/backup_locks.sh`; once the stage is gone, source
 the transaction's `recovery/` copies of `backup_deploy_transaction.sh` and
 `backup_locks.sh` instead. Validate and open the existing
 legacy inode with `backup_lock_open`, acquire its exclusive
-flock and stop the four cloud timers. Set `LOCAL_BACKUP_TXN` to the saved
+flock and stop the four cloud timers and any active offsite timer. Set
+`LOCAL_BACKUP_TXN` to the saved
 transaction directory and `LOCAL_BACKUP_TEMP_ID` to your shell's PID, initialize
 `LOCAL_BACKUP_TEMPORARIES=()`, and load the reviewed manifest records into
 `LOCAL_BACKUP_PUBLISHED`. `local_backup_rollback` restores those

@@ -208,20 +208,48 @@ def probe_ssh_args(target, identity=None, *, as_pi=False):
                        '-o', 'ControlPath=' + str(directory / '%C'), args[-1]]
 
 
-def collect(command=run_probe_command, wall_clock=time.time):
-    # Backup admission needs fresh routing/association evidence, not dashboard
-    # radio statistics or a reachability ping to an unused antenna.
-    as_pi = os.geteuid() == 0
+def local_routes(command, wall_clock, decode):
     evidence = {'checked_at': wall_clock(), 'ubnt': {}}
     route = command(['/usr/bin/ip', '-j', '-4', 'route', 'get', '1.1.1.1'], timeout=5)
     route.check_returncode()
-    routes = json.loads(route.stdout)
-    if len(routes) != 1:
+    routes = decode(route.stdout)
+    if not isinstance(routes, list) or len(routes) != 1 or not isinstance(routes[0], dict):
         raise ValueError('ambiguous local route')
     evidence['local_route'] = routes[0]
     ipv6 = command(['/usr/bin/ip', '-j', '-6', 'route', 'show', 'default'], timeout=5)
     ipv6.check_returncode()
-    evidence['ipv6_defaults'] = json.loads(ipv6.stdout)
+    evidence['ipv6_defaults'] = decode(ipv6.stdout)
+    return evidence
+
+
+def collect_offsite(flag, command=run_probe_command, wall_clock=time.time):
+    # The second phase is requested only after admission, pin, peer and route
+    # checks pass, and only when wan is up despite mwan3 reporting it offline.
+    import offsite_unlimited as strict
+    if os.geteuid() != 0:
+        raise ValueError('offsite probes require the transfer identity')
+    if flag == strict.ANTENNA_FLAG:
+        antenna = ssh_evidence_command(command, True, 'ath0 ')
+        result, _ = connectivity_status.collect_ubnt_association(
+            antenna, probe_ssh_args(connectivity_status.UBNT_TARGET, antenna_identity(True), as_pi=True))
+        result.check_returncode()
+        return strict.antenna_evidence(result.stdout)
+    if flag != strict.ROUTER_FLAG:
+        raise ValueError('unknown probe')
+    evidence = local_routes(command, wall_clock, strict.strict_json)
+    router = ssh_evidence_command(command, True, strict.HEADER)
+    result = router(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=True)
+                    + [strict.ROUTER_QUERY], timeout=10)
+    result.check_returncode()
+    evidence.update(strict.router_evidence(result.stdout, connectivity_status.MAC_ADDRESS))
+    return evidence
+
+
+def collect(command=run_probe_command, wall_clock=time.time):
+    # Backup admission needs fresh routing/association evidence, not dashboard
+    # radio statistics or a reachability ping to an unused antenna.
+    as_pi = os.geteuid() == 0
+    evidence = local_routes(command, wall_clock, json.loads)
     router_command = ssh_evidence_command(command, as_pi, '__VAN_DASH_DEFAULT_POLICY__=')
     query = router_command(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=as_pi)
                            + [ROUTER_ROUTES + '\n' + ROUTER_IDENTITIES], timeout=10)
@@ -265,8 +293,10 @@ def collect(command=run_probe_command, wall_clock=time.time):
 
 if __name__ == '__main__':
     try:
-        print(json.dumps(collect()))
-    except (OSError, ValueError, subprocess.SubprocessError):
+        if len(sys.argv) > 2:
+            raise ValueError('unknown probe')
+        print(json.dumps(collect() if len(sys.argv) == 1 else collect_offsite(sys.argv[1])))
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError, subprocess.SubprocessError):
         # Do not expose credentials, SSH output, SSIDs, or HTTP URLs in job logs.
         print(json.dumps({'error': 'uplink inspection failed', 'checked_at': time.time()}))
         sys.exit(1)

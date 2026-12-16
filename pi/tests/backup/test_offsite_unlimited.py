@@ -1,0 +1,350 @@
+"""Protects sampled unlimited-only admission, not packet enforcement or real hardware.
+
+A malformed row, usable standby or policy override must not let a repository
+command run or continue, even if other probes would say it was safe.
+"""
+from copy import deepcopy
+import json
+import os
+import subprocess
+import time
+from typing import Callable, Optional
+import unittest
+from unittest.mock import patch
+
+import icloud_uplink
+from offsite_config import REMOTE_CONSUMER
+from offsite_remote import RemoteRepository
+from offsite_repository import CommandFailed, Commands, Interrupted, durable_json, records
+from offsite_schedule_state import SCHEDULE
+from offsite_unlimited import ANTENNA_FLAG, ROUTER_FLAG
+from pi.tests.backup.offsite_remote_fixtures import SECRET, SmbFixture
+from shared.metered.admission import cloud_permits
+from shared.metered.config import first_run_config
+from shared.metered.records import HostPolicy
+
+PIN = 'private-test-pin'
+SENSITIVE = 'private-probe-data'
+ROUTER = '''__OFFSITE_ROUTER__
+balanced
+unreachable
+mwan3.default_rule_v4=rule
+__POLICIES__
+Current ipv4 policies:
+balanced:
+ clientwan (100%)
+wan_only:
+ unreachable
+
+Current ipv6 policies:
+balanced:
+ unreachable
+__INTERFACES__
+Interface status:
+ interface wan is offline 00h:00m:00s, uptime 94h:02m:31s and tracking is active
+ interface clientwan is online and tracking is active (online 07h:37m:37s, uptime 11h:02m:34s)
+ interface lifiwan is offline and tracking is paused
+__DEVICES__
+network.interface.lan
+network.interface.clientwan
+network.interface.wan
+network.interface.lifiwan
+network.interface.starwan
+network.interface.loopback
+__STATES__
+wan {"up":true}
+lifiwan {"up":false}
+starwan {"up":false}
+clientwan {"up":true,"l3_device":"sta0"}
+RADIO sta0 {"ssid":"private-test-pin","mode":"Client","bssid":"02:00:00:00:00:01"}
+'''
+ANTENNA = '''ath0 IEEE 802.11ng ESSID:"other-network"
+ Mode:Managed Frequency:2.424 GHz Access Point: Not-Associated
+ Bit Rate:0 kb/s
+'''
+
+
+class Probes:
+    """Inject completed ip/ssh results below both CLI phases, not a canned verdict."""
+    def __init__(self):
+        self.router, self.antenna = ROUTER, ANTENNA
+        self.calls = []
+        self.failed: Optional[str] = None
+        self.ipv6 = '[]'
+        self.ipv4 = json.dumps([dict(dev='eth0', gateway=first_run_config().home_network.gateway,
+                                     prefsrc='192.168.1.42')])
+
+    def command(self, args, timeout):
+        if args[0] == '/usr/bin/ip':
+            name = 'ipv6' if '-6' in args else 'ipv4'
+        else:
+            name = 'antenna' if args[-1] == '/sbin/iwconfig ath0' else 'router'
+        self.calls.append((name, timeout, args))
+        return subprocess.CompletedProcess(args, int(name == self.failed), getattr(self, name), '')
+
+    def collect(self, flag=ROUTER_FLAG) -> dict:
+        with patch('icloud_uplink.os.geteuid', return_value=0):
+            return icloud_uplink.collect_offsite(flag, self.command)
+
+
+class CollectorTests(unittest.TestCase):
+    def test_real_metering_accepts_the_normalized_evidence_and_only_ssh_is_delegated(self):
+        probes = Probes()
+        value = probes.collect()
+        self.assertEqual(cloud_permits(value, first_run_config(), HostPolicy(), None, time.time(),
+                                       REMOTE_CONSUMER), (True, 'unmetered'))
+        self.assertEqual(probes.collect(ANTENNA_FLAG), {'unassociated': True})
+        self.assertEqual([(name, timeout) for name, timeout, _ in probes.calls],
+                         [('ipv4', 5), ('ipv6', 5), ('router', 10), ('antenna', 8)])
+        for name, _, args in probes.calls:
+            if name in ('router', 'antenna'):
+                self.assertEqual(args[:7], ['/usr/sbin/runuser', '-u', 'pi', '--', '/usr/bin/ssh', '-S', 'none'])
+            else:
+                self.assertEqual(args[0], '/usr/bin/ip')
+
+    def test_disabled_standby_requires_ubus_down_and_a_recognized_status_mask(self):
+        probes = Probes()
+        wan_offline = 'wan is offline 00h:00m:00s, uptime 94h:02m:31s and tracking is active'
+        probes.router = ROUTER.replace('lifiwan is offline and tracking is paused',
+                                       'lifiwan is disabled and tracking is paused (31)')
+        probes.router = probes.router.replace(wan_offline, 'wan is offline and tracking is active (1)')
+        self.assertTrue(probes.collect()['offsite']['wan_up'])
+        probes.router = probes.router.replace('wan is offline and tracking is active (1)',
+                                               'wan is disabled and tracking is paused (31)')
+        with self.assertRaises(ValueError):
+            probes.collect()
+        probes.router = probes.router.replace('wan {"up":true}', 'wan {"up":false}')
+        self.assertFalse(probes.collect()['offsite']['wan_up'])
+        for mask in ('0', '32', 'bad'):
+            with self.subTest(mask=mask), self.assertRaises(ValueError):
+                with patch.object(probes, 'router', probes.router.replace('(31)', f'({mask})')):
+                    probes.collect()
+
+    def test_nonzero_probe_even_with_a_plausible_report_is_never_evidence(self):
+        probes = Probes()
+        for failed in ('ipv4', 'ipv6', 'router', 'antenna'):
+            probes.failed = failed
+            with self.subTest(failed=failed), self.assertRaises(subprocess.CalledProcessError):
+                probes.collect(ANTENNA_FLAG if failed == 'antenna' else ROUTER_FLAG)
+
+    def test_unknown_skipped_or_duplicate_rows_and_inconsistent_routes_refuse(self):
+        probes = Probes()
+        for old, new in (
+            ('mwan3.default_rule_v4=rule', 'mwan3.custom=rule\nmwan3.default_rule_v4=rule'),
+            ('unreachable', 'default'), ('balanced\n', 'other\n'),
+            ('clientwan (100%)', 'clientwan (100%)\n wan (0%)'),
+            ('clientwan (100%)', 'clientwan (100%)\n alternate (100%)'),
+            ('clientwan (100%)', 'clientwan (100%)\n malformed'),
+            ('clientwan (100%)', 'clientwan (99.999%)'), ('clientwan (100%)', 'clientwan (100.01%)'),
+            ('clientwan (100%)', 'clientwan (100%)\nbalanced:\n clientwan (100%)'),
+            ('Current ipv6 policies:', ''), ('Current ipv6 policies:', 'other:\n nonsense\nCurrent ipv6 policies:'),
+            ('lifiwan is offline', 'lifiwan is unknown'), ('wan is offline', 'wan is online'),
+            ('clientwan is online', 'clientwan is connecting'),
+            ('interface lifiwan is offline and tracking is paused', ''),
+            ('Interface status:', 'Interface status:\n interface other is offline and tracking is paused'),
+            ('Interface status:', 'Interface status:\n interface wan is offline and tracking is paused'),
+            ('network.interface.lan', 'network.interface.extra\nnetwork.interface.lan'),
+            ('network.interface.lan', 'network.interface.wan'), ('network.interface.starwan', ''),
+            ('lifiwan {"up":false}', 'lifiwan {"up":true}'), ('starwan {"up":false}', 'starwan {}'),
+            ('starwan {"up":false}', 'starwan {"up":true,"up":false}'),
+            ('wan {"up":true}', 'wan {"up":0}'), ('clientwan {"up":true', 'clientwan {"up":"true"'),
+            ('RADIO sta0', 'RADIO sta1'), ('"Client"', '"AP"'), ('02:00:00:00:00:01', '00:00:00:00:00:00'),
+            (PIN, '�'), ('"ssid":', '"ssid":"hidden","ssid":'),
+        ):
+            probes.router = ROUTER.replace(old, new, 1)
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                probes.collect()
+
+    def test_only_explicit_unassociated_driver_field_is_positive_evidence(self):
+        probes = Probes()
+        probes.antenna = ANTENNA.replace('Not-Associated', '00:00:00:00:00:00')
+        self.assertTrue(probes.collect(ANTENNA_FLAG)['unassociated'])
+        for invalid in ('', 'ath0 ESSID:"Access Point: Not-Associated"',
+                        ANTENNA.replace('Not-Associated', '00:11:22:33:44:55'),
+                        ANTENNA.replace('Not-Associated', ''), ANTENNA.replace('Not-Associated', 'unknown'),
+                        ANTENNA + ' Access Point: 02:00:00:00:00:01\n'):
+            probes.antenna = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                probes.collect(ANTENNA_FLAG)
+
+
+class GuardCommands(Commands):
+    """The normal stop and repository guards run; no probe can leave this fixture."""
+    def __init__(self, fixture):
+        super().__init__(fixture.cfg, fixture.locks())
+        self.probes = Probes()
+        self.calls = []
+        self.restic = []
+        self.label = fixture.label
+        self.during: Optional[Callable] = None
+        self.after_probe: Optional[Callable] = None
+        self.address = fixture.transport['address']
+        self.policy = {'config': first_run_config().as_dict(), 'policy': HostPolicy().as_dict()}
+        self.admit = {'allowed': True, 'reason': 'unmetered'}
+        self.peer = {'Online': True, 'TailscaleIPs': [self.address]}
+        self.route = [{'dev': 'tailscale0', 'dst': self.address}]
+        self.fail_status = False
+
+    def run(self, name, *args, **kwargs):
+        self.calls.append((name, args))
+        if name == 'uplink':
+            try:
+                result = self.probes.collect(*args)
+            except (ValueError, subprocess.SubprocessError):
+                raise CommandFailed(SENSITIVE, SENSITIVE) from None
+            if self.after_probe:
+                self.after_probe(result)
+            return json.dumps(result)
+        if name == 'metered' and args == ('admit', REMOTE_CONSUMER):
+            json.loads(kwargs['input_text'])
+            return json.dumps(self.admit)
+        if name == 'metered' and args == ('status', '--json'):
+            if self.fail_status:
+                raise CommandFailed(SENSITIVE, SENSITIVE)
+            return json.dumps(self.policy)
+        if name == 'tailscale':
+            return json.dumps({'BackendState': 'Running', 'Self': {'Online': True}, 'Peer': {'nas': self.peer}})
+        if name == 'route':
+            return json.dumps(self.route)
+        if name == 'restic':
+            self.restic.append(args)
+            if self.during:
+                self.during()
+                kwargs['guard']()
+            return json.dumps({'id': records(self.cfg)['repos'][self.label]['repo_id']})
+        raise AssertionError(name)
+
+
+class GuardTests(unittest.TestCase):
+    def setUp(self):
+        self.f = SmbFixture()
+        self.addCleanup(self.f.close)
+        result = self.f.prepare_replayed()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.enterContext(patch.dict(os.environ, self.f.env))
+        self.commands = GuardCommands(self.f)
+        self.repo = RemoteRepository(self.f.cfg, self.commands, self.f.label)
+        self.schedule = dict(schema=1, label=self.f.label, enabled=True, enabled_at=int(time.time()),
+                             repo_id=records(self.f.cfg)['repos'][self.f.label]['repo_id'], ssid=PIN)
+        self.opt_in = self.f.cfg.state / SCHEDULE
+        durable_json(self.opt_in, self.schedule)
+        self.repo.require_unlimited(self.schedule)
+
+    def assert_refused(self):
+        with self.assertRaises(Interrupted) as caught:
+            self.repo.verify()
+        self.assertFalse(self.commands.restic)
+        for private in (PIN, SENSITIVE, self.commands.address, self.f.transport['password']):
+            self.assertNotIn(private, str(caught.exception))
+
+    def test_advisory_contacts_no_repository_and_every_guard_probes_afresh(self):
+        self.repo.network_guard()
+        self.assertFalse(self.commands.restic)
+        self.repo.verify()
+        self.assertTrue(self.repo.verified)
+        self.assertEqual(len(self.commands.restic), 1)
+        self.assertEqual([name for name, _, _ in self.commands.probes.calls],
+                         ['ipv4', 'ipv6', 'router', 'antenna'] * 3)
+        self.assertEqual(self.commands.calls.count(('metered', ('admit', REMOTE_CONSUMER))), 3)
+        self.assertEqual(self.commands.calls.count(('metered', ('status', '--json'))), 3)
+        self.commands.probes.router = ROUTER.replace('wan {"up":true}', 'wan {"up":false}')
+        self.repo.network_guard()
+        self.assertEqual(self.commands.probes.calls[-1][0], 'router')
+
+    def test_status_schema_override_and_approval_failures_never_get_to_antenna_or_child(self):
+        c = self.commands
+        pristine = deepcopy(c.policy)
+        for section, field, value in (
+            ('config', 'schema', True), ('policy', 'schema', 2), ('config', 'metered_ssids', [PIN]),
+            ('config', 'metered_ssids', [SENSITIVE, 1]), ('config', 'metered_ssids', None),
+            ('policy', 'mode', {'value': 'unmetered'}), ('policy', 'mode', {'value': 'metered'}),
+            ('policy', 'mode', 'auto'), ('policy', 'exempt', [REMOTE_CONSUMER]),
+            ('policy', 'approvals', {REMOTE_CONSUMER: {}}), ('policy', 'approvals', []),
+            ('policy', 'exempt', {}), ('config', 'home_network', {'gateway': '192.168.1.1'}),
+        ):
+            with self.subTest(section=section, field=field, value=value):
+                c.policy = deepcopy(pristine)
+                c.policy[section][field] = value
+                self.assert_refused()
+        c.policy = pristine
+        c.fail_status = True
+        self.assert_refused()
+        c.fail_status = False
+        for verdict in ({'allowed': False, 'reason': SENSITIVE}, {'allowed': True, 'reason': 'temporary approval'},
+                        {'allowed': True}, {'allowed': 1, 'reason': 'unmetered'}):
+            c.admit = verdict
+            self.assert_refused()
+        self.assertNotIn('antenna', [name for name, _, _ in c.probes.calls])
+
+    def test_wrong_pin_incomplete_collector_and_ambiguous_peer_do_not_trigger_antenna(self):
+        c = self.commands
+        c.probes.router = ROUTER.replace(PIN, SENSITIVE)
+        self.assert_refused()
+        c.probes.router = ROUTER
+        for corrupt in (lambda e: e.pop('offsite'), lambda e: e.update(checked_at=time.time() - 31),
+                        lambda e: e.update(checked_at=time.time() + 31), lambda e: e.update(ipv6_defaults=[{}]),
+                        lambda e: e['wireless_uplinks'].update(unknown={}),
+                        lambda e: e['router']['route_members'].append({'name': 'wan', 'percent': 1})):
+            c.after_probe = corrupt
+            self.assert_refused()
+        c.after_probe = None
+        for bad in (c.address, [c.address, c.address], [c.address, 1], []):
+            c.peer['TailscaleIPs'] = bad
+            self.assert_refused()
+        c.peer['TailscaleIPs'] = [c.address]
+        c.route[0]['dst'] = '100.64.0.99'
+        self.assert_refused()
+        self.assertNotIn('antenna', [name for name, _, _ in c.probes.calls])
+
+    def test_staleness_is_checked_after_the_last_probe_even_if_wall_clock_is_corrected(self):
+        clock = [1.0]
+        def slow_antenna(result):
+            if 'unassociated' in result:
+                clock[0] += 31
+        self.commands.after_probe = slow_antenna
+        with patch('offsite_unlimited.time.monotonic', side_effect=lambda: clock[0]):
+            self.assert_refused()
+        self.assertEqual(self.commands.probes.calls[-1][0], 'antenna')
+
+    def test_standby_missing_or_associated_and_mid_command_changes_refuse(self):
+        c = self.commands
+        c.probes.failed = 'antenna'
+        self.assert_refused()
+        c.probes.failed = None
+        c.probes.antenna = ANTENNA.replace('Not-Associated', '02:00:00:00:00:02')
+        self.assert_refused()
+        c.probes.antenna = ANTENNA
+        self.repo.verify()
+        c.during = lambda: setattr(c.probes, 'router', ROUTER.replace(PIN, SENSITIVE))
+        with self.assertRaisesRegex(Interrupted, 'after-identity-verification'):
+            self.repo.restic('backup')
+        self.assertEqual(len(c.restic), 2)
+
+    def test_registration_or_opt_in_change_refuses_even_when_probe_started_eligible(self):
+        for changes in ({'ssid': SENSITIVE}, {'repo_id': 'e' * 64}, {'enabled': False}):
+            durable_json(self.opt_in, {**self.schedule, **changes})
+            self.assert_refused()
+        self.opt_in.unlink()
+        self.assert_refused()
+        self.assertFalse(self.commands.calls)
+        durable_json(self.opt_in, self.schedule)
+        def disable(result):
+            if 'unassociated' in result:
+                durable_json(self.opt_in, {**self.schedule, 'enabled': False})
+        self.commands.after_probe = disable
+        self.assert_refused()
+        self.assertEqual(self.commands.probes.calls[-1][0], 'antenna')
+
+    def test_matching_schedule_and_registration_are_both_required_on_smb(self):
+        wrong = {**self.schedule, 'repo_id': 'c' * 64}
+        durable_json(self.opt_in, wrong)
+        self.repo = RemoteRepository(self.f.cfg, self.commands, self.f.label)
+        self.repo.require_unlimited(wrong)
+        self.assert_refused()
+        durable_json(self.opt_in, self.schedule)
+        self.f.write_transport({'schema': 1, 'address': self.commands.address, 'port': 8088,
+                                'transport_password': SECRET})
+        self.repo = RemoteRepository(self.f.cfg, self.commands, self.f.label)
+        self.repo.require_unlimited(self.schedule)
+        self.assert_refused()
+        self.assertFalse(self.commands.calls)
