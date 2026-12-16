@@ -14,12 +14,14 @@ from pi.tests.backup.offsite_schedule_fixtures import ScheduledCase
 
 
 class ScheduleStateTests(ScheduledCase):
-    def test_failure_backoff_saturates_across_sources_and_clean_receipt_resets_it(self):
+    def test_network_retries_same_source_twice_then_rotates_with_unchanged_backoff(self):
         self.probes.peer['Online'] = False
-        for index, delay in enumerate((1800, 3600, 7200, 14400, 14400)):
+        attempts = (('exfat512', 1800), ('exfat512', 3600), ('exfat512', 7200),
+                    ('borg', 14400), (TIME_MACHINE, 14400))
+        for index, (name, delay) in enumerate(attempts):
             self.tick()
             progress = self.progress()
-            name = ('exfat512', 'borg', TIME_MACHINE, 'movingparts', 'exfat512')[index]
+            self.assertEqual(progress['last_reason'], state.Reason.NETWORK)
             self.assertEqual(self.control()['sources'], [name])
             self.assertEqual(progress['sources'][name]['attempt'], self.clock.time())
             self.assertEqual(progress['failures'], min(index + 1, 4))
@@ -31,10 +33,58 @@ class ScheduleStateTests(ScheduledCase):
             self.clock.advance(1)
         self.probes.peer['Online'] = True
         self.tick()
-        self.assertEqual(self.control()['sources'], ['borg'])
+        self.assertEqual(self.control()['sources'], ['movingparts'])
         self.assertEqual(self.progress()['failures'], 0)
         self.assertEqual(self.progress()['next_at'], self.clock.time() + 900)
         self.assertEqual(len(self.named('notify')), 1)
+
+    def test_only_network_and_stalled_promote_the_latest_due_source(self):
+        progress = self.progress()
+        now = self.clock.time()
+        progress['next_at'] = now
+        progress['sources']['borg']['attempt'] = now - 1
+        ordinary = ['exfat512', TIME_MACHINE, 'movingparts', 'borg']
+        for failures in range(5):
+            for reason in state.Reason:
+                with self.subTest(failures=failures, reason=reason):
+                    progress.update(failures=failures, last_reason=reason)
+                    sticky = failures in (1, 2) and reason in (state.Reason.NETWORK, state.Reason.STALLED)
+                    self.assertEqual(state.due_sources(progress, now), ['borg', *ordinary[:-1]] if sticky else ordinary)
+
+    def test_sticky_retry_does_not_guess_across_ties_or_promote_time_machine_or_non_due_sources(self):
+        progress = self.progress()
+        now = self.clock.time()
+        progress.update(failures=1, next_at=now, last_reason=state.Reason.NETWORK)
+        progress['sources']['borg']['attempt'] = now - 1
+        progress['sources'][TIME_MACHINE]['attempt'] = now - 1
+        ordinary = ['exfat512', 'movingparts', 'borg', TIME_MACHINE]
+        self.assertEqual(state.due_sources(progress, now), ordinary)
+        progress['sources'][TIME_MACHINE]['attempt'] = now
+        self.assertEqual(state.due_sources(progress, now), ordinary)
+        progress['sources'][TIME_MACHINE]['attempt'] = None
+        progress['sources']['movingparts'].update(attempt=now, last_ok=now, receipt='d' * 64)
+        self.assertEqual(state.due_sources(progress, now), ['exfat512', TIME_MACHINE, 'borg'])
+
+    def test_legacy_ledger_round_trips_and_retry_writes_only_legacy_fields_and_reasons(self):
+        now = self.clock.time()
+        empty = {'last_ok': None, 'receipt': None, 'attempt': None, 'retry_at': 0, 'tm_deadlines': 0}
+        legacy = {'schema': 1, 'repo_id': self.opt['repo_id'], 'failures': 1,
+                  'next_at': now, 'last_reason': 'network-refused', 'sources': {
+                      'exfat512': empty.copy(), 'borg': {**empty, 'attempt': now - 1800},
+                      'time-machine': empty.copy(), 'movingparts': empty.copy(),
+                  }}
+        durable_json(self.ledger, legacy)
+        before = self.ledger.read_bytes()
+        loaded = state.load_progress(self.cfg, self.opt)
+        self.assertEqual(loaded, legacy)
+        state.save_progress(self.cfg, self.opt, loaded)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.probes.peer['Online'] = False
+        self.tick()
+        self.assertEqual(self.control()['sources'], ['borg'])
+        legacy.update(failures=2, next_at=now + 3600)
+        legacy['sources']['borg']['attempt'] = now
+        self.assertEqual(json.loads(self.ledger.read_text()), legacy)
 
     def test_weekly_due_boundary_and_crash_marker_do_not_starve_other_sources(self):
         progress = self.progress()

@@ -53,8 +53,18 @@ Tailscale control connection may take 15–17 minutes to recover. The job does
 not reset unrelated connections to speed this up.
 
 Unsuccessful attempts back off for 30 minutes, one hour, two hours and then
-four hours; eligible sources rotate so a blocked source cannot monopolize the
-schedule. Repeating the upload is not a byte-offset resume. Restic can reuse
+four hours. After a network refusal (`network-refused`) or a stall
+(`no-progress`), the next eligible tick tries the uniquely most recently
+attempted source first if it is due, is not Time Machine, and the global
+failure count is one or two. Tied timestamps keep the ordinary
+oldest-attempt-first order. A blocked first choice yields to other due
+sources in the same tick; only one attempt starts. At three failures ordinary
+rotation resumes, and a verified success resets the failure count. A network
+refusal also covers changed registration, password, transport or schedule
+checks, so those refusals get the same bounded retry preference. The retry
+ledger format is unchanged; rollback needs no state change.
+
+Repeating the upload is not a byte-offset resume. Restic can reuse
 indexed data; interrupted uploads can leave unused files and require rereading
 or resending data. A crash after receipt publication but before local progress
 is saved can cause another backup. Do not automatically remove repository locks,

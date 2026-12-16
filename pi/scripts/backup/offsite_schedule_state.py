@@ -39,6 +39,9 @@ class Reason(StrEnum):
     OK = 'ok'
 
 
+STICKY_RETRY_REASONS = frozenset({Reason.NETWORK, Reason.STALLED})
+
+
 class Schedule(TypedDict):
     schema: int
     label: str
@@ -165,7 +168,17 @@ def due_sources(progress, now):
     due = [name for name in ORDER if sources[name]['tm_deadlines'] < TM_LIMIT
            and now >= sources[name]['retry_at']
            and (sources[name]['last_ok'] is None or now >= sources[name]['last_ok'] + WEEK)]
-    return sorted(due, key=lambda name: sources[name]['attempt'] or 0)
+    due.sort(key=lambda name: sources[name]['attempt'] or 0)
+    if progress['failures'] not in (1, 2) or progress['last_reason'] not in STICKY_RETRY_REASONS:
+        return due
+
+    # Reuse the ledger without guessing which source failed when timestamps tie.
+    latest_at = max(row['attempt'] or 0 for row in sources.values())
+    latest = [name for name, row in sources.items() if row['attempt'] == latest_at]
+    if len(latest) == 1 and latest[0] != TIME_MACHINE and latest[0] in due:
+        due.remove(latest[0])
+        due.insert(0, latest[0])
+    return due
 
 
 def begin(progress, name, now):

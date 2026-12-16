@@ -115,6 +115,33 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertEqual(self.progress()['sources']['time-machine']['retry_at'], 0)
         self.assertFalse(self.named('samba'))
 
+    def queue_borg_retry(self):
+        progress = self.progress()
+        now = self.clock.time()
+        state.begin(progress, 'borg', now)
+        state.finish(progress, 'borg', now, state.Reason.NETWORK)
+        state.save_progress(self.cfg, self.opt, progress)
+        self.clock.advance(state.BACKOFF[0])
+        self.assertEqual(state.due_sources(self.progress(), self.clock.time())[0], 'borg')
+
+    def assert_borg_retry_falls_through_to_one_exfat_attempt(self):
+        self.ready()
+        self.tick()
+        self.assertEqual(self.control()['sources'], ['exfat512'])
+        self.assertEqual(self.progress()['sources']['exfat512']['last_ok'], self.clock.time())
+        self.assertLess(self.progress()['sources']['borg']['attempt'], self.clock.time())
+        self.assertEqual(sum('backup' in args and '--stdin' not in args for args in self.named('restic')), 1)
+
+    def test_borg_retry_in_local_window_falls_through_in_the_same_tick(self):
+        self.queue_borg_retry()
+        self.clock.hour = self.window['disk.start']
+        self.assert_borg_retry_falls_through_to_one_exfat_attempt()
+
+    def test_borg_retry_with_busy_repository_falls_through_in_the_same_tick(self):
+        self.queue_borg_retry()
+        with locks.held(locks.LockClass.DATA, BORG_REPOSITORY_LOCK):
+            self.assert_borg_retry_falls_through_to_one_exfat_attempt()
+
     def test_pending_request_mid_transfer_yields_and_releases_cloud_slot(self):
         def change(commands, name, args):
             if name == 'restic' and 'backup' in args:
@@ -153,7 +180,7 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertFalse(self.ledger.exists())
         self.assertFalse(self.calls)
 
-    def test_readback_needed_and_only_verified_success_notifies(self):
+    def test_readback_failure_retries_the_same_source_and_verified_success_resets_backoff(self):
         self.probes.after_probe = lambda row: self.probes.peer.update(Online=False) if (
             (self.f.root / 'receipt.json').exists()) else None
         self.tick()
@@ -165,10 +192,10 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.probes.peer['Online'] = True
         self.tick()
         self.assertEqual(self.status()['result'], 'ok')
-        self.assertEqual(self.control()['sources'], ['borg'])
+        self.assertEqual(self.control()['sources'], ['exfat512'])
         progress = self.progress()
-        self.assertEqual(progress['sources']['borg']['receipt'], 'd' * 64)
-        self.assertEqual(progress['sources']['borg']['last_ok'], self.clock.time())
+        self.assertEqual(progress['sources']['exfat512']['receipt'], 'd' * 64)
+        self.assertEqual(progress['sources']['exfat512']['last_ok'], self.clock.time())
         self.assertEqual((progress['failures'], progress['next_at']), (0, self.clock.time() + state.TICK))
         self.assertEqual(len(self.named('notify')), 1)
         self.assertEqual(self.named('notify')[0][2], 'default')
