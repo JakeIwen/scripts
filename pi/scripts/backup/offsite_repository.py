@@ -80,6 +80,7 @@ class Commands:
         self.remote_control = None  # admitted remote backup's label and immutable revision
         self.schedule_guard = None  # installed only on an admitted automatic attempt
         self.deadline = None if budget is None else time.monotonic() + budget
+        self._probe_cleanup_deadline = None
         self._payload = None
 
     def budget_left(self):
@@ -100,10 +101,21 @@ class Commands:
             raise CommandTimedOut('command timed out') from None
 
     @contextmanager
+    def limit_probe_deadline(self, deadline):
+        """Cap probe commands and their cleanup without extending an advisory budget."""
+        previous, previous_cleanup = self.deadline, self._probe_cleanup_deadline
+        self.deadline = self._probe_cleanup_deadline = deadline if previous is None else min(previous, deadline)
+        try:
+            yield self.deadline
+        finally:
+            self.deadline, self._probe_cleanup_deadline = previous, previous_cleanup
+
+    @contextmanager
     def pause_payload(self):
+        """Yield None when idle, True when quiesced, or False when pause cannot be proved."""
         payload = self._payload
         if payload is None:
-            yield True
+            yield None
         else:
             try:
                 paused = payload.pause(self.allowed)
@@ -213,8 +225,12 @@ class Commands:
                 if payload is not None:
                     payload.terminate()
             if child.poll() is None:
+                grace = STOP_SECONDS
+                # A timed-out probe must not spend another full TERM grace while restic is paused.
+                if self._probe_cleanup_deadline is not None:
+                    grace = max(0, min(grace, self._probe_cleanup_deadline - time.monotonic()))
                 try:
-                    child.wait(timeout=STOP_SECONDS)
+                    child.wait(timeout=grace)
                 except subprocess.TimeoutExpired:
                     signal_group(child, signal.SIGKILL)
                     child.wait()

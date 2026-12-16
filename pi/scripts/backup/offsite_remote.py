@@ -31,6 +31,15 @@ COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'o
 RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]),
                                          ('uplink', 'stale-evidence')})
 METERED_READ_TIMEOUT = 6
+ADMISSION_TIMEOUTS = {'uplink': 35, 'metered': METERED_READ_TIMEOUT,
+                      'metered-status': METERED_READ_TIMEOUT, 'tailscale-status': 5,
+                      'route': 5, 'antenna': 12}
+PAUSED_RETRY_TIMEOUTS = {**ADMISSION_TIMEOUTS, 'metered': 15, 'metered-status': 15,
+                         'tailscale-status': 10, 'route': 10, 'antenna': 15}
+# Give load bursts time to clear without approaching the backend's idle timeout.
+PAUSED_RETRY_DELAYS = (5, 15)
+PAUSED_RETRY_WINDOW = 90
+PAUSED_RETRY_SLICE = 1
 # Exact public reasons from the live metering CLI and shared evaluator. Other text,
 # including joined unsupported-evidence details, must stay out of diagnostics.
 METERED_DENIAL_REASONS = {
@@ -121,6 +130,11 @@ def transport_config(path):
     return validate_transport(read_protected_json(path, 'Unsafe offsite remote configuration'), kinds=TRANSPORT_KINDS)
 
 
+def _retryable_admission(reason):
+    stage, _, failure = reason.partition(':')
+    return {(None, failure), (stage, failure)} & RETRYABLE_ADMISSION_FAILURES
+
+
 class RemoteRepository(LocalRepository):
     remote = True
 
@@ -204,20 +218,51 @@ class RemoteRepository(LocalRepository):
             return
         # A stop that lands while a check fails or times out is the real cause.
         self.commands.allowed()
-        stage, _, failure = reason.partition(':')
-        if self.commands.budget_left() and {(None, failure), (stage, failure)} & RETRYABLE_ADMISSION_FAILURES:
+        if self.commands.budget_left() and _retryable_admission(reason):
             first_reason = reason
+            deadline = time.monotonic() + PAUSED_RETRY_WINDOW
             with self.commands.pause_payload() as paused:
                 self.commands.allowed()
-                if paused:
-                    reason = self._bounded_admission_refusal()
+                if paused is None:
+                    attempt, reason = 1, self._bounded_admission_refusal()
                     self.commands.allowed()
+                elif paused:
+                    attempt, reason = self._retry_paused(reason, deadline)
                 # Keep the payload stopped on failure until the command supervisor sends TERM.
                 if reason is not None:
                     raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
-            print(f'offsite: admission check retried after [{phase}:{first_reason}]', file=sys.stderr)
+            print(f'offsite: admission check retried after [{phase}:{first_reason}] (attempt {attempt})',
+                  file=sys.stderr)
             return
         raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
+
+    def _retry_paused(self, reason, deadline):
+        # Cap the probe subprocesses as well as the settle waits; a late pass cannot resume the payload.
+        with self.commands.limit_probe_deadline(deadline) as deadline:
+            for attempt, delay in enumerate(PAUSED_RETRY_DELAYS, start=1):
+                if not _retryable_admission(reason) or not self._settle_paused(delay, deadline):
+                    break
+                refusal = self._admission_refusal(PAUSED_RETRY_TIMEOUTS)
+                self.commands.allowed()
+                if refusal is not None:
+                    reason = refusal
+                elif self.commands.budget_left():
+                    return attempt, None
+                else:
+                    break
+        return 0, reason
+
+    def _settle_paused(self, delay, deadline):
+        settle_until = time.monotonic() + delay
+        if settle_until >= deadline:
+            return False
+        while self.commands.budget_left():
+            remaining = settle_until - time.monotonic()
+            if remaining <= 0:
+                return self.commands.budget_left()
+            time.sleep(min(PAUSED_RETRY_SLICE, remaining))
+            self.commands.allowed()
+        return False
 
     def _bounded_admission_refusal(self):
         if not self.commands.budget_left():
@@ -227,7 +272,7 @@ class RemoteRepository(LocalRepository):
             return 'advisory:timeout'
         return reason
 
-    def _admission_refusal(self):
+    def _admission_refusal(self, timeouts=ADMISSION_TIMEOUTS):
         # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
         stage, failure = 'transport', 'reread-failed'
         try:
@@ -251,7 +296,7 @@ class RemoteRepository(LocalRepository):
             started = time.monotonic()
             stage, failure = 'uplink', None
             flags = (strict.ROUTER_FLAG,) if unlimited else ()
-            raw = self.commands.run('uplink', *flags, timeout=35)
+            raw = self.commands.run('uplink', *flags, timeout=timeouts[stage])
             evidence, need_antenna = None, False
             if schedule is not None:
                 failure = 'invalid-response'
@@ -259,18 +304,18 @@ class RemoteRepository(LocalRepository):
                 need_antenna = strict.check_evidence(evidence, schedule['ssid'])
             stage, failure = 'metered', None
             response = self.commands.run('metered', 'admit', REMOTE_CONSUMER,
-                                         input_text=raw, timeout=METERED_READ_TIMEOUT)
+                                         input_text=raw, timeout=timeouts[stage])
             failure = 'invalid-response'
             reason = metered_refusal(decode(response), unlimited)
             if reason:
                 return reason
             if schedule is not None:
                 stage, failure = 'metered-status', None
-                response = self.commands.run('metered', 'status', '--json', timeout=METERED_READ_TIMEOUT)
+                response = self.commands.run('metered', 'status', '--json', timeout=timeouts[stage])
                 failure = 'invalid-response'
                 strict.check_policy(decode(response), schedule['ssid'], evidence)
             stage, failure = 'tailscale-status', None
-            response = self.commands.run('tailscale', 'status', '--json', timeout=5)
+            response = self.commands.run('tailscale', 'status', '--json', timeout=timeouts[stage])
             failure = 'invalid-response'
             status = decode(response)
             reason = tailscale_status_reason(status, transport['address'])
@@ -279,7 +324,7 @@ class RemoteRepository(LocalRepository):
             if unlimited:
                 strict.check_peer_ips(status)
             stage, failure = 'route', None
-            response = self.commands.run('route', '-j', '-4', 'route', 'get', transport['address'], timeout=5)
+            response = self.commands.run('route', '-j', '-4', 'route', 'get', transport['address'], timeout=timeouts[stage])
             failure = 'invalid-response'
             reason = route_refusal(decode(response), transport['address'] if unlimited else None)
             if reason:
@@ -289,7 +334,7 @@ class RemoteRepository(LocalRepository):
                     stage, failure = 'uplink', 'stale-evidence'
                     strict.check_fresh(evidence, started)
                     stage, failure = 'antenna', None
-                    response = self.commands.run('uplink', strict.ANTENNA_FLAG, timeout=12)
+                    response = self.commands.run('uplink', strict.ANTENNA_FLAG, timeout=timeouts[stage])
                     failure = 'invalid-response'
                     strict.require(decode(response).get('unassociated') is True)
                 stage, failure = 'schedule', 'reread-failed'

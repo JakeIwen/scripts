@@ -230,13 +230,19 @@ what to check:
 For command failures, `exit` means a nonzero exit, `timeout` the output-reader
 deadline, `os-error` an OS error, and `other-command-error` a separate runtime
 failure. After a command timeout or the strict guard's `uplink:stale-evidence`,
-the guard checks once more with fresh evidence before a transfer starts, and
-during a transfer only inside `vanpi-offsite-auto.service` or
-`vanpi-offsite.service`, which pause the payload for the retry (see
-[unattended backups](OFFSITE_SCHEDULE.md)). Other runs, including
-`vanpi-offsite-resume.service` and direct commands, stop the transfer on the
-first refusal. A successful retry logs
-`offsite: admission check retried after [phase:stage:reason]` to stderr.
+the guard makes one immediate retry with normal timeouts when no payload is active.
+During a transfer, only `vanpi-offsite-auto.service` and `vanpi-offsite.service`
+can retry: they must first prove the payload is paused. They wait five seconds
+before the first fresh check and, if it still times out or finds stale uplink
+evidence, 15 seconds before the second. The paused checks allow up to 15 seconds
+each for metered admission, metered status and antenna; 10 each for Tailscale
+status and route; and the usual 35 for the uplink collector. The strict evidence
+limit stays 30 seconds per check. The 90-second window caps settling and probe
+time so the paused payload does not approach the backend's idle timeout.
+Other runs, including `vanpi-offsite-resume.service` and direct commands, stop
+the transfer on the first refusal. See [unattended backups](OFFSITE_SCHEDULE.md).
+A successful retry logs
+`offsite: admission check retried after [phase:stage:reason] (attempt N)` to stderr.
 The suffix never includes raw probe data. The two remote evidence
 files keep only the latest attempt of each operation and are overwritten by
 later attempts; consult captured command output or the unit journal for older

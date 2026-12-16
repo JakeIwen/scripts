@@ -44,26 +44,31 @@ spent collecting evidence. No rules are added to the router.
 
 The timer checks five minutes after boot and about 15 minutes after the
 preceding service exits. An hourly fallback also checks readiness if the
-first trigger was skipped; it cannot bypass the recorded retry time. The worker
-repeats the full admission check once with fresh evidence after a probe timeout
-or the strict guard's `uplink:stale-evidence`, unless a stop is requested. A
+first trigger was skipped; it cannot bypass the recorded retry time. When no
+payload is active, the worker repeats the full admission check once immediately
+with fresh evidence and normal probe timeouts after a probe timeout or the strict
+guard's `uplink:stale-evidence`, unless a stop is requested. A
 `metered:stale-evidence` denial is not retried. Readiness shares a 60-second
 budget across both passes and won't retry after it runs out.
 
 Only an active transfer in the dedicated `vanpi-offsite-auto.service` or
-`vanpi-offsite.service` systemd cgroup pauses before a fresh check and resumes
-only on a pass. These units kill remaining cgroup processes if the supervisor
-dies. Direct CLI runs interrupt on the first refusal once a payload is active;
-a pre-launch retry is still allowed. Restic, rclone and their descendants
-produce no new bytes while paused, though already-queued kernel socket data may
-still drain. A fresh verdict does not retroactively cover bytes sent before the
-pause. The pause delays backend work; SMB timeouts can still abort a transfer
-and leave partial packs. Live DSM behavior has not been verified.
+`vanpi-offsite.service` systemd cgroup can pause for up to two fresh checks and
+resumes only on a pass. Settling for five seconds before the first retry and
+15 before the second gives load bursts time to clear; the
+[paused probe timeouts and 90-second window](OFFSITE.md#dashboard-data)
+bound the wait below the backend's usual idle timeout. Stop requests are checked
+at most one second apart during settling. These units kill remaining cgroup
+processes if the supervisor dies. Direct CLI runs interrupt on the first refusal
+once a payload is active. Restic, rclone and their descendants produce no new
+bytes while paused, though already-queued kernel socket data may still drain.
+A fresh verdict does not retroactively cover bytes sent before the pause. SMB
+timeouts can still abort a transfer and leave partial packs. Live DSM behavior
+has not been verified.
 
-Any other refusal, or any refusal on that second check, stops the transfer
-and releases resources; the next eligible tick starts from a new code snapshot
-and rechecks everything. A Tailscale control connection may take 15–17 minutes
-to recover. The job does not reset unrelated connections to speed this up.
+A non-retryable refusal or exhausted retries stop the transfer and release
+resources; the next eligible tick starts from a new code snapshot and rechecks
+everything. A Tailscale control connection may take 15–17 minutes to
+recover. The job does not reset unrelated connections to speed this up.
 
 Unsuccessful attempts back off for 30 minutes, one hour, two hours and then
 four hours. After a network refusal (`network-refused`) or a stall

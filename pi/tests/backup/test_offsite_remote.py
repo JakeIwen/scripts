@@ -1,5 +1,5 @@
 """Fail-closed remote setup/admission through the offsite CLI, with disposable files."""
-from contextlib import nullcontext, redirect_stderr
+from contextlib import contextmanager, nullcontext, redirect_stderr
 from dataclasses import replace
 import io
 import json
@@ -8,6 +8,7 @@ import select
 import signal
 import sys
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ import offsite_smb
 from offsite_remote import RemoteRepository, tailscale_status_reason
 from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json, records
 from offsite_schedule_state import SCHEDULE
-from offsite_unlimited import ROUTER_FLAG
+from offsite_unlimited import ANTENNA_FLAG, ROUTER_FLAG
 from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SECRET, SmbFixture
 from pi.tests.backup.test_offsite_unlimited import GuardCommands, PIN
 from pi.tests.metered.test_admission import evidence
@@ -119,7 +120,35 @@ class AdmissionRetryTests(unittest.TestCase):
 
         return patch.object(self.commands, 'run', side_effect=run_with_timeouts)
 
-    def test_metered_status_timeout_after_identity_retries_the_full_guard_once(self):
+    def fake_clock(self, *, after_sleep=None, after_pause=None, paused=True):
+        clock = SimpleNamespace(now=time.monotonic(), sleeps=[], events=[])
+
+        def sleep(seconds):
+            self.assertGreater(seconds, 0)
+            self.assertLessEqual(seconds, 1)
+            clock.sleeps.append(seconds)
+            clock.now += seconds
+            if after_sleep is not None:
+                after_sleep()
+
+        @contextmanager
+        def pause():
+            clock.events.append('paused' if paused else 'pause-failed')
+            if after_pause is not None:
+                after_pause(clock)
+            yield paused
+            if paused:
+                clock.events.append('resumed')
+
+        times = SimpleNamespace(time=time.time, monotonic=lambda: clock.now, sleep=sleep)
+        for module in ('offsite_remote', 'offsite_repository', 'offsite_unlimited'):
+            self.enterContext(patch(f'{module}.time', times))
+        if paused is not None:
+            self.enterContext(patch.object(self.commands, 'pause_payload', pause))
+        return clock
+
+    def test_idle_retry_keeps_the_original_timeouts_and_does_not_settle(self):
+        clock = self.fake_clock(paused=None)
         self.repo.verify()
         self.commands.calls.clear()
         with self.time_out(('metered', 'status', '--json')) as run:
@@ -129,16 +158,120 @@ class AdmissionRetryTests(unittest.TestCase):
         admit_reads = [call for call in run.call_args_list if call.args[:2] == ('metered', 'admit')]
         self.assertEqual([call.kwargs['timeout'] for call in admit_reads], [6, 6])
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
+        self.assertEqual(clock.sleeps, [])
         self.assertEqual(self.stderr.getvalue(),
-                         'offsite: admission check retried after [after-identity-verification:metered-status:timeout]\n')
+                         'offsite: admission check retried after [after-identity-verification:metered-status:timeout]'
+                         ' (attempt 1)\n')
 
-    def test_two_timeouts_report_the_second_reason_without_a_third_attempt(self):
+    def test_second_paused_retry_succeeds_and_resumes_with_patient_timeouts(self):
+        clock = self.fake_clock()
+        antenna = ('uplink', ANTENNA_FLAG)
+        with self.time_out(antenna, antenna) as run:
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused', 'resumed'])
+        self.assertEqual(sum(clock.sleeps), 20)
+        timeout_rows = [call.kwargs['timeout'] for call in run.call_args_list]
+        self.assertEqual(timeout_rows, [35, 6, 6, 5, 5, 12] + [35, 15, 15, 10, 10, 15] * 2)
+        self.assertEqual(self.stderr.getvalue(),
+                         'offsite: admission check retried after [before-identity-verification:antenna:timeout]'
+                         ' (attempt 2)\n')
+        self.assertIsNone(self.commands.deadline)
+
+    def test_both_paused_retries_timeout_and_leave_payload_paused(self):
+        clock = self.fake_clock()
         route = ('route', '-j', '-4', 'route', 'get', self.commands.address)
-        with self.time_out(('metered', 'status', '--json'), route), self.assertRaises(Interrupted) as caught:
+        with (self.time_out(('metered', 'status', '--json'), ('tailscale', 'status', '--json'), route),
+              self.assertRaises(Interrupted) as caught):
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:route:timeout]')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 3)
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.stderr.getvalue(), '')
+        self.assertIsNone(self.commands.deadline)
+
+    def test_non_retryable_paused_refusal_stops_at_once(self):
+        def deny(_clock):
+            self.commands.admit = {'allowed': False, 'reason': 'held on a metered or unknown network'}
+
+        clock = self.fake_clock(after_pause=deny)
+        with self.time_out(('metered', 'status', '--json')), self.assertRaises(Interrupted) as caught:
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:metered:policy-hold]')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
+        self.assertEqual(sum(clock.sleeps), 5)
+        self.assertEqual(clock.events, ['paused'])
+
+    def test_stop_mid_settle_propagates_and_leaves_payload_paused(self):
+        clock = self.fake_clock(after_sleep=self.commands.cfg.ignition.touch)
+        with self.time_out(('metered', 'status', '--json')), self.assertRaises(Interrupted) as caught:
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), 'Ignition is on; rerun when parked to resume')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 1)
+        self.assertEqual(clock.sleeps, [1])
+        self.assertEqual(clock.events, ['paused'])
+
+    def test_paused_ceiling_caps_probe_and_prevents_second_attempt(self):
+        clock = self.fake_clock()
+        run = self.commands.run
+
+        def slow_probe(name, *args, timeout, **kwargs):
+            if name == 'route':
+                # Delayed scheduling consumed nearly all of the paused window; the command
+                # must receive no more than the remainder and the settled retry must not start.
+                clock.now += 80
+                self.assertEqual(self.commands.bounded_timeout(timeout), 5)
+                clock.now += 5
+                raise CommandTimedOut(SENTINEL)
+            return run(name, *args, timeout=timeout, **kwargs)
+
+        with (patch.object(self.commands, 'run', side_effect=slow_probe),
+              self.time_out(('metered', 'status', '--json')), self.assertRaises(Interrupted) as caught):
             self.repo.network_guard()
         self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:route:timeout]')
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
+        self.assertEqual(sum(clock.sleeps), 5)
+        self.assertEqual(clock.events, ['paused'])
+
+    def test_pass_arriving_at_paused_ceiling_does_not_resume(self):
+        clock = self.fake_clock()
+        started = clock.now
+        # An ordinary remote transfer has no strict schedule freshness guard to
+        # reject this late result; the paused window must fence the resume itself.
+        repo = RemoteRepository(self.fixture.cfg, self.commands, self.fixture.label)
+        run = self.commands.run
+
+        def late_route(name, *args, **kwargs):
+            result = run(name, *args, **kwargs)
+            if name == 'route':
+                clock.now = started + 90
+            return result
+
+        with (patch.object(self.commands, 'run', side_effect=late_route),
+              self.time_out(('tailscale', 'status', '--json')), self.assertRaises(Interrupted) as caught):
+            repo.network_guard()
+        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:tailscale-status:timeout]')
+        self.assertEqual(clock.events, ['paused'])
         self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_exhausted_advisory_budget_prevents_retries(self):
+        clock = self.fake_clock(after_pause=lambda clock: setattr(clock, 'now', clock.now + 60))
+        deadline = self.commands.deadline = clock.now + 60
+        with self.time_out(('metered', 'status', '--json')), self.assertRaises(Interrupted) as caught:
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:metered-status:timeout]')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 1)
+        self.assertEqual(clock.sleeps, [])
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.deadline, deadline)
+
+    def test_pause_failure_does_not_retry(self):
+        clock = self.fake_clock(paused=False)
+        with self.time_out(('metered', 'status', '--json')), self.assertRaises(Interrupted) as caught:
+            self.repo.network_guard()
+        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:metered-status:timeout]')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 1)
+        self.assertEqual(clock.sleeps, [])
+        self.assertEqual(clock.events, ['pause-failed'])
 
     def test_stale_metered_denial_is_not_a_retryable_uplink_refusal(self):
         self.commands.admit = {'allowed': False, 'reason': 'stale uplink evidence'}
@@ -156,18 +289,23 @@ class AdmissionRetryTests(unittest.TestCase):
         self.assertEqual(self.stderr.getvalue(), '')
 
     def test_expired_uplink_evidence_restarts_the_freshness_window(self):
-        clock = [1.0]
+        clock = self.fake_clock()
+        slow_antennas = 2
 
-        def slow_first_antenna(result):
-            if 'unassociated' in result and clock[0] == 1.0:
-                clock[0] += 31
+        def slow_antenna(result):
+            nonlocal slow_antennas
+            if 'unassociated' in result and slow_antennas:
+                slow_antennas -= 1
+                clock.now += 31
 
-        self.commands.after_probe = slow_first_antenna
-        with patch('offsite_unlimited.time.monotonic', side_effect=lambda: clock[0]):
-            self.repo.network_guard()
-        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
+        self.commands.after_probe = slow_antenna
+        self.repo.network_guard()
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 3)
+        self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(self.stderr.getvalue(),
-                         'offsite: admission check retried after [before-identity-verification:uplink:stale-evidence]\n')
+                         'offsite: admission check retried after [before-identity-verification:uplink:stale-evidence]'
+                         ' (attempt 2)\n')
+
     def start_real_payload(self):
         self.repo.verify()
         root = self.fixture.root
@@ -218,6 +356,9 @@ class AdmissionRetryTests(unittest.TestCase):
                 sizes = counts()
                 time.sleep(0.15)
                 self.assertEqual(counts(), sizes)
+                if outcome == 'pass':
+                    phase = 'second-retry'
+                    raise CommandTimedOut(SENTINEL)
                 if outcome == 'deny':
                     self.commands.admit = {'allowed': False, 'reason': 'held on a metered or unknown network'}
                 if outcome == 'stop':
@@ -225,6 +366,9 @@ class AdmissionRetryTests(unittest.TestCase):
                     self.commands.allowed()
                 if outcome == 'exception':
                     raise KeyboardInterrupt
+                phase = 'finishing-retry'
+            elif phase == 'second-retry' and name == 'uplink' and args == (ROUTER_FLAG,):
+                self.assertEqual(counts(), sizes)
                 phase = 'finishing-retry'
             elif phase == 'finishing-retry' and name == 'uplink' and args == (ROUTER_FLAG,):
                 self.wait_for_payload(lambda: all(now > before for now, before in zip(counts(), sizes)))
@@ -234,6 +378,7 @@ class AdmissionRetryTests(unittest.TestCase):
 
         discovery = patch('offsite_smb._task_children', return_value=None) if fallback else nullcontext()
         with (patch.object(self.commands, 'run', side_effect=run_payload),
+              patch('offsite_remote.PAUSED_RETRY_DELAYS', (0, 0)),
               patch('offsite_repository.GUARD_SECONDS', 0.05),
               patch('offsite_smb._service_cgroup', return_value=cgroup), discovery):
             if outcome == 'pass':
