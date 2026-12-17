@@ -38,13 +38,16 @@ RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]
 METERED_READ_TIMEOUT = 6
 ADMISSION_TIMEOUTS = {'uplink': 35, 'metered': METERED_READ_TIMEOUT,
                       'metered-status': METERED_READ_TIMEOUT, 'tailscale-status': 5,
-                      'tailscale-ping': 8, 'route': 5, 'antenna': 12}
+                      'tailscale-ping': 10, 'route': 5, 'antenna': 12}
 PAUSED_RETRY_TIMEOUTS = {**ADMISSION_TIMEOUTS, 'metered': 15, 'metered-status': 15,
-                         'tailscale-status': 10, 'tailscale-ping': 10, 'route': 10, 'antenna': 15}
+                         'tailscale-status': 10, 'tailscale-ping': 12, 'route': 10, 'antenna': 15}
 # A peer's Online flag is its session with Tailscale's coordination server, not the
 # tunnel: a NAS can stay "offline" there for hours while it answers through the tunnel.
-# One TSMP ping proves the WireGuard path to the address end to end.
-PEER_PING_ARGS = ('ping', '-c', '1', '--until-direct=false', '--tsmp', '--timeout', '5s')
+# One TSMP pong proves the WireGuard path to the address end to end. The CLI stops at
+# the first pong and fails only when all three 2 s tries go unanswered: guards repeat
+# every few seconds through a run, and one lost packet (about 1 in 130 on 2026-12-17)
+# stopped an hour-long restore test.
+PEER_PING_ARGS = ('ping', '-c', '3', '--until-direct=false', '--tsmp', '--timeout', '2s')
 # Give load bursts time to clear without approaching the backend's idle timeout.
 PAUSED_RETRY_DELAYS = (5, 15)
 PAUSED_RETRY_WINDOW = 90

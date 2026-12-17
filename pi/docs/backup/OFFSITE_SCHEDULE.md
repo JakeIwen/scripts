@@ -31,7 +31,7 @@ exemption. The native REST receiver is not a scheduled target.
   remote backups and resumes for the label. Read-only verification retains
   its normal guard and needs a separate byte budget on a paid connection.
 - Require local Tailscale online and the configured peer online (or answering
-  one TSMP ping when control lists it offline), `tailscale0` routing,
+  a TSMP ping, up to three tries, when control lists it offline), `tailscale0` routing,
   matching protected configuration, registered ID and decrypted repository ID.
   A successful ping or open SMB port alone is insufficient.
 

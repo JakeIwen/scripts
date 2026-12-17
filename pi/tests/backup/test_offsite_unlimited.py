@@ -382,7 +382,7 @@ class GuardTests(unittest.TestCase):
         self.commands.ping_answers = True
         self.commands.calls.clear()
         self.repo.network_guard()
-        self.assertIn(('tailscale', ('ping', '-c', '1', '--until-direct=false', '--tsmp', '--timeout', '5s',
+        self.assertIn(('tailscale', ('ping', '-c', '3', '--until-direct=false', '--tsmp', '--timeout', '2s',
                                      self.commands.address)), self.commands.calls)
         self.assertEqual(self.commands.calls[-1], ('uplink', (ANTENNA_FLAG,)))
         # This host's own control session stays required, and an online peer is never pinged.

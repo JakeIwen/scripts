@@ -211,8 +211,8 @@ feature does not borrow iCloud permissions or alter them. Every remote restic
 operation (including config discovery, checks, receipt reads and restore tests)
 collects fresh existing uplink evidence and asks `vanpi-metered admit
 pi.offsite_backup`, checks a running Tailscale client, the Pi's own online state,
-the configured peer's online state (or, when control lists the peer offline, one
-answered `tailscale ping --tsmp` through the tunnel) and a kernel route through
+the configured peer's online state (or, when control lists the peer offline, an
+answered `tailscale ping --tsmp` through the tunnel, up to three tries) and a kernel route through
 the Pi's `tailscale0`, then repeats during
 and after the operation. Lost/unknown/denied
 admission interrupts the process; manual commands do not retry. Guard polling uses
