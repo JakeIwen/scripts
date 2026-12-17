@@ -4,6 +4,12 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import offsite_remote
+import offsite_smb
 
 from offsite_remote import remote_commands
 from pi.tests.backup.offsite_fixtures import BOOTSTRAP, FAKE_SHEBANG, OffsiteFixture, command_double
@@ -185,3 +191,49 @@ class SmbFixture(RemoteFixture):
     def write_transport(self, value):
         self.remote_config.write_text(json.dumps(value))
         self.remote_config.chmod(0o600)
+
+
+class RetryClock:
+    """Deterministic timing and diagnostic sink for admission retry tests."""
+
+    write_diagnostics = staticmethod(offsite_remote._write_diagnostics)
+
+    @property
+    def diagnostics_text(self):
+        return ''.join(line + '\n' for line in self.lines)
+
+    def capture_diagnostics(self, lines):
+        self.lines.extend(lines)
+
+    def write_with_failed_sink(self, lines, failure):
+        with patch('offsite_remote.sys.stderr') as stderr, patch('offsite_remote.sys.platform', 'linux'):
+            stderr.fileno.side_effect = failure
+            self.write_diagnostics(lines)
+            stderr.fileno.assert_called_once_with()
+
+    def fake_clock(self, *, after_sleep=None, after_pause=None, paused=True):
+        clock = SimpleNamespace(now=time.monotonic(), wall_offset=0, sleeps=[], events=[])
+
+        def sleep(seconds):
+            self.assertGreater(seconds, 0)
+            self.assertLessEqual(seconds, 1)
+            clock.sleeps.append(seconds)
+            clock.now += seconds
+            if after_sleep is not None:
+                after_sleep()
+
+        def pause(_allowed):
+            clock.events.append('paused' if paused else 'pause-failed')
+            if after_pause is not None:
+                after_pause(clock)
+            if paused:
+                return offsite_smb.PauseOutcome(offsite_smb.PauseResult.CONFIRMED)
+            return offsite_smb.PauseOutcome(offsite_smb.PauseResult.THREADS_RUNNING, (('D', 2), ('R', 1)))
+
+        times = SimpleNamespace(time=lambda: time.time() + clock.wall_offset, monotonic=lambda: clock.now, sleep=sleep)
+        for module in ('offsite_remote', 'offsite_repository', 'offsite_unlimited'):
+            self.enterContext(patch(f'{module}.time', times))
+        if paused is not None:
+            payload = SimpleNamespace(pause=pause, resume=lambda: clock.events.append('resumed'))
+            self.enterContext(patch.object(self.commands, '_payload', payload))
+        return clock

@@ -8,7 +8,10 @@ config ID to the registration (plan review R5). The share could still be swapped
 after that check; the docs record that residual race.
 """
 import json
+import os
 from pathlib import Path
+import socket
+import stat
 import sys
 import time
 from typing import Optional
@@ -139,10 +142,41 @@ def _format_stages(stages):
     return ' '.join(f'{stage}={seconds:.3f}s' for stage, seconds in stages.items()) or 'none'
 
 
-def _log_retry(phase, attempt, settled, paused, reason, stages):
+def _retry_diagnostic(phase, attempt, settled, paused, reason, stages):
     result = 'ok' if reason is None else f'{phase}:{reason}'
-    print(f'offsite: admission retry attempt={attempt} settle={settled:.3f}s paused={paused:.3f}s '
-          f'result={result} stages {_format_stages(stages)}', file=sys.stderr)
+    return (f'offsite: admission retry attempt={attempt} settle={settled:.3f}s paused={paused:.3f}s '
+            f'result={result} stages {_format_stages(stages)}')
+
+
+def _write_diagnostics(lines):
+    """Best effort only; never flush stderr or change its shared file status flags."""
+    # Darwin Unix sockets do not reliably honor per-send MSG_DONTWAIT.
+    if not sys.platform.startswith('linux') or sys.stderr is None:
+        return
+    data = ('\n'.join(lines) + '\n').encode('ascii')
+    try:
+        fd = sys.stderr.fileno()
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISSOCK(mode):
+            # Wrapping the fd must not apply a configured global socket timeout to it.
+            if socket.getdefaulttimeout() is not None:
+                return
+            # systemd supplies a Unix stream socket; this flag applies only to this send.
+            journal = socket.socket(fileno=fd)
+            try:
+                journal.send(data, socket.MSG_DONTWAIT)
+            finally:
+                journal.detach()
+        elif stat.S_ISFIFO(mode) or os.isatty(fd):
+            # Reopen, not dup: the new file description owns its O_NONBLOCK flag.
+            writer = os.open(f'/proc/self/fd/{fd}', os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+            try:
+                os.write(writer, data)
+            finally:
+                os.close(writer)
+        # Regular files can block on I/O even with O_NONBLOCK. Don't write to them here.
+    except (OSError, ValueError):
+        pass
 
 
 class RemoteRepository(LocalRepository):
@@ -237,29 +271,32 @@ class RemoteRepository(LocalRepository):
     def _retry_admission(self, phase, first_reason, started, stages):
         pause_start = time.monotonic()
         deadline = pause_start + PAUSED_RETRY_WINDOW
-        print(f'offsite: admission retry starting [{phase}:{first_reason}] '
-              f'elapsed={pause_start - started:.3f}s stages {_format_stages(stages)}', file=sys.stderr)
+        diagnostics = [f'offsite: admission retry starting [{phase}:{first_reason}] '
+                       f'elapsed={pause_start - started:.3f}s stages {_format_stages(stages)}']
         attempt, reason = 0, first_reason
-        with self.commands.pause_payload() as paused:
-            confirmed_at = time.monotonic() if paused else None
-            self.commands.allowed()
-            if paused is None:
-                stages = {}
-                attempt, reason = 1, self._bounded_admission_refusal(stages)
+        try:
+            with self.commands.pause_payload(diagnostics) as paused:
+                confirmed_at = time.monotonic() if paused else None
                 self.commands.allowed()
-                _log_retry(phase, attempt, 0, 0, reason, stages)
-            elif paused:
-                attempt, reason = self._retry_paused(phase, reason, confirmed_at, deadline)
-            # Keep the payload stopped on failure until the command supervisor sends TERM.
-            if reason is not None:
-                elapsed = 0 if confirmed_at is None else time.monotonic() - confirmed_at
-                print(f'offsite: admission retry gave up attempts={attempt} paused={elapsed:.3f}s '
-                      f'[{phase}:{reason}]', file=sys.stderr)
-                raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
-        print(f'offsite: admission check retried after [{phase}:{first_reason}] (attempt {attempt})',
-              file=sys.stderr)
+                if paused is None:
+                    stages = {}
+                    attempt, reason = 1, self._bounded_admission_refusal(stages)
+                    self.commands.allowed()
+                    diagnostics.append(_retry_diagnostic(phase, attempt, 0, 0, reason, stages))
+                elif paused:
+                    attempt, reason = self._retry_paused(phase, reason, confirmed_at, deadline, diagnostics)
+                # Keep the payload stopped on failure until the command supervisor sends TERM.
+                if reason is not None:
+                    elapsed = 0 if confirmed_at is None else time.monotonic() - confirmed_at
+                    diagnostics.append(f'offsite: admission retry gave up attempts={attempt} paused={elapsed:.3f}s '
+                                       f'[{phase}:{reason}]')
+                    raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
+            diagnostics.append(f'offsite: admission check retried after [{phase}:{first_reason}] (attempt {attempt})')
+        finally:
+            # No journal I/O before trying SIGSTOP or between fresh admission and SIGCONT.
+            _write_diagnostics(diagnostics)
 
-    def _retry_paused(self, phase, reason, confirmed_at, deadline):
+    def _retry_paused(self, phase, reason, confirmed_at, deadline, diagnostics):
         # Cap the probe subprocesses as well as the settle waits; a late pass cannot resume the payload.
         attempts = 0
         with self.commands.limit_probe_deadline(deadline) as deadline:
@@ -272,17 +309,13 @@ class RemoteRepository(LocalRepository):
                 stages = {}
                 refusal = self._admission_refusal(stages, PAUSED_RETRY_TIMEOUTS, require_fresh=True)
                 self.commands.allowed()
-                budget_left = refusal is None and self.commands.budget_left()
-                _log_retry(phase, attempts, settled, time.monotonic() - confirmed_at, refusal, stages)
-                if refusal is not None:
-                    reason = refusal
-                elif budget_left:
-                    # Logging must not let a pass resume the payload after the cap.
+                diagnostics.append(_retry_diagnostic(phase, attempts, settled, time.monotonic() - confirmed_at,
+                                                     refusal, stages))
+                if refusal is None:
                     if self.commands.budget_left():
                         return attempts, None
                     break
-                else:
-                    break
+                reason = refusal
         return attempts, reason
 
     def _settle_paused(self, delay, deadline):

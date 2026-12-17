@@ -11,6 +11,7 @@ from pathlib import Path
 import resource
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -20,8 +21,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from offsite_config import RCLONE_VERSION, TRANSPORT_KINDS, validate_transport
-from offsite_remote import RemoteRepository
-from offsite_repository import Commands, Interrupted
+from offsite_remote import RemoteRepository, _write_diagnostics
+from offsite_repository import Commands, Interrupted, IOPRIO_SET_SYSCALL
 import offsite_smb
 from pi.tests.backup import offsite_fake_command
 from pi.tests.backup.offsite_fixtures import FAKE_SHEBANG, REPO_SCRIPTS
@@ -32,6 +33,7 @@ REST = {'schema': 1, 'address': '100.64.0.10', 'port': 8088, 'transport_password
 LANE_PINS = REPO_SCRIPTS.parents[1] / 'macbook' / 'linux_test_lane' / 'pins.env'
 SMB_REPOSITORY = 'rclone::smb:Jake_Share/vanpi-restic'
 SERVE_OPTION = 'rclone.args=serve restic --stdio --append-only'
+HAS_LINUX_IOPRIO = sys.platform.startswith('linux') and os.uname().machine in IOPRIO_SET_SYSCALL
 READ_PRIORITY = """
 import ctypes, os
 nr = {'aarch64': 31, 'x86_64': 252}[os.uname().machine]
@@ -331,7 +333,7 @@ class ExecuteTests(unittest.TestCase):
                 for form in (*secret_forms(secret), self.obscured):
                     self.assertNotIn(form, message)
 
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux ioprio syscall and inheritance')
+    @unittest.skipUnless(HAS_LINUX_IOPRIO, 'ioprio syscall requires supported Linux CPU ABI')
     def test_guard_probe_priority_is_inherited_but_restic_and_setup_are_unchanged(self):
         self.cfg.commands.update({name: sys.executable for name in ('uplink', 'metered', 'tailscale', 'route', 'restic')})
         inherited = subprocess.check_output([sys.executable, '-c', READ_PRIORITY], text=True)
@@ -344,7 +346,7 @@ class ExecuteTests(unittest.TestCase):
                                         capture_output=True, text=True, check=True)
         self.assertEqual(setup.stdout, inherited)
 
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux child priority fallback')
+    @unittest.skipUnless(HAS_LINUX_IOPRIO, 'ioprio syscall requires supported Linux CPU ABI')
     def test_unavailable_probe_priority_preserves_inherited_settings_and_probe_output(self):
         self.cfg.commands['uplink'] = sys.executable
         sentinel = 'private-priority-error-DO-NOT-LOG'
@@ -356,7 +358,7 @@ class ExecuteTests(unittest.TestCase):
                   patch('offsite_repository.os.dup', side_effect=lambda fd: dup(journal.fileno() if fd == 2 else fd))):
                 output = self.commands.run('uplink', '-c', READ_PRIORITY, probe_priority=True)
             journal.seek(0)
-            self.assertEqual(journal.read(), b'offsite: probe priority unavailable\n')
+            self.assertEqual(journal.read(), b'')
         self.assertEqual(output, subprocess.check_output([sys.executable, '-c', READ_PRIORITY], text=True))
 
     def test_rclone_servers_are_reaped_after_a_stopped_restic(self):
@@ -365,6 +367,69 @@ class ExecuteTests(unittest.TestCase):
         with patch('offsite_smb.reap') as reap, self.assertRaises(Interrupted):
             self.execute('sleep', rclone_env=self.rclone_env, guard=stop, timeout=None)
         reap.assert_called_once_with('/nonexistent/bin/rclone')
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'journal diagnostics use Linux nonblocking socket and fd semantics')
+class DiagnosticSinkTests(unittest.TestCase):
+    def test_journal_socket_delivers_diagnostics_without_changing_flags(self):
+        writer, reader = socket.socketpair()
+        with writer, reader:
+            reader.settimeout(1)
+            fd = writer.fileno()
+            with patch('offsite_remote.sys.stderr', SimpleNamespace(fileno=lambda: fd)):
+                _write_diagnostics(['offsite: payload pause idle'])
+            self.assertTrue(os.get_blocking(fd))
+            self.assertEqual(reader.recv(1024), b'offsite: payload pause idle\n')
+
+    def test_default_socket_timeout_does_not_change_the_journal_flags(self):
+        writer, reader = socket.socketpair()
+        with writer, reader:
+            fd = writer.fileno()
+            previous = socket.getdefaulttimeout()
+            try:
+                socket.setdefaulttimeout(1)
+                with patch('offsite_remote.sys.stderr', SimpleNamespace(fileno=lambda: fd)):
+                    _write_diagnostics(['offsite: payload pause idle'])
+                self.assertTrue(os.get_blocking(fd))
+            finally:
+                socket.setdefaulttimeout(previous)
+
+    def test_full_journal_socket_drops_diagnostics_without_waiting(self):
+        writer, reader = socket.socketpair()
+        with writer, reader:
+            writer.setblocking(False)
+            try:
+                while True:
+                    writer.send(b'x' * 4096)
+            except BlockingIOError:
+                pass
+            finally:
+                writer.setblocking(True)
+            fd = writer.fileno()
+            self.assert_diagnostics_return_without_waiting(fd)
+
+    def test_full_pipe_drops_diagnostics_without_changing_shared_flags(self):
+        read_fd, fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, fd)
+        writer = os.open(f'/proc/self/fd/{fd}', os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            while True:
+                try:
+                    os.write(writer, b'x' * 4096)
+                except BlockingIOError:
+                    break
+        finally:
+            os.close(writer)
+        self.assert_diagnostics_return_without_waiting(fd)
+
+    def assert_diagnostics_return_without_waiting(self, fd):
+        # A regressed blocking write cannot hang the suite; the child owns the alarm.
+        source = ('from offsite_remote import _write_diagnostics; import signal; '
+                  'signal.alarm(2); _write_diagnostics(["offsite: payload pause idle"])')
+        result = subprocess.run([sys.executable, '-c', source], stderr=fd, timeout=5)
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(os.get_blocking(fd))
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux pause proof uses procfs and pidfds')

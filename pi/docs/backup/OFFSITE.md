@@ -247,9 +247,13 @@ does not count toward the restic
 command's execution timeout; advisory and schedule deadlines still run.
 Other runs, including `vanpi-offsite-resume.service` and direct commands, stop
 the transfer on the first refusal. See [unattended backups](OFFSITE_SCHEDULE.md).
-Retry diagnostics go to stderr (the unit journal), without command output or
-exception text. Times are seconds; `stages` shows subprocess time for each
-probe attempted (including a probe that timed out), or `none`.
+Retry diagnostics are emitted as a batch after the pause/retry outcome, never
+between a refusal and pause proof or between a passing check and resuming.
+On Linux they go to stderr (the unit journal), without command output or exception
+text. Writes are best effort: a blocked, closed, or unsupported sink can drop
+or truncate the batch. Regular-file redirections do not receive these lines.
+Times are seconds; `stages` shows subprocess time for each probe attempted
+(including a probe that timed out), or `none`.
 
 ```text
 offsite: admission retry starting [phase:stage:reason] elapsed=0.000s stages uplink=0.000s ...
@@ -271,8 +275,8 @@ such as ignition or a remote hold still take precedence over admission results.
 On Linux the guard launches only its probe children at nice 0 and best-effort
 I/O class 2, level 4; their descendants inherit those priorities. The unit's
 cgroup weights and restic/rclone priorities do not change. If the Linux
-priority adjustment is unavailable, the probe still runs and the journal logs
-`offsite: probe priority unavailable`. On macOS it is a no-op.
+priority adjustment is unavailable, the probe still runs at inherited priority
+without a priority warning. On macOS the adjustment is a no-op.
 
 The two remote evidence files keep only the latest attempt of each operation and are overwritten by
 later attempts; consult captured command output or the unit journal for older

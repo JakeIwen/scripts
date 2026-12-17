@@ -46,7 +46,6 @@ def no_core_dumps():
 IOPRIO_SET_SYSCALL = {'aarch64': 30, 'x86_64': 251}
 IOPRIO_WHO_PROCESS = 1
 IOPRIO_BEST_EFFORT_4 = (2 << 13) | 4
-PROBE_PRIORITY_WARNING = b'offsite: probe priority unavailable\n'
 
 
 @lru_cache(maxsize=1)
@@ -58,19 +57,11 @@ def _ioprio_setter():
                    IOPRIO_BEST_EFFORT_4)
 
 
-def _warn_probe_priority(journal):
-    try:
-        os.write(journal, PROBE_PRIORITY_WARNING)
-    except OSError:
-        pass  # A missing journal must not turn a working probe into a refusal.
-
-
-def _set_probe_priority(set_ioprio, journal):
+def _set_probe_priority(set_ioprio):
     try:
         original_nice = os.getpriority(os.PRIO_PROCESS, 0)
         if original_nice < 0:
             # A nonstandard caller might not be able to restore a negative nice.
-            _warn_probe_priority(journal)
             return
         if original_nice:
             os.setpriority(os.PRIO_PROCESS, 0, 0)
@@ -80,30 +71,18 @@ def _set_probe_priority(set_ioprio, journal):
         except Exception:
             if original_nice:
                 os.setpriority(os.PRIO_PROCESS, 0, original_nice)
-            raise
     except Exception:
-        _warn_probe_priority(journal)
-    finally:
-        os.close(journal)
+        pass  # No I/O before exec: Popen is still waiting for this child.
 
 
 def _spawn_command(name, argv, *, probe_priority, pass_fds, **kwargs):
-    if name == 'restic':
-        return subprocess.Popen(argv, pass_fds=pass_fds, preexec_fn=no_core_dumps, **kwargs)
-    if not probe_priority or not sys.platform.startswith('linux'):
-        return subprocess.Popen(argv, pass_fds=pass_fds, **kwargs)
-    try:
-        set_ioprio = _ioprio_setter()
-        # Probe stderr is captured with stdout. The fixed warning goes to the journal instead.
-        journal = os.dup(2)
-    except (OSError, KeyError, ImportError, AttributeError):
-        _warn_probe_priority(2)
-        return subprocess.Popen(argv, pass_fds=pass_fds, **kwargs)
-    try:
-        return subprocess.Popen(argv, pass_fds=(*pass_fds, journal),
-                                preexec_fn=partial(_set_probe_priority, set_ioprio, journal), **kwargs)
-    finally:
-        os.close(journal)
+    preexec = no_core_dumps if name == 'restic' else None
+    if name != 'restic' and probe_priority and sys.platform.startswith('linux'):
+        try:
+            preexec = partial(_set_probe_priority, _ioprio_setter())
+        except (OSError, KeyError, ImportError, AttributeError):
+            pass
+    return subprocess.Popen(argv, pass_fds=pass_fds, preexec_fn=preexec, **kwargs)
 
 
 class CommandFailed(RuntimeError):
@@ -177,11 +156,12 @@ class Commands:
             self.deadline, self._probe_cleanup_deadline = previous, previous_cleanup
 
     @contextmanager
-    def pause_payload(self):
+    def pause_payload(self, diagnostics=None):
         """Yield None when idle, True when quiesced, or False when pause cannot be proved."""
         payload = self._payload
         if payload is None:
-            print('offsite: payload pause idle', file=sys.stderr)
+            if diagnostics is not None:
+                diagnostics.append('offsite: payload pause idle')
             yield None
             return
         from offsite_smb import PauseResult
@@ -189,12 +169,14 @@ class Commands:
         outcome = payload.pause(self.allowed)
         finished = time.monotonic()
         paused = outcome.result == PauseResult.CONFIRMED
-        if paused:
-            print(f'offsite: payload pause confirmed elapsed={finished - started:.3f}s', file=sys.stderr)
-        else:
-            states = ' '.join(f'{state}={count}' for state, count in outcome.unstopped) or 'none'
-            print(f'offsite: payload pause not-proved reason={outcome.result.value} '
-                  f'elapsed={finished - started:.3f}s unstopped {states}', file=sys.stderr)
+        if diagnostics is not None:
+            elapsed = finished - started
+            if paused:
+                diagnostics.append(f'offsite: payload pause confirmed elapsed={elapsed:.3f}s')
+            else:
+                states = ' '.join(f'{state}={count}' for state, count in outcome.unstopped) or 'none'
+                diagnostics.append(f'offsite: payload pause not-proved reason={outcome.result.value} '
+                                   f'elapsed={elapsed:.3f}s unstopped {states}')
         yield paused
         if paused:
             payload.resume()
