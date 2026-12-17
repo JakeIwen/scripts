@@ -18,7 +18,7 @@ import offsite_schedule as schedule
 import offsite_schedule_state as state
 from offsite_unlimited import ROUTER_FLAG
 from pi.tests.backup.offsite_schedule_fixtures import ScheduledCase
-from pi.tests.backup.test_offsite_unlimited import OFFLINE
+from pi.tests.backup.test_offsite_unlimited import ACTIVE_MEMBER, CONNECTING, DISCONNECTING, OFFLINE, ROUTER
 
 
 class ScheduleAdmissionTests(ScheduledCase):
@@ -48,6 +48,31 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertIn('network-refused', result)
         self.assertFalse(self.named('restic'))
         self.assertEqual(self.progress()['next_at'], self.clock.time() + state.BACKOFF[0])
+
+    def test_readiness_only_retries_legacy_transition_shapes(self):
+        def recover_on_second_sample(_commands, name, args):
+            if (name, args) == ('uplink', (ROUTER_FLAG,)) and len(self.named('uplink')) == 2:
+                self.probes.probes.router = ROUTER
+
+        self.on_command = recover_on_second_sample
+        for initial, members in ((DISCONNECTING, ('', ' unreachable\n', ' clientwan (67.5%)\n')),
+                                 (CONNECTING, ('', ' clientwan (67.5%)\n'))):
+            for member in members:
+                with self.subTest(initial=initial, member=member):
+                    self.calls.clear()
+                    self.probes.probes.router = initial.replace(ACTIVE_MEMBER, member)
+                    result = self.ready(os.EX_TEMPFAIL)
+                    self.assertIn('scheduled skip', result)
+                    self.assertIn('before-identity-verification:uplink:clientwan-disconnecting', result)
+                    self.assertEqual(self.named('uplink'), [(ROUTER_FLAG,)])
+                    self.assertFalse(self.named('restic'))
+        for initial in (DISCONNECTING, CONNECTING, CONNECTING.replace(ACTIVE_MEMBER, ' unreachable\n')):
+            with self.subTest(control=initial):
+                self.calls.clear()
+                self.probes.probes.router = initial
+                self.ready()
+                self.assertEqual(self.named('uplink')[:2], [(ROUTER_FLAG,)] * 2)
+                self.assertFalse(self.named('restic'))
 
     def test_advisory_supervisor_clock_jump_does_not_start_a_second_pass(self):
         self.cfg.commands['stall'] = sys.executable

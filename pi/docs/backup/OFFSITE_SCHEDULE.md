@@ -47,15 +47,18 @@ preceding service exits. An hourly fallback also checks readiness if the
 first trigger was skipped; it cannot bypass the recorded retry time. When no
 payload is active, the worker repeats the full admission check once immediately
 with fresh evidence and normal probe timeouts after a probe timeout or the strict
-guard's `uplink:stale-evidence` or `uplink:clientwan-disconnecting`, unless a
-stop is requested. `uplink:clientwan-offline`, other classified collector
+guard's `uplink:stale-evidence`, unless a stop is requested. It also retries
+`uplink:clientwan-disconnecting` with `clientwan` at 100%, or with a connecting
+tracker and an `unreachable` policy. Other transition shapes,
+`uplink:clientwan-offline`, other classified collector
 exits, and `metered:stale-evidence` are not retried. Readiness shares a 60-second
 budget across both passes and won't retry after it runs out.
 
 Only an active transfer in the dedicated `vanpi-offsite-auto.service` or
 `vanpi-offsite.service` systemd cgroup can pause for up to two fresh checks and
 resumes only on a pass. During an identity-verified transfer the same paused
-retry also covers `uplink:clientwan-offline`. Settling for five seconds before
+retry also covers the transition shapes excluded from the idle retry and
+`uplink:clientwan-offline`. Settling for five seconds before
 the first retry and 15 before the second gives the hotspot time to recover; the
 [paused probe timeouts and 90-second window](OFFSITE.md#dashboard-data)
 bound the wait below the backend's usual idle timeout. Stop requests are checked

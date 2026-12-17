@@ -318,7 +318,10 @@ def offsite_cli_evidence(flag):
     except strict.ProbeRefused as exc:
         if exc.check is not None:
             print(strict.POLICY_CHECK_PREFIX + exc.check.value, file=sys.stderr, flush=True)
-        return {'error': strict.PROBE_ERROR, 'checked_at': time.time(), 'reason': exc.reason.value}, 1
+        evidence = {'error': strict.PROBE_ERROR, 'checked_at': time.time(), 'reason': exc.reason.value}
+        if exc.paused_retry_only:
+            evidence[strict.PAUSED_RETRY_ONLY] = True
+        return evidence, 1
 
 
 def main(argv):

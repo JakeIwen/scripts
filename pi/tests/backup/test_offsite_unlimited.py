@@ -146,7 +146,7 @@ class CollectorTests(unittest.TestCase):
                 with patch.object(probes, 'router', probes.router.replace('(31)', f'({mask})')):
                     probes.collect()
 
-    def assert_probe_reason(self, probes, reason, check=None):
+    def assert_probe_reason(self, probes, reason, check=None, *, paused_only=False):
         rc, output, stderr = probes.cli(ROUTER_FLAG)
         self.assertEqual(stderr, f'{POLICY_DIAGNOSTIC}{check}\n' if check else '')
         self.assertEqual(rc, 1)
@@ -154,7 +154,10 @@ class CollectorTests(unittest.TestCase):
         self.assertNotIn(PIN, output)
         payload = json.loads(output)
         self.assertIsInstance(payload.pop('checked_at'), float)
-        self.assertEqual(payload, {'error': 'uplink inspection failed', 'reason': reason})
+        expected = {'error': 'uplink inspection failed', 'reason': reason}
+        if paused_only:
+            expected['paused_retry_only'] = True
+        self.assertEqual(payload, expected)
 
     def test_degraded_balanced_membership_requires_explicit_transition_or_link_down(self):
         for report, reason in (
@@ -166,7 +169,9 @@ class CollectorTests(unittest.TestCase):
                 with self.subTest(reason=reason, report=report, member=member):
                     probes = Probes()
                     probes.router = report.replace(ACTIVE_MEMBER, member)
-                    self.assert_probe_reason(probes, reason)
+                    legacy = member == ACTIVE_MEMBER or report == CONNECTING and member == ' unreachable\n'
+                    self.assert_probe_reason(probes, reason, paused_only=report in (CONNECTING, DISCONNECTING)
+                                             and not legacy)
         for member in ('', ' unreachable\n', ' clientwan (67.5%)\n'):
             with self.subTest(online_member=member):
                 probes = Probes()
@@ -488,6 +493,20 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         ])
         self.assertIn('[after-identity-verification:uplink:clientwan-offline]', self.diagnostics_text)
 
+    def test_new_transition_recovers_only_with_verified_identity_and_proven_pause(self):
+        self.start_transition(DISCONNECTING.replace(ACTIVE_MEMBER, ' unreachable\n'))
+        clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', ROUTER))
+        self.repo.verified = False
+        with self.assertRaisesRegex(Interrupted, r'before-identity-verification:uplink:clientwan-disconnecting'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, [])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+        self.repo.verified = True
+        self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused', 'resumed'])
+        self.assertEqual(sum(clock.sleeps), 5)
+        self.assertEqual(self.commands.calls[-1], ('uplink', (ANTENNA_FLAG,)))
+
     def test_online_tracker_is_not_enough_if_a_later_check_refuses(self):
         self.start_transition()
         self.commands.peer['Online'] = False
@@ -523,13 +542,18 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 3)
         self.assertIn('gave up attempts=2', self.diagnostics_text)
 
-    def test_idle_offline_refusal_does_not_retry(self):
+    def test_idle_pause_only_refusals_do_not_retry(self):
         self.start_transition(OFFLINE)
         clock = self.fake_clock(paused=None)
-        with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-offline'):
-            self.repo.network_guard()
+        for report, reason in ((OFFLINE, 'clientwan-offline'),
+                               (CONNECTING.replace(ACTIVE_MEMBER, ''), 'clientwan-disconnecting')):
+            with self.subTest(reason=reason):
+                self.commands.probes.router = report
+                self.commands.calls.clear()
+                with self.assertRaisesRegex(Interrupted, f'uplink:{reason}'):
+                    self.repo.network_guard()
+                self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
         self.assertEqual(clock.events, [])
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
 
     def test_hard_policy_refusal_is_logged_without_pausing(self):
         self.start_transition(OFFLINE.replace('starwan {"up":false}', 'starwan {"up":true}'))

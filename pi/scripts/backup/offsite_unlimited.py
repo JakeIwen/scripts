@@ -25,6 +25,7 @@ RULE = 'default_rule_v4'
 MEMBER = {'name': 'clientwan', 'percent': 100}
 HEADER = '__OFFSITE_ROUTER__'
 PROBE_ERROR = 'uplink inspection failed'
+PAUSED_RETRY_ONLY = 'paused_retry_only'
 
 
 class ProbeReason(str, Enum):
@@ -58,10 +59,11 @@ class PolicyCheck(str, Enum):
 
 
 class ProbeRefused(ValueError):
-    def __init__(self, reason: ProbeReason, check=None):
+    def __init__(self, reason: ProbeReason, check=None, *, paused_retry_only=False):
         super().__init__(reason.value)
         self.reason = reason
         self.check = check
+        self.paused_retry_only = paused_retry_only
 
 
 @contextmanager
@@ -158,6 +160,7 @@ def check_policies(lines, *, degraded_clientwan=False):
     # A truncated/malformed member must never disappear from the active policy.
     policies = {}
     current = None
+    reduced = False
     for line in lines:
         if re.fullmatch(r'[A-Za-z0-9_]+:', line):
             current = line[:-1]
@@ -177,12 +180,13 @@ def check_policies(lines, *, degraded_clientwan=False):
         require(name in MWAN and name not in rows and all(row in MWAN for row in rows))
         if percent == '100':
             require(not fraction or not fraction.strip('0'))
-        if current == POLICY:
-            require(percent == '100' or (degraded_clientwan and name == MEMBER['name']
-                                         and (len(percent) == 1 or not percent.startswith('0'))))
+        if current == POLICY and percent != '100':
+            require(degraded_clientwan and name == MEMBER['name']
+                    and (len(percent) == 1 or not percent.startswith('0')))
+            reduced = True
         rows.append(name)
     require(all(rows or (degraded_clientwan and name == POLICY) for name, rows in policies.items()))
-    return policies
+    return policies.get(POLICY), reduced
 
 
 def interface_statuses(rows):
@@ -235,7 +239,8 @@ def router_evidence(output, mac_address):
     with policy_check(PolicyCheck.RULE_SET):
         require(lines[3:start] == [f'mwan3.{RULE}=rule'])
     with policy_check(PolicyCheck.IPV6_POLICY):
-        require(check_policies(lines[v6 + 1:interfaces]).get(POLICY) == ['unreachable'])
+        ipv6_members, _ = check_policies(lines[v6 + 1:interfaces])
+        require(ipv6_members == ['unreachable'])
     with policy_check(PolicyCheck.TRACKERS):
         tracker = check_interfaces(lines[interfaces + 1:devices])
     with policy_check(PolicyCheck.DEVICES):
@@ -262,12 +267,15 @@ def router_evidence(output, mac_address):
         # The named policy can temporarily hold no route (empty or unreachable),
         # or only a reduced clientwan share. A missing policy or any alternate
         # member, even at zero share, isn't evidence of this transient shape.
-        members = check_policies(lines[v4 + 1:v6], degraded_clientwan=degraded).get(POLICY)
+        members, reduced = check_policies(lines[v4 + 1:v6], degraded_clientwan=degraded)
         require(members == [MEMBER['name']] or (degraded and members in ([], ['unreachable'])))
     if offline:
         raise ProbeRefused(ProbeReason.CLIENTWAN_OFFLINE)
     if transitional:
-        raise ProbeRefused(ProbeReason.CLIENTWAN_DISCONNECTING)
+        # Only the original transition shapes can get the immediate idle retry.
+        legacy = (members == [MEMBER['name']] and not reduced
+                  or clientwan_state == 'connecting' and members == ['unreachable'])
+        raise ProbeRefused(ProbeReason.CLIENTWAN_DISCONNECTING, paused_retry_only=not legacy)
     return {'router': {'reachable': True, 'default_policy': POLICY, 'route_members': [MEMBER.copy()]},
             'wireless_uplinks': {'clientwan': {'up': True, 'ssid_verified': ssid},
                                  'lifiwan': {'up': False}, 'starwan': {'up': False}},
