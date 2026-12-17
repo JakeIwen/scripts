@@ -19,7 +19,7 @@ import icloud_uplink
 import offsite_remote
 from offsite_config import REMOTE_CONSUMER
 from offsite_remote import PEER_PING_ARGS, RemoteRepository
-from offsite_repository import CommandFailed, Commands, Interrupted, durable_json, records
+from offsite_repository import CommandFailed, CommandTimedOut, Commands, Interrupted, durable_json, records
 from offsite_schedule_state import SCHEDULE
 from offsite_unlimited import ANTENNA_FLAG, ROUTER_FLAG
 from pi.tests.backup.offsite_remote_fixtures import RetryClock, SECRET, SmbFixture
@@ -318,6 +318,8 @@ class GuardCommands(Commands):
                 raise CommandFailed(SENSITIVE, SENSITIVE)
             return json.dumps(self.policy)
         if name == 'tailscale' and args[:1] == ('ping',):
+            if self.ping_answers == 'timeout':
+                raise CommandTimedOut(SENSITIVE)
             if not self.ping_answers:
                 raise CommandFailed(SENSITIVE, SENSITIVE)
             return 'pong'
@@ -378,8 +380,10 @@ class GuardTests(unittest.TestCase):
             self.repo.network_guard()
         self.assertEqual(self.commands.calls[-1], ping)
         self.commands.ping_answers = True
+        self.commands.calls.clear()
         self.repo.network_guard()
-        self.assertIn(ping, self.commands.calls)
+        self.assertIn(('tailscale', ('ping', '-c', '1', '--until-direct=false', '--tsmp', '--timeout', '5s',
+                                     self.commands.address)), self.commands.calls)
         self.assertEqual(self.commands.calls[-1], ('uplink', (ANTENNA_FLAG,)))
         # This host's own control session stays required, and an online peer is never pinged.
         self.commands.calls.clear()
@@ -392,6 +396,13 @@ class GuardTests(unittest.TestCase):
         self.commands.self_online = True
         self.repo.network_guard()
         self.assertNotIn(ping, self.commands.calls)
+
+    def test_a_ping_that_times_out_is_its_own_retryable_reason(self):
+        self.commands.peer['Online'] = False
+        self.commands.ping_answers = 'timeout'
+        with self.assertRaisesRegex(Interrupted, r'\[before-identity-verification:tailscale-ping:timeout\]'):
+            self.repo.network_guard()
+        self.assertTrue(offsite_remote._retryable_admission('tailscale-ping:timeout', allow_paused_only=False))
 
     def test_status_schema_override_and_approval_failures_never_get_to_antenna_or_child(self):
         c = self.commands

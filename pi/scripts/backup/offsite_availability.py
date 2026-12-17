@@ -33,9 +33,11 @@ def remote_availability(cfg, *, command=subprocess.run):
                     or any(not isinstance(ip, str) for ip in row['TailscaleIPs'])):
                 raise ValueError('unknown peer identity')
         peers = [row for row in status['Peer'].values() if transport['address'] in row['TailscaleIPs']]
-        if own['Online'] is False or len(peers) == 1 and peers[0].get('Online') is False:
+        if own['Online'] is False:
             return {'state': 'unavailable', 'reason': 'network-offline'}
-        if len(peers) != 1 or peers[0].get('Online') is not True:
+        # The peer's flag is its coordination-server session, which can drop while the
+        # tunnel works; admission then pings it, so an offline flag stays unverified here.
+        if len(peers) != 1 or type(peers[0].get('Online')) is not bool:
             raise ValueError('peer state unknown')
         result = command(['/usr/bin/ip', '-j', '-4', 'route', 'get', transport['address']],
                          capture_output=True, text=True, timeout=2, check=False)

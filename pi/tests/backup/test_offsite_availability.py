@@ -24,8 +24,8 @@ class AvailabilityTests(unittest.TestCase):
                                         'transport_password': 'x' * 48}))
         self.path.chmod(0o600)
 
-    def command(self, online=True, route='tailscale0'):
-        values = [json.dumps({'BackendState': 'Running', 'Self': {'Online': True},
+    def command(self, online=True, route='tailscale0', self_online=True):
+        values = [json.dumps({'BackendState': 'Running', 'Self': {'Online': self_online},
                   'Peer': {'nas': {'Online': online, 'TailscaleIPs': ['100.64.0.10']}}}),
                   json.dumps([{'dev': route}])]
         return Mock(side_effect=[subprocess.CompletedProcess([], 0, value, '') for value in values])
@@ -39,9 +39,19 @@ class AvailabilityTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs['timeout'] == 2 for call in command.call_args_list))
         self.assertNotIn('x' * 48, str(command.call_args_list))
 
-    def test_offline_or_wrong_route_is_unavailable(self):
-        for command in (self.command(online=False), self.command(route='eth0')):
+    def test_offline_host_or_wrong_route_is_unavailable(self):
+        for command in (self.command(self_online=False), self.command(route='eth0')):
             self.assertEqual(remote_availability(self.cfg, command=command)['state'], 'unavailable')
+
+    def test_peer_listed_offline_stays_unverified_so_a_paused_backup_can_resume(self):
+        # Admission pings such a peer; the dashboard must not call it a network outage.
+        command = self.command(online=False)
+        self.assertEqual(remote_availability(self.cfg, command=command),
+                         {'state': 'unknown', 'reason': 'target-unverified'})
+        self.assertEqual([call.args[0][0] for call in command.call_args_list],
+                         ['/usr/bin/tailscale', '/usr/bin/ip'])
+        self.assertEqual(remote_availability(self.cfg, command=self.command(online=False, route='eth0'))['state'],
+                         'unavailable')
 
     def test_unconfigured_and_unknown_are_distinct_and_do_not_probe_network(self):
         command = Mock()

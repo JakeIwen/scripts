@@ -205,7 +205,9 @@ evidence is null. Evidence passes through all fields from `remote-check.json` an
 for older consumers. `availability` is null for local targets (the dashboard uses its
 validated block-device inventory instead), or `{state, reason}` for remote targets:
 `unavailable/not-configured`, `unavailable/network-offline`, `unknown/probe-failed`,
-or `unknown/target-unverified`. An online Tailscale peer is never proof that the
+or `unknown/target-unverified`. A peer that Tailscale lists offline but that routes
+through `tailscale0` also reports `unknown/target-unverified`, since admission pings it
+(Resume stays available). An online Tailscale peer is never proof that the
 receiver has the correct disk; full target verification remains a run-time guard.
 
 For `Remote offsite admission denied or unknown`, read the bracketed
