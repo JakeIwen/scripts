@@ -244,9 +244,28 @@ backend's idle timeout. A confirmed pause does not count toward the restic
 command's execution timeout; advisory and schedule deadlines still run.
 Other runs, including `vanpi-offsite-resume.service` and direct commands, stop
 the transfer on the first refusal. See [unattended backups](OFFSITE_SCHEDULE.md).
-A successful retry logs
-`offsite: admission check retried after [phase:stage:reason] (attempt N)` to stderr.
-The suffix never includes raw probe data. The two remote evidence
+Retry diagnostics go to stderr (the unit journal), without command output or
+exception text. Times are seconds; `stages` shows subprocess time for each
+probe attempted (including a probe that timed out), or `none`.
+
+```text
+offsite: admission retry starting [phase:stage:reason] elapsed=0.000s stages uplink=0.000s ...
+offsite: payload pause idle
+offsite: payload pause confirmed elapsed=0.000s
+offsite: payload pause not-proved reason=TOKEN elapsed=0.000s unstopped D=2 S=1
+offsite: admission retry attempt=N settle=0.000s paused=0.000s result=RESULT stages uplink=0.000s ...
+offsite: admission retry gave up attempts=N paused=0.000s [phase:stage:reason]
+offsite: admission check retried after [phase:stage:reason] (attempt N)
+```
+
+`TOKEN` is `deadline`, `threads-running`, `identity-changed`, `os-error`, or
+`not-service`. The last proof pass counts observed unstopped thread states
+(`none` if none were observed); a deadline may cut that scan short. `RESULT`
+is `ok` or `phase:stage:reason`; a late `ok` still cannot authorize resume
+past the deadline. `paused` measures time since confirmed pause, not time
+spent proving it, and is zero on the idle path or when proof fails. Stops
+such as ignition or a remote hold still take precedence over admission results.
+The two remote evidence
 files keep only the latest attempt of each operation and are overwritten by
 later attempts; consult captured command output or the unit journal for older
 refusals from logged runs.

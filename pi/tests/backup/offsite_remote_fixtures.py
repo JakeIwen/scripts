@@ -52,6 +52,33 @@ with (Path(os.environ['OFFSITE_FIXTURE']).parent / 'executions.jsonl').open('a')
 """
 
 
+PULSE_PROGRAM = '''
+import os, signal, subprocess, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+level = int(sys.argv[1]) if len(sys.argv) == 2 else 2
+child = None
+
+def stopped(*_):
+    (root / f'term-{level}').touch()
+    if child is not None:
+        child.wait(timeout=10)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stopped)
+if level:
+    child = subprocess.Popen([sys.executable, __file__, str(level - 1)],
+                             start_new_session=not (root / 'same-session').exists())
+(root / f'pid-{level}').write_text(str(os.getpid()))
+with (root / f'bytes-{level}').open('ab', buffering=0) as output:
+    while not (root / 'finish-payload').exists():
+        output.write(b'x')
+        time.sleep(0.01)
+if child is not None:
+    child.wait(timeout=10)
+'''
+
+
 class RemoteFixture(OffsiteFixture):
     # Real receipt/readback commands perform several key derivations on the Pi.
     command_timeout = 180

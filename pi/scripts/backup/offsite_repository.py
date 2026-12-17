@@ -116,19 +116,25 @@ class Commands:
         """Yield None when idle, True when quiesced, or False when pause cannot be proved."""
         payload = self._payload
         if payload is None:
+            print('offsite: payload pause idle', file=sys.stderr)
             yield None
+            return
+        from offsite_smb import PauseResult
+        started = time.monotonic()
+        outcome = payload.pause(self.allowed)
+        finished = time.monotonic()
+        paused = outcome.result == PauseResult.CONFIRMED
+        if paused:
+            print(f'offsite: payload pause confirmed elapsed={finished - started:.3f}s', file=sys.stderr)
         else:
-            try:
-                paused = payload.pause(self.allowed)
-            except OSError:
-                # Incomplete tree evidence must never license a retry with a live payload.
-                paused = False
-            paused_at = time.monotonic() if paused else None
-            yield paused
-            if paused_at is not None:
-                payload.resume()
-                # Credit only a confirmed pause that ended in a successful resume.
-                self._paused_seconds += time.monotonic() - paused_at
+            states = ' '.join(f'{state}={count}' for state, count in outcome.unstopped) or 'none'
+            print(f'offsite: payload pause not-proved reason={outcome.result.value} '
+                  f'elapsed={finished - started:.3f}s unstopped {states}', file=sys.stderr)
+        yield paused
+        if paused:
+            payload.resume()
+            # Credit only a confirmed pause that ended in a successful resume.
+            self._paused_seconds += time.monotonic() - finished
 
     @contextmanager
     def signals(self):

@@ -6,6 +6,9 @@ starts `<rclone> serve restic --stdio ...` itself and passes it its environment,
 so the SMB credentials travel only in RCLONE_SMB_* variables, the password in
 rclone's obscured form, and never in argv or a config file.
 """
+from collections import Counter
+from dataclasses import dataclass
+from enum import Enum
 import os
 from pathlib import Path
 import re
@@ -204,9 +207,28 @@ def _payload_members(root, rclone, deadline):
         members.update(children)
 
 
-def _threads_stopped(pid, deadline):
-    return all((row := _proc_stat(task / 'stat')) is None or row[0] in STOPPED_STATES
-               for task in _task_paths(pid, deadline))
+class PauseResult(str, Enum):
+    CONFIRMED = 'confirmed'
+    DEADLINE = 'deadline'
+    THREADS_RUNNING = 'threads-running'
+    IDENTITY_CHANGED = 'identity-changed'
+    OS_ERROR = 'os-error'
+    NOT_SERVICE = 'not-service'
+
+
+@dataclass(frozen=True)
+class PauseOutcome:
+    result: PauseResult
+    unstopped: tuple[tuple[str, int], ...] = ()
+
+
+def _count_unstopped(pid, deadline, counts):
+    for task in _task_paths(pid, deadline):
+        row = _proc_stat(task / 'stat')
+        if row is not None and row[0] not in STOPPED_STATES:
+            # Do not print arbitrary /proc content as a state token.
+            state = row[0]
+            counts[state.decode() if len(state) == 1 and state.isalpha() else 'unknown'] += 1
 
 
 class PayloadPause:
@@ -259,8 +281,23 @@ class PayloadPause:
 
     def pause(self, allowed):
         # A killed supervisor cannot CONT its children; require the service's cgroup backstop.
-        if not sys.platform.startswith('linux') or _service_cgroup() not in OFFSITE_SERVICE_CGROUPS:
-            return False
+        counts = Counter()
+        try:
+            if not sys.platform.startswith('linux') or _service_cgroup() not in OFFSITE_SERVICE_CGROUPS:
+                return PauseOutcome(PauseResult.NOT_SERVICE)
+            if self._prove_pause(allowed, counts):
+                return PauseOutcome(PauseResult.CONFIRMED)
+        except ProcessLookupError:
+            result = PauseResult.IDENTITY_CHANGED
+        except TimeoutError:
+            result = PauseResult.THREADS_RUNNING if counts else PauseResult.DEADLINE
+        except OSError:
+            result = PauseResult.OS_ERROR
+        else:
+            result = PauseResult.THREADS_RUNNING if counts else PauseResult.DEADLINE
+        return PauseOutcome(result, tuple(sorted(counts.items())))
+
+    def _prove_pause(self, allowed, counts):
         deadline = time.monotonic() + PAUSE_SECONDS
         allowed()
         self._stop(self.root, None, deadline)
@@ -269,14 +306,19 @@ class PayloadPause:
             allowed()
             used_children = self._stop_children(allowed, deadline)
             required = self.handles if used_children else (self.root,)
-            if not all(_threads_stopped(pid, deadline) for pid in required):
+            counts.clear()
+            for pid in required:
+                _count_unstopped(pid, deadline, counts)
+            if counts:
                 confirmed = None
                 time.sleep(0.01)
                 continue
             members = _payload_members(self.root, self.rclone, deadline)
             for pid, started in members.items():
                 self._stop(pid, started, deadline)
-            stopped = all(pid in self.handles and _threads_stopped(pid, deadline) for pid in members)
+            for pid in members:
+                _count_unstopped(pid, deadline, counts)
+            stopped = not counts and members.keys() <= self.handles.keys()
             _check_pause_deadline(deadline)
             if stopped and members == confirmed:
                 return True
