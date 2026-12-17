@@ -16,8 +16,9 @@ def main(stream, label, target_kind, launched):
     cause = (status.get('last_result') or {}).get('cause', '')
     started = status.get('started')
     if not isinstance(started, (int, float)) or started < launched:
+        earlier = f' (that earlier run ended: {cause})' if cause else ''
         print(f'unconfirmed: the Pi status is from an earlier run (started {started}); '
-              f'this run did not start. {cause}'.rstrip())
+              f'this run did not start; see journalctl -u vanpi-offsite on the Pi{earlier}')
         return 1
     if status.get('label') != label or status.get('target_kind') != target_kind:
         print(f"unconfirmed: status names {status.get('label')} ({status.get('target_kind')}), "
