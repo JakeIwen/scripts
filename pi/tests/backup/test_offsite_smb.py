@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -364,6 +365,80 @@ class ExecuteTests(unittest.TestCase):
         with patch('offsite_smb.reap') as reap, self.assertRaises(Interrupted):
             self.execute('sleep', rclone_env=self.rclone_env, guard=stop, timeout=None)
         reap.assert_called_once_with('/nonexistent/bin/rclone')
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'Linux pause proof uses procfs and pidfds')
+class PauseProofTests(unittest.TestCase):
+    def simulate_pause(self, blocked_until, stop_at=None):
+        # Inject only the procfs observations, clock and signal syscalls. A D-state
+        # thread is not safely reproducible by actually stalling test-disk I/O.
+        with tempfile.TemporaryDirectory() as temp:
+            proc = Path(temp)
+            (proc / 'self').mkdir()
+            (proc / 'self/cgroup').write_text('0::/system.slice/vanpi-offsite-auto.service\n')
+            process = proc / '123'
+            leader = process / 'task/123'
+            blocked = process / 'task/124'
+            running = process / 'task/125'
+            for task in (leader, blocked, running):
+                task.mkdir(parents=True)
+                (task / 'children').touch()
+
+            def state(path, value):
+                # Fields beyond state, ppid, session and starttime are unused by the proof.
+                (path / 'stat').write_text(f'123 (fixture) {value} 1 123 123 ' + '0 ' * 16)
+
+            state(process, 'T')
+            state(leader, 'T')
+            state(blocked, 'D')
+            state(running, 'R')
+            clock = SimpleNamespace(now=0.0)
+
+            def sleep(_):
+                clock.now += 0.25
+                if clock.now >= blocked_until:
+                    state(blocked, 'T')
+                    state(running, 'T')
+
+            def allowed():
+                if stop_at is not None and clock.now >= stop_at:
+                    raise Interrupted('stop requested')
+
+            def open_pidfd(pid):
+                self.assertEqual(pid, 123)
+                return os.open(os.devnull, os.O_RDONLY)
+
+            payload = offsite_smb.PayloadPause(SimpleNamespace(pid=123), None)
+            with (patch.object(offsite_smb, 'PROC', proc),
+                  patch.object(offsite_smb, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)),
+                  patch('offsite_smb.os.pidfd_open', side_effect=open_pidfd),
+                  patch('offsite_smb.signal.pidfd_send_signal') as send):
+                try:
+                    outcome = payload.pause(allowed)
+                    if outcome.result == offsite_smb.PauseResult.CONFIRMED:
+                        payload.resume()
+                    signals = [call.args[1] for call in send.call_args_list]
+                    return outcome, clock.now, signals
+                finally:
+                    payload.close()
+
+    def test_pause_can_prove_threads_stopped_after_the_old_two_second_limit(self):
+        outcome, seconds, signals = self.simulate_pause(3)
+        self.assertEqual(outcome, offsite_smb.PauseOutcome(offsite_smb.PauseResult.CONFIRMED))
+        self.assertGreaterEqual(seconds, 3)
+        self.assertLess(seconds, 10)
+        self.assertEqual(signals, [signal.SIGSTOP, signal.SIGCONT])
+
+    def test_pause_fails_closed_and_reports_unstopped_threads_at_the_deadline(self):
+        outcome, seconds, signals = self.simulate_pause(11)
+        self.assertEqual(outcome.result, offsite_smb.PauseResult.THREADS_RUNNING)
+        self.assertEqual(outcome.unstopped, (('D', 1), ('R', 1)))
+        self.assertEqual(seconds, 10)
+        self.assertEqual(signals, [signal.SIGSTOP])
+
+    def test_stop_request_interrupts_pause_proof_after_the_old_limit(self):
+        with self.assertRaisesRegex(Interrupted, 'stop requested'):
+            self.simulate_pause(11, stop_at=3)
 
 
 class SmbRepositoryTests(unittest.TestCase):

@@ -123,7 +123,8 @@ def processes(proc=Path('/proc')):
 
 
 PROC = Path('/proc')
-PAUSE_SECONDS = 2
+# Let threads stuck in disk reads finish and stop before giving up on the pause.
+PAUSE_SECONDS = 10
 STOPPED_STATES = frozenset((b'T', b't', b'Z', b'X'))
 # Both dedicated launchers use KillMode=mixed with the final cgroup SIGKILL.
 OFFSITE_SERVICE_CGROUPS = frozenset({
