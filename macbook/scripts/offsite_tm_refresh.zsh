@@ -16,11 +16,13 @@ volume=${OFFSITE_TM_REFRESH_VOLUME:-/Volumes/Backups of m4mac}
 
 # --remote copies to the registered NAS target (OFFSITE_NAS.md) instead of the local drive.
 remote=()
+label_given=
 usage() { print -u2 'Usage: offsite_tm_refresh.zsh [--label LABEL] [--remote]'; exit 2; }
 while (( $# )); do
   case $1 in
-    --label) (( $# >= 2 )) || usage; label=$2; shift 2 ;;
-    --remote) remote=(--remote); shift ;;
+    # One label, never an option word: '--label --remote' must not drop --remote.
+    --label) (( $# >= 2 )) && [[ -z $label_given && $2 != -* ]] || usage; label=$2; label_given=1; shift 2 ;;
+    --remote) (( ! ${#remote} )) || usage; remote=(--remote); shift ;;
     *) usage ;;
   esac
 done
@@ -86,6 +88,10 @@ mount -t smbfs | awk -v share="$share" '$0 ~ "/" share " \\(smbfs" {print $3}' |
 for i in {1..12}; do [[ $(pi_handles) == 0 ]] && break; sleep 10; done
 [[ $(pi_handles) == 0 ]] || { ssh vanpi "sudo smbstatus -L 2>/dev/null | grep '$image' | head -5"; exit 1; }
 
+# The Pi's clock at launch; the final check accepts only a status newer than this.
+launched=$(ssh vanpi 'date +%s')
+[[ $launched == <-> ]] || { print -u2 'Cannot read the Pi clock; not starting'; exit 1; }
+
 # Start the offsite Time Machine copy in a detached Pi unit.
 ssh vanpi "sudo systemd-run --unit=$unit --collect --service-type=exec --property=KillMode=mixed --property=TimeoutStopSec=120 /home/pi/scripts/backup/offsite_backup.sh backup $remote --label $label --only time-machine"
 
@@ -96,5 +102,8 @@ reload_agent
 # Wait for the copy to finish; a dropped connection retries the check.
 until ssh -o ConnectTimeout=15 vanpi "! systemctl -q is-active $unit"; do sleep 60; done
 
-# Show the final status.
-ssh vanpi 'sudo /home/pi/scripts/backup/offsite_backup.sh status' | /usr/bin/python3 -c 'import json,sys; s=json.load(sys.stdin); print(s["result"], (s.get("last_result") or {}).get("cause", ""))'
+# Show the final status, failing unless it is this run's confirmed Time Machine success.
+target_kind=local
+(( ${#remote} )) && target_kind=remote
+ssh vanpi 'sudo /home/pi/scripts/backup/offsite_backup.sh status' \
+  | /usr/bin/python3 -I -B "${0:A:h}/offsite_tm_refresh_status.py" "$label" "$target_kind" "$launched"
