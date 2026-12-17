@@ -38,9 +38,13 @@ RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]
 METERED_READ_TIMEOUT = 6
 ADMISSION_TIMEOUTS = {'uplink': 35, 'metered': METERED_READ_TIMEOUT,
                       'metered-status': METERED_READ_TIMEOUT, 'tailscale-status': 5,
-                      'route': 5, 'antenna': 12}
+                      'tailscale-ping': 8, 'route': 5, 'antenna': 12}
 PAUSED_RETRY_TIMEOUTS = {**ADMISSION_TIMEOUTS, 'metered': 15, 'metered-status': 15,
-                         'tailscale-status': 10, 'route': 10, 'antenna': 15}
+                         'tailscale-status': 10, 'tailscale-ping': 10, 'route': 10, 'antenna': 15}
+# A peer's Online flag is its session with Tailscale's coordination server, not the
+# tunnel: a NAS can stay "offline" there for hours while it answers through the tunnel.
+# One TSMP ping proves the WireGuard path to the address end to end.
+PEER_PING_ARGS = ('ping', '-c', '1', '--until-direct=false', '--tsmp', '--timeout', '5s')
 # Give load bursts time to clear without approaching the backend's idle timeout.
 PAUSED_RETRY_DELAYS = (5, 15)
 PAUSED_RETRY_WINDOW = 90
@@ -426,6 +430,10 @@ class RemoteRepository(LocalRepository):
             failure = 'invalid-response'
             status = decode(response)
             reason = tailscale_status_reason(status, transport['address'])
+            if reason == 'peer-offline':
+                stage, failure = 'tailscale-ping', None
+                reason = self._peer_ping_refusal(stages, timeouts, transport['address'])
+                stage, failure = 'tailscale-status', 'invalid-response'
             if reason is not None:
                 return f'tailscale-status:{reason}'
             if unlimited:
@@ -460,6 +468,14 @@ class RemoteRepository(LocalRepository):
                 failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
                                'invalid-response')
             return f'{stage}:{failure}'
+
+    def _peer_ping_refusal(self, stages, timeouts, address):
+        # Only a peer listed offline is pinged; this host's own Online flag stays required.
+        try:
+            self._run_probe(stages, 'tailscale-ping', timeouts, 'tailscale', *PEER_PING_ARGS, address)
+        except CommandFailed:
+            return 'peer-offline'
+        return None
 
     def _run_probe(self, stages, stage, timeouts, name, *args, **kwargs):
         started = time.monotonic()

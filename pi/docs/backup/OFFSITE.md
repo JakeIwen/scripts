@@ -235,7 +235,11 @@ what to check:
   evaluate the evidence or policy. `denied` is a negative verdict with no
   recognized public reason, not a failed command.
 - `tailscale-status`, `route`: check the local Tailscale backend, local/peer
-  online flags, unique peer match or route device. `peer-missing` means no
+  online flags, unique peer match or route device. The peer's flag is its
+  session with Tailscale's coordination server, which can drop for hours while
+  the tunnel works, so a peer listed offline is pinged once (`tailscale ping
+  --tsmp`, stage `tailscale-ping`); `peer-offline` means that ping failed too.
+  The Pi's own flag has no such fallback. `peer-missing` means no
   matching peer, including when `Peer` is null or an empty map. `wrong-device`
   is a route to a different interface; `invalid-response` means the reply
   could not be used.

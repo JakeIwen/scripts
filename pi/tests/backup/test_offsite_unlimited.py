@@ -18,7 +18,7 @@ from unittest.mock import patch
 import icloud_uplink
 import offsite_remote
 from offsite_config import REMOTE_CONSUMER
-from offsite_remote import RemoteRepository
+from offsite_remote import PEER_PING_ARGS, RemoteRepository
 from offsite_repository import CommandFailed, Commands, Interrupted, durable_json, records
 from offsite_schedule_state import SCHEDULE
 from offsite_unlimited import ANTENNA_FLAG, ROUTER_FLAG
@@ -294,6 +294,8 @@ class GuardCommands(Commands):
         self.policy = {'config': first_run_config().as_dict(), 'policy': HostPolicy().as_dict()}
         self.admit = {'allowed': True, 'reason': 'unmetered'}
         self.peer = {'Online': True, 'TailscaleIPs': [self.address]}
+        self.self_online = True
+        self.ping_answers = False
         self.route = [{'dev': 'tailscale0', 'dst': self.address}]
         self.fail_status = False
 
@@ -315,8 +317,13 @@ class GuardCommands(Commands):
             if self.fail_status:
                 raise CommandFailed(SENSITIVE, SENSITIVE)
             return json.dumps(self.policy)
+        if name == 'tailscale' and args[:1] == ('ping',):
+            if not self.ping_answers:
+                raise CommandFailed(SENSITIVE, SENSITIVE)
+            return 'pong'
         if name == 'tailscale':
-            return json.dumps({'BackendState': 'Running', 'Self': {'Online': True}, 'Peer': {'nas': self.peer}})
+            return json.dumps({'BackendState': 'Running', 'Self': {'Online': self.self_online},
+                               'Peer': {'nas': self.peer}})
         if name == 'route':
             return json.dumps(self.route)
         if name == 'restic':
@@ -363,6 +370,28 @@ class GuardTests(unittest.TestCase):
         self.commands.probes.router = ROUTER.replace('wan {"up":true}', 'wan {"up":false}')
         self.repo.network_guard()
         self.assertEqual(self.commands.probes.calls[-1][0], 'router')
+
+    def test_peer_listed_offline_is_admitted_only_when_a_tunnel_ping_answers(self):
+        ping = ('tailscale', (*PEER_PING_ARGS, self.commands.address))
+        self.commands.peer['Online'] = False
+        with self.assertRaisesRegex(Interrupted, r'\[before-identity-verification:tailscale-status:peer-offline\]'):
+            self.repo.network_guard()
+        self.assertEqual(self.commands.calls[-1], ping)
+        self.commands.ping_answers = True
+        self.repo.network_guard()
+        self.assertIn(ping, self.commands.calls)
+        self.assertEqual(self.commands.calls[-1], ('uplink', (ANTENNA_FLAG,)))
+        # This host's own control session stays required, and an online peer is never pinged.
+        self.commands.calls.clear()
+        self.commands.self_online = False
+        with self.assertRaisesRegex(Interrupted, 'tailscale-status:self-and-peer-offline'):
+            self.repo.network_guard()
+        self.commands.peer['Online'] = True
+        with self.assertRaisesRegex(Interrupted, 'tailscale-status:self-offline'):
+            self.repo.network_guard()
+        self.commands.self_online = True
+        self.repo.network_guard()
+        self.assertNotIn(ping, self.commands.calls)
 
     def test_status_schema_override_and_approval_failures_never_get_to_antenna_or_child(self):
         c = self.commands
@@ -514,7 +543,8 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         with self.assertRaisesRegex(Interrupted, 'tailscale-status:peer-offline'):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
-        self.assertEqual(self.commands.calls[-1], ('tailscale', ('status', '--json')))
+        self.assertEqual(self.commands.calls[-2:], [('tailscale', ('status', '--json')),
+                                                    ('tailscale', (*PEER_PING_ARGS, self.commands.address))])
 
     def test_persistent_transition_exhausts_retries_without_resuming(self):
         self.start_transition()
