@@ -402,15 +402,21 @@ class GuardTests(unittest.TestCase):
         # Three 2 s tries plus CLI startup must fit inside the stage's own deadline.
         self.assertEqual(timeouts, [10])
         self.assertEqual(self.commands.calls[-1], ('uplink', (ANTENNA_FLAG,)))
-        # This host's own control session stays required, and an online peer is never pinged.
-        self.commands.calls.clear()
+        # This host's own flag is its control session too: a pong admits, a failed ping
+        # keeps the status reason, and with both flags online nothing is pinged.
         self.commands.self_online = False
-        with self.assertRaisesRegex(Interrupted, 'tailscale-status:self-and-peer-offline'):
-            self.repo.network_guard()
-        self.commands.peer['Online'] = True
-        with self.assertRaisesRegex(Interrupted, 'tailscale-status:self-offline'):
-            self.repo.network_guard()
+        for peer_online, reason in ((False, 'self-and-peer-offline'), (True, 'self-offline')):
+            with self.subTest(peer_online=peer_online):
+                self.commands.peer['Online'] = peer_online
+                self.commands.ping_answers = True
+                self.commands.calls.clear()
+                self.repo.network_guard()
+                self.assertIn(ping, self.commands.calls)
+                self.commands.ping_answers = False
+                with self.assertRaisesRegex(Interrupted, f'tailscale-status:{reason}'):
+                    self.repo.network_guard()
         self.commands.self_online = True
+        self.commands.calls.clear()
         self.repo.network_guard()
         self.assertNotIn(ping, self.commands.calls)
 

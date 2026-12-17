@@ -205,9 +205,9 @@ evidence is null. Evidence passes through all fields from `remote-check.json` an
 for older consumers. `availability` is null for local targets (the dashboard uses its
 validated block-device inventory instead), or `{state, reason}` for remote targets:
 `unavailable/not-configured`, `unavailable/network-offline`, `unknown/probe-failed`,
-or `unknown/target-unverified`. A peer that Tailscale lists offline but that routes
-through `tailscale0` also reports `unknown/target-unverified`, since admission pings it
-(Resume stays available). An online Tailscale peer is never proof that the
+or `unknown/target-unverified`. When Tailscale lists the peer or the Pi itself offline
+but the address routes through `tailscale0`, it also reports `unknown/target-unverified`,
+since admission pings the peer (Resume stays available). An online Tailscale peer is never proof that the
 receiver has the correct disk; full target verification remains a run-time guard.
 
 For `Remote offsite admission denied or unknown`, read the bracketed
@@ -237,14 +237,15 @@ what to check:
   evaluate the evidence or policy. `denied` is a negative verdict with no
   recognized public reason, not a failed command.
 - `tailscale-status`, `route`: check the local Tailscale backend, local/peer
-  online flags, unique peer match or route device. The peer's flag is its
-  session with Tailscale's coordination server, which can drop for hours while
-  the tunnel works, so a peer listed offline is pinged (`tailscale ping
-  --tsmp`, stage `tailscale-ping`, up to three 2 s tries, stopping at the first
-  answer, so one lost packet does not stop a run); `peer-offline` means the
-  ping failed: three unanswered tries, or an immediate error such as no
-  matching peer.
-  The Pi's own flag has no such fallback. `peer-missing` means no
+  online flags, unique peer match or route device. Both flags are sessions
+  with Tailscale's coordination server (the Pi's own is false from each map-poll
+  reconnect until control answers), which can drop for minutes or hours while
+  the tunnel works, so when either is listed offline the peer is pinged
+  (`tailscale ping --tsmp`, stage `tailscale-ping`, up to three 2 s tries,
+  stopping at the first answer, so one lost packet does not stop a run);
+  `peer-offline`, `self-offline` and `self-and-peer-offline` mean that ping
+  failed: three unanswered tries, or an immediate error such as no matching
+  peer. `peer-missing` means no
   matching peer, including when `Peer` is null or an empty map. `wrong-device`
   is a route to a different interface; `invalid-response` means the reply
   could not be used.

@@ -39,9 +39,13 @@ class AvailabilityTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs['timeout'] == 2 for call in command.call_args_list))
         self.assertNotIn('x' * 48, str(command.call_args_list))
 
-    def test_offline_host_or_wrong_route_is_unavailable(self):
-        for command in (self.command(self_online=False), self.command(route='eth0')):
+    def test_wrong_route_is_unavailable_and_an_offline_host_flag_is_unverified(self):
+        for command in (self.command(route='eth0'), self.command(self_online=False, route='eth0')):
             self.assertEqual(remote_availability(self.cfg, command=command)['state'], 'unavailable')
+        # This host's flag is its control session; admission pings the peer instead.
+        for online in (True, False):
+            self.assertEqual(remote_availability(self.cfg, command=self.command(online=online, self_online=False)),
+                             {'state': 'unknown', 'reason': 'target-unverified'})
 
     def test_peer_listed_offline_stays_unverified_so_a_paused_backup_can_resume(self):
         # Admission pings such a peer; the dashboard must not call it a network outage.

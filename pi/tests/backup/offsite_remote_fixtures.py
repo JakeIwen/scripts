@@ -39,6 +39,9 @@ if name == 'metered':
     print(json.dumps({'allowed': not (root/'denied').exists(), 'reason':'fixture'}))
 elif name == 'route':
     print(json.dumps([{'dev':'eth0' if (root/'wrong-route').exists() else 'tailscale0'}]))
+elif name == 'tailscale' and sys.argv[1:2] == ['ping']:
+    # An offline fixture has no tunnel either, so its ping fails like the real CLI's.
+    raise SystemExit(1 if (root/'offline').exists() else 0)
 elif name == 'tailscale':
     online=not (root/'offline').exists()
     print(json.dumps({'BackendState':'Running','Self':{'Online':online},'Peer':{'nas':{'Online':online,'TailscaleIPs':['100.64.0.10']}}}))

@@ -49,6 +49,11 @@ PAUSED_RETRY_TIMEOUTS = {**ADMISSION_TIMEOUTS, 'metered': 15, 'metered-status': 
 # every few seconds through a run, and one lost packet (about 1 in 130 on 2026-12-17)
 # stopped an hour-long restore test.
 PEER_PING_ARGS = ('ping', '-c', '3', '--until-direct=false', '--tsmp', '--timeout', '2s')
+# This host's own Online flag is likewise its control session (tailscaled sets it from
+# health.GetInPollNetMap: false while the map poll reconnects, until the first map
+# response). It went false mid-run on 2026-12-17 with every tunnel ping answered and
+# stopped the restore test again, so either flag listed false is settled by the ping.
+CONTROL_SESSION_REASONS = frozenset({'peer-offline', 'self-offline', 'self-and-peer-offline'})
 # Give load bursts time to clear without approaching the backend's idle timeout.
 PAUSED_RETRY_DELAYS = (5, 15)
 PAUSED_RETRY_WINDOW = 90
@@ -434,9 +439,9 @@ class RemoteRepository(LocalRepository):
             failure = 'invalid-response'
             status = decode(response)
             reason = tailscale_status_reason(status, transport['address'])
-            if reason == 'peer-offline':
+            if reason in CONTROL_SESSION_REASONS:
                 stage, failure = 'tailscale-ping', None
-                reason = self._peer_ping_refusal(stages, timeouts, transport['address'])
+                reason = self._peer_ping_refusal(stages, timeouts, transport['address'], reason)
                 stage, failure = 'tailscale-status', 'invalid-response'
             if reason is not None:
                 return f'tailscale-status:{reason}'
@@ -473,12 +478,12 @@ class RemoteRepository(LocalRepository):
                                'invalid-response')
             return f'{stage}:{failure}'
 
-    def _peer_ping_refusal(self, stages, timeouts, address):
-        # Only a peer listed offline is pinged; this host's own Online flag stays required.
+    def _peer_ping_refusal(self, stages, timeouts, address, reason):
+        # Only an Online flag listed false is pinged; a failed ping keeps the status reason.
         try:
             self._run_probe(stages, 'tailscale-ping', timeouts, 'tailscale', *PEER_PING_ARGS, address)
         except CommandFailed:
-            return 'peer-offline'
+            return reason
         return None
 
     def _run_probe(self, stages, stage, timeouts, name, *args, **kwargs):
