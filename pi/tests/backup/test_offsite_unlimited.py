@@ -3,7 +3,10 @@
 A malformed row, usable standby or policy override must not let a repository
 command run or continue, even if other probes would say it was safe.
 """
+from contextlib import redirect_stdout
 from copy import deepcopy
+from functools import partial
+from io import StringIO
 import json
 import os
 import subprocess
@@ -13,12 +16,13 @@ import unittest
 from unittest.mock import patch
 
 import icloud_uplink
+import offsite_remote
 from offsite_config import REMOTE_CONSUMER
 from offsite_remote import RemoteRepository
 from offsite_repository import CommandFailed, Commands, Interrupted, durable_json, records
 from offsite_schedule_state import SCHEDULE
 from offsite_unlimited import ANTENNA_FLAG, ROUTER_FLAG
-from pi.tests.backup.offsite_remote_fixtures import SECRET, SmbFixture
+from pi.tests.backup.offsite_remote_fixtures import RetryClock, SECRET, SmbFixture
 from shared.metered.admission import cloud_permits
 from shared.metered.config import first_run_config
 from shared.metered.records import HostPolicy
@@ -58,6 +62,9 @@ starwan {"up":false}
 clientwan {"up":true,"l3_device":"sta0"}
 RADIO sta0 {"ssid":"private-test-pin","mode":"Client","bssid":"02:00:00:00:00:01"}
 '''
+ONLINE_TRACKER = 'clientwan is online and tracking is active (online 07h:37m:37s, uptime 11h:02m:34s)'
+DISCONNECTING = ROUTER.replace(ONLINE_TRACKER, 'clientwan is disconnecting and tracking is active')
+OFFLINE = ROUTER.replace(ONLINE_TRACKER, 'clientwan is offline and tracking is active (1)')
 ANTENNA = '''ath0 IEEE 802.11ng ESSID:"other-network"
  Mode:Managed Frequency:2.424 GHz Access Point: Not-Associated
  Bit Rate:0 kb/s
@@ -70,6 +77,8 @@ class Probes:
         self.router, self.antenna = ROUTER, ANTENNA
         self.calls = []
         self.failed: Optional[str] = None
+        self.fail_code = 1
+        self.router_timeout = False
         self.ipv6 = '[]'
         self.ipv4 = json.dumps([dict(dev='eth0', gateway=first_run_config().home_network.gateway,
                                      prefsrc='192.168.1.42')])
@@ -80,11 +89,23 @@ class Probes:
         else:
             name = 'antenna' if args[-1] == '/sbin/iwconfig ath0' else 'router'
         self.calls.append((name, timeout, args))
-        return subprocess.CompletedProcess(args, int(name == self.failed), getattr(self, name), '')
+        if name == 'router' and self.router_timeout:
+            raise subprocess.TimeoutExpired(args, timeout, output=SENSITIVE)
+        return subprocess.CompletedProcess(args, self.fail_code if name == self.failed else 0,
+                                           getattr(self, name), SENSITIVE)
 
     def collect(self, flag=ROUTER_FLAG) -> dict:
         with patch('icloud_uplink.os.geteuid', return_value=0):
             return icloud_uplink.collect_offsite(flag, self.command)
+
+
+    def cli(self, flag=ROUTER_FLAG):
+        stdout = StringIO()
+        collect = partial(icloud_uplink.collect_offsite, command=self.command)
+        with (patch('icloud_uplink.collect_offsite', collect),
+              patch('icloud_uplink.os.geteuid', return_value=0), redirect_stdout(stdout)):
+            rc = icloud_uplink.main([flag])
+        return rc, stdout.getvalue()
 
 
 class CollectorTests(unittest.TestCase):
@@ -120,12 +141,48 @@ class CollectorTests(unittest.TestCase):
                 with patch.object(probes, 'router', probes.router.replace('(31)', f'({mask})')):
                     probes.collect()
 
+    def assert_probe_reason(self, probes, reason):
+        rc, output = probes.cli(ROUTER_FLAG)
+        self.assertEqual(rc, 1)
+        self.assertNotIn(SENSITIVE, output)
+        self.assertNotIn(PIN, output)
+        payload = json.loads(output)
+        self.assertIsInstance(payload.pop('checked_at'), float)
+        self.assertEqual(payload, {'error': 'uplink inspection failed', 'reason': reason})
+
+    def test_collector_reports_tracker_and_policy_refusals(self):
+        connecting = ROUTER.replace(ONLINE_TRACKER, 'clientwan is connecting and tracking is active (3)')
+        down = DISCONNECTING.split('RADIO ')[0].replace('"up":true,"l3_device":"sta0"', '"up":false')
+        for report, reason in (
+            (DISCONNECTING, 'clientwan-disconnecting'),
+            (connecting.replace(' clientwan (100%)', ' unreachable'), 'clientwan-disconnecting'),
+            (OFFLINE.replace(' clientwan (100%)', ' unreachable'), 'clientwan-offline'),
+            (down, 'clientwan-offline'),
+            (DISCONNECTING.replace('02:00:00:00:00:01', '00:00:00:00:00:00'), 'clientwan-offline'),
+            (DISCONNECTING.replace(' clientwan (100%)', ' wan (100%)'), 'policy-rejected'),
+            (DISCONNECTING.replace('tracking is active\n interface lifiwan',
+                                   'tracking is paused\n interface lifiwan'), 'policy-rejected'),
+            (DISCONNECTING.replace('"mode":"Client"', '"mode":"AP"'), 'policy-rejected'),
+        ):
+            with self.subTest(reason=reason, report=report):
+                probes = Probes()
+                probes.router = report
+                self.assert_probe_reason(probes, reason)
+
     def test_nonzero_probe_even_with_a_plausible_report_is_never_evidence(self):
         probes = Probes()
-        for failed in ('ipv4', 'ipv6', 'router', 'antenna'):
+        for failed in ('ipv4', 'ipv6'):
             probes.failed = failed
-            with self.subTest(failed=failed), self.assertRaises(subprocess.CalledProcessError):
-                probes.collect(ANTENNA_FLAG if failed == 'antenna' else ROUTER_FLAG)
+            self.assert_probe_reason(probes, 'local-route-failed')
+        probes.failed = 'router'
+        self.assert_probe_reason(probes, 'remote-query-failed')
+        probes.fail_code = 255
+        self.assert_probe_reason(probes, 'router-ssh-failed')
+        probes.router_timeout = True
+        self.assert_probe_reason(probes, 'router-ssh-timeout')
+        probes.failed = 'antenna'
+        with self.assertRaises(subprocess.CalledProcessError):
+            probes.collect(ANTENNA_FLAG)
 
     def test_unknown_skipped_or_duplicate_rows_and_inconsistent_routes_refuse(self):
         probes = Probes()
@@ -188,13 +245,14 @@ class GuardCommands(Commands):
     def run(self, name, *args, **kwargs):
         self.calls.append((name, args))
         if name == 'uplink':
-            try:
-                result = self.probes.collect(*args)
-            except (ValueError, subprocess.SubprocessError):
-                raise CommandFailed(SENSITIVE, SENSITIVE) from None
+            rc, output = self.probes.cli(*args)
+            if rc:
+                raise CommandFailed(SENSITIVE, output)
             if self.after_probe:
-                self.after_probe(result)
-            return json.dumps(result)
+                evidence = json.loads(output)
+                self.after_probe(evidence)
+                return json.dumps(evidence)
+            return output
         if name == 'metered' and args == ('admit', REMOTE_CONSUMER):
             json.loads(kwargs['input_text'])
             return json.dumps(self.admit)
@@ -348,3 +406,80 @@ class GuardTests(unittest.TestCase):
         self.repo.require_unlimited(self.schedule)
         self.assert_refused()
         self.assertFalse(self.commands.calls)
+
+
+class TrackerRetryTests(RetryClock, unittest.TestCase):
+    setUp = GuardTests.setUp
+
+    def start_transition(self, report=DISCONNECTING):
+        self.repo.verify()
+        self.commands.calls.clear()
+        self.commands.probes.router = report
+        self.lines = []
+        self.enterContext(patch.object(offsite_remote, '_write_diagnostics', self.capture_diagnostics))
+
+    def test_paused_transfer_resumes_only_after_every_fresh_check(self):
+        self.start_transition()
+        clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', ROUTER))
+        original = self.commands.run
+
+        def run(name, *args, **kwargs):
+            if self.commands.calls:
+                self.assertEqual(clock.events, ['paused'])
+            return original(name, *args, **kwargs)
+
+        with patch.object(self.commands, 'run', side_effect=run):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused', 'resumed'])
+        self.assertEqual(self.commands.calls, [
+            ('uplink', (ROUTER_FLAG,)), ('uplink', (ROUTER_FLAG,)), ('metered', ('admit', REMOTE_CONSUMER)),
+            ('metered', ('status', '--json')), ('tailscale', ('status', '--json')),
+            ('route', ('-j', '-4', 'route', 'get', self.commands.address)), ('uplink', (ANTENNA_FLAG,)),
+        ])
+        self.assertIn('[after-identity-verification:uplink:clientwan-disconnecting]', self.diagnostics_text)
+
+    def test_online_tracker_is_not_enough_if_a_later_check_refuses(self):
+        self.start_transition()
+        self.commands.peer['Online'] = False
+        clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', ROUTER))
+        with self.assertRaisesRegex(Interrupted, 'tailscale-status:peer-offline'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls[-1], ('tailscale', ('status', '--json')))
+
+    def test_persistent_transition_exhausts_retries_without_resuming(self):
+        self.start_transition()
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-disconnecting'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 3)
+
+    def test_elapsed_window_keeps_the_payload_paused(self):
+        self.start_transition()
+        clock = self.fake_clock(after_pause=lambda clock: setattr(clock, 'now', clock.now + 91))
+        with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-disconnecting'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+
+    def test_transition_to_offline_stops_without_a_second_retry(self):
+        self.start_transition()
+        clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', OFFLINE))
+        with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-offline'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 2)
+
+    def test_initial_offline_and_unrecognized_failure_do_not_pause(self):
+        self.start_transition(OFFLINE)
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-offline'):
+            self.repo.network_guard()
+        for raw in ('not JSON', '{"error":"uplink inspection failed","reason":"private-probe-data"}'):
+            with patch.object(self.commands, 'run', side_effect=CommandFailed(SENSITIVE, raw)) as run:
+                with self.assertRaisesRegex(Interrupted, r'uplink:exit\]$'):
+                    self.repo.network_guard()
+                run.assert_called_once()
+        self.assertEqual(clock.events, [])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])

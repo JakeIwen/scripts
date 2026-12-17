@@ -4,6 +4,7 @@ The dashboard parsers deliberately tolerate partial reports. Here a skipped row
 could be a second uplink. Parse the complete reports inside the frozen collector;
 return just the evidence needed by the worker and the live metering CLI.
 """
+from enum import Enum
 import ipaddress
 import json
 import math
@@ -22,6 +23,28 @@ POLICY = 'balanced'
 RULE = 'default_rule_v4'
 MEMBER = {'name': 'clientwan', 'percent': 100}
 HEADER = '__OFFSITE_ROUTER__'
+PROBE_ERROR = 'uplink inspection failed'
+
+
+class ProbeReason(str, Enum):
+    CLIENTWAN_DISCONNECTING = 'clientwan-disconnecting'
+    CLIENTWAN_OFFLINE = 'clientwan-offline'
+    POLICY_REJECTED = 'policy-rejected'
+    LOCAL_ROUTE_FAILED = 'local-route-failed'
+    ROUTER_SSH_TIMEOUT = 'router-ssh-timeout'
+    ROUTER_SSH_FAILED = 'router-ssh-failed'
+    REMOTE_QUERY_FAILED = 'remote-query-failed'
+
+
+class ProbeRefused(ValueError):
+    def __init__(self, reason: ProbeReason):
+        super().__init__(reason.value)
+        self.reason = reason
+
+
+_TRANSITIONAL = ('connecting', 'disconnecting')
+
+
 # Capture each command separately under -e: a failed uci/ubus call must not
 # turn into an empty rule list or an apparently disconnected standby.
 ROUTER_QUERY = r'''
@@ -42,6 +65,10 @@ for iface in wan lifiwan starwan clientwan; do
     state=$(/bin/ubus -S call network.interface.$iface status)
     printf '%s %s\n' "$iface" "$state"
 done
+# With no station there may be no device to query; the parser still requires
+# explicit down evidence and never admits a report without a verified radio.
+up=$(printf '%s' "$state" | /usr/bin/jsonfilter -e '@.up')
+[ "$up" != false ] || exit 0
 dev=$(printf '%s' "$state" | /usr/bin/jsonfilter -e '@.l3_device')
 case "$dev" in ''|*[!a-zA-Z0-9_.:-]*) exit 1;; esac
 printf 'RADIO %s ' "$dev"
@@ -49,7 +76,8 @@ printf 'RADIO %s ' "$dev"
 '''
 _DURATION = r'[0-9]+h:[0-5][0-9]m:[0-5][0-9]s'
 _INTERFACE = re.compile(
-    rf'interface (\w+) is (online|offline|disabled)(?: ({_DURATION}, uptime {_DURATION}))?'
+    rf"interface (\w+) is (online|offline|disabled|{'|'.join(_TRANSITIONAL)})"
+    rf'(?: ({_DURATION}, uptime {_DURATION}))?'
     rf' and tracking is (active|paused)(?: \((online {_DURATION}, uptime {_DURATION}|[1-9]|[12][0-9]|3[01])\))?',
     re.ASCII)
 _MEMBER = re.compile(r'(\w+) \((100|[0-9]{1,2})(?:\.([0-9]+))?%\)', re.ASCII)
@@ -84,12 +112,16 @@ def check_interfaces(lines):
         require(name not in states and not (detail and legacy_time))
         states[name] = state
         if name == 'clientwan':
-            require(state == 'online' and tracking == 'active')
-            require(legacy_time or (detail and detail.startswith('online ')))
+            if state == 'online':
+                require(tracking == 'active' and (legacy_time or (detail and detail.startswith('online '))))
+            elif state in _TRANSITIONAL:
+                require(tracking == 'active' and not legacy_time and (not detail or detail.isdecimal()))
+            else:
+                require(state == 'offline' and (not detail or detail.isdecimal()))
         else:
             require(state in ('offline', 'disabled') and (not detail or detail.isdecimal()))
     require(states.keys() == MWAN)
-    return states['wan']
+    return states
 
 
 def check_policies(lines):
@@ -131,12 +163,13 @@ def router_states(output):
     start, v4, v6, interfaces, devices, states = map(lines.index, markers)
     require(start + 1 == v4 < v6 < interfaces < devices < states)
     require(lines[:start] == [HEADER, POLICY, 'unreachable', f'mwan3.{RULE}=rule'])
-    require(check_policies(lines[v4 + 1:v6]).get(POLICY) == [MEMBER['name']])
+    v4_members = check_policies(lines[v4 + 1:v6]).get(POLICY)
     require(check_policies(lines[v6 + 1:interfaces]).get(POLICY) == ['unreachable'])
-    wan_state = check_interfaces(lines[interfaces + 1:devices])
+    tracker = check_interfaces(lines[interfaces + 1:devices])
+    wan_state = tracker['wan']
     require(sorted(lines[devices + 1:states]) == sorted('network.interface.' + name for name in DEVICES))
     rows = lines[states + 1:]
-    require(len(rows) == 5)
+    require(len(rows) in (4, 5))
     statuses = {}
     for name, line in zip(('wan', 'lifiwan', 'starwan', 'clientwan'), rows):
         key, value = line.split(' ', 1)
@@ -144,23 +177,34 @@ def router_states(output):
         record = strict_json(value)
         require(isinstance(record, dict) and type(record.get('up')) is bool)
         statuses[name] = record
-    require(not statuses['lifiwan']['up'] and not statuses['starwan']['up'] and statuses['clientwan']['up'])
-    prefix, device, value = rows[-1].split(' ', 2)
-    require(prefix == 'RADIO' and device == statuses['clientwan'].get('l3_device'))
-    require(re.fullmatch(r'[a-zA-Z0-9_.:-]{1,50}', device))
+    require(not statuses['lifiwan']['up'] and not statuses['starwan']['up'])
     # A disabled tracker says nothing about an up WAN. Only an explicit
     # offline result plus the antenna's own AP evidence can disqualify it.
     require(not statuses['wan']['up'] or wan_state == 'offline')
-    return statuses['wan']['up'], wan_state, strict_json(value)
+    if not statuses['clientwan']['up'] or tracker['clientwan'] == 'offline':
+        raise ProbeRefused(ProbeReason.CLIENTWAN_OFFLINE)
+    require(len(rows) == 5)
+    # While connecting, the exact policy may still be at its unreachable
+    # fallback. No alternate uplink is allowed, even for a retry.
+    require(v4_members == [MEMBER['name']]
+            or (tracker['clientwan'] == 'connecting' and v4_members == ['unreachable']))
+    prefix, device, value = rows[-1].split(' ', 2)
+    require(prefix == 'RADIO' and device == statuses['clientwan'].get('l3_device'))
+    require(re.fullmatch(r'[a-zA-Z0-9_.:-]{1,50}', device))
+    return statuses['wan']['up'], wan_state, tracker['clientwan'], strict_json(value)
 
 
 def router_evidence(output, mac_address):
-    wan_up, wan_state, radio = router_states(output)
+    wan_up, wan_state, clientwan_state, radio = router_states(output)
     require(isinstance(radio, dict) and radio.get('mode') == 'Client')
     ssid, bssid = radio.get('ssid'), radio.get('bssid')
+    if isinstance(bssid, str) and bssid == '00:00:00:00:00:00':
+        raise ProbeRefused(ProbeReason.CLIENTWAN_OFFLINE)
     require(isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32 and ssid.isprintable())
     require(isinstance(bssid, str) and mac_address.fullmatch(bssid)
-            and bssid.lower() not in ('00:00:00:00:00:00', 'ff:ff:ff:ff:ff:ff'))
+            and bssid.lower() != 'ff:ff:ff:ff:ff:ff')
+    if clientwan_state in _TRANSITIONAL:
+        raise ProbeRefused(ProbeReason.CLIENTWAN_DISCONNECTING)
     return {'router': {'reachable': True, 'default_policy': POLICY, 'route_members': [MEMBER.copy()]},
             'wireless_uplinks': {'clientwan': {'up': True, 'ssid_verified': ssid},
                                  'lifiwan': {'up': False}, 'starwan': {'up': False}},

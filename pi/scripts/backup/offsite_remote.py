@@ -32,7 +32,8 @@ ADMISSION_REFUSAL = ('Remote offsite admission denied or unknown; '
 COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'os-error',
                   RuntimeError: 'other-command-error'}
 RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]),
-                                         ('uplink', 'stale-evidence')})
+                                         ('uplink', 'stale-evidence'),
+                                         ('uplink', strict.ProbeReason.CLIENTWAN_DISCONNECTING.value)})
 METERED_READ_TIMEOUT = 6
 ADMISSION_TIMEOUTS = {'uplink': 35, 'metered': METERED_READ_TIMEOUT,
                       'metered-status': METERED_READ_TIMEOUT, 'tailscale-status': 5,
@@ -131,6 +132,16 @@ def transport_config(path):
     # it with core dumps still enabled, so the guard lives here rather than at each caller.
     no_core_dumps()
     return validate_transport(read_protected_json(path, 'Unsafe offsite remote configuration'), kinds=TRANSPORT_KINDS)
+
+
+def uplink_exit_reason(output):
+    try:
+        payload = strict.strict_json(output)
+        if isinstance(payload, dict) and payload.get('error') == strict.PROBE_ERROR:
+            return strict.ProbeReason(payload.get('reason')).value
+    except (ValueError, RecursionError):
+        pass
+    return COMMAND_ERRORS[CommandFailed]
 
 
 def _retryable_admission(reason):
@@ -412,6 +423,8 @@ class RemoteRepository(LocalRepository):
         except Interrupted:
             raise
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, OverflowError) as exc:
+            if failure is None and stage == 'uplink' and unlimited and isinstance(exc, CommandFailed):
+                return f'{stage}:{uplink_exit_reason(exc.output)}'
             if failure is None:
                 failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
                                'invalid-response')

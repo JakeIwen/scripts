@@ -217,6 +217,15 @@ what to check:
 - `uplink`, `metered`: check fresh uplink collection and the metered decision.
   `uplink-offline` and `identity-unknown` describe evidence gaps that can occur
   during handover; `policy-hold` means policy refused on a metered or unknown network.
+  The strict router collector reports `clientwan-disconnecting` for an active
+  connecting or disconnecting tracker with otherwise eligible router/radio
+  evidence, and `clientwan-offline` for a confirmed offline tracker, down
+  interface or disassociated radio. `policy-rejected` means the router or radio
+  report did not meet strict admission; `local-route-failed` means the Pi route
+  commands did not yield usable evidence. `router-ssh-timeout`, `router-ssh-failed`
+  and `remote-query-failed` distinguish a timed-out router SSH call, a failed SSH
+  launch/connection and a router query that started but exited unsuccessfully.
+  An unrecognized collector error still reports `uplink:exit`.
   `router-unreachable` means the collector could not reach the router;
   `incomplete-evidence-or-invalid-policy` means the admission CLI could not
   evaluate the evidence or policy. `denied` is a negative verdict with no
@@ -229,14 +238,16 @@ what to check:
 
 For command failures, `exit` means a nonzero exit, `timeout` the output-reader
 deadline, `os-error` an OS error, and `other-command-error` a separate runtime
-failure. After a command timeout or the strict guard's `uplink:stale-evidence`,
+failure. After a command timeout, `uplink:stale-evidence` or
+`uplink:clientwan-disconnecting`,
 the guard makes one immediate retry with normal timeouts when no payload is active.
 During a transfer, only `vanpi-offsite-auto.service` and `vanpi-offsite.service`
 can retry: they must first prove all payload threads are stopped. They allow
 up to 10 seconds for that proof so a thread blocked on disk I/O can finish its
 read and stop. An unproved pause stops the transfer without retrying. After
 proof they wait five seconds before the first fresh check and, if it still
-times out or finds stale uplink evidence, 15 seconds before the second. The paused checks allow up to 15 seconds
+times out, finds stale uplink evidence or sees the same tracker transition, 15 seconds
+before the second. `uplink:clientwan-offline` never retries. The paused checks allow up to 15 seconds
 each for metered admission, metered status and antenna; 10 each for Tailscale
 status and route; and the usual 35 for the uplink collector. All paused checks
 must finish with uplink evidence no more than 30 seconds old, measured from both

@@ -18,6 +18,7 @@ import offsite_schedule as schedule
 import offsite_schedule_state as state
 from offsite_unlimited import ROUTER_FLAG
 from pi.tests.backup.offsite_schedule_fixtures import ScheduledCase
+from pi.tests.backup.test_offsite_unlimited import OFFLINE
 
 
 class ScheduleAdmissionTests(ScheduledCase):
@@ -36,6 +37,17 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertEqual(self.status()['result'], 'interrupted')
         self.assertEqual(self.progress()['next_at'], self.clock.time() + state.BACKOFF[0])
         self.assertIsNone(self.progress()['sources']['exfat512']['last_ok'])
+
+    def test_classified_offline_refusal_keeps_network_backoff(self):
+        self.probes.probes.router = OFFLINE
+        detail = '[before-identity-verification:uplink:clientwan-offline]'
+        self.assertIn(detail, self.ready(os.EX_TEMPFAIL))
+        self.assertEqual(self.named('uplink'), [(ROUTER_FLAG,)])
+        result = self.tick()
+        self.assertIn(detail, result)
+        self.assertIn('network-refused', result)
+        self.assertFalse(self.named('restic'))
+        self.assertEqual(self.progress()['next_at'], self.clock.time() + state.BACKOFF[0])
 
     def test_advisory_supervisor_clock_jump_does_not_start_a_second_pass(self):
         self.cfg.commands['stall'] = sys.executable

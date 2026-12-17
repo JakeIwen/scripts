@@ -236,13 +236,37 @@ def collect_offsite(flag, command=run_probe_command, wall_clock=time.time):
         return strict.antenna_evidence(result.stdout)
     if flag != strict.ROUTER_FLAG:
         raise ValueError('unknown probe')
-    evidence = local_routes(command, wall_clock, strict.strict_json)
-    router = ssh_evidence_command(command, True, strict.HEADER)
-    result = router(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=True)
-                    + [strict.ROUTER_QUERY], timeout=10)
-    result.check_returncode()
-    evidence.update(strict.router_evidence(result.stdout, connectivity_status.MAC_ADDRESS))
+    try:
+        evidence = local_routes(command, wall_clock, strict.strict_json)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise strict.ProbeRefused(strict.ProbeReason.LOCAL_ROUTE_FAILED) from None
+    evidence.update(collect_offsite_router(command, strict))
     return evidence
+
+
+def collect_offsite_router(command, strict):
+    router = ssh_evidence_command(command, True, strict.HEADER)
+    try:
+        result = router(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=True)
+                        + [strict.ROUTER_QUERY], timeout=10)
+    except subprocess.TimeoutExpired:
+        raise strict.ProbeRefused(strict.ProbeReason.ROUTER_SSH_TIMEOUT) from None
+    except OSError:
+        raise strict.ProbeRefused(strict.ProbeReason.ROUTER_SSH_FAILED) from None
+    except ValueError:
+        raise strict.ProbeRefused(strict.ProbeReason.POLICY_REJECTED) from None
+    if result.returncode:
+        # SSH itself reports 255. The query prints its marker before any
+        # fallible lookup, so an early runuser failure is not a query error.
+        if result.returncode != 255 and strict.HEADER in result.stdout.splitlines():
+            raise strict.ProbeRefused(strict.ProbeReason.REMOTE_QUERY_FAILED)
+        raise strict.ProbeRefused(strict.ProbeReason.ROUTER_SSH_FAILED)
+    try:
+        return strict.router_evidence(result.stdout, connectivity_status.MAC_ADDRESS)
+    except strict.ProbeRefused:
+        raise
+    except (ValueError, OverflowError):
+        raise strict.ProbeRefused(strict.ProbeReason.POLICY_REJECTED) from None
 
 
 def collect(command=run_probe_command, wall_clock=time.time):
@@ -291,12 +315,26 @@ def collect(command=run_probe_command, wall_clock=time.time):
     return evidence
 
 
-if __name__ == '__main__':
+def offsite_cli_evidence(flag):
+    # Keep the ordinary cloud collector independent of the offsite loader.
+    import offsite_unlimited as strict
     try:
-        if len(sys.argv) > 2:
+        return collect_offsite(flag), 0
+    except strict.ProbeRefused as exc:
+        return {'error': strict.PROBE_ERROR, 'checked_at': time.time(), 'reason': exc.reason.value}, 1
+
+
+def main(argv):
+    try:
+        if len(argv) > 1:
             raise ValueError('unknown probe')
-        print(json.dumps(collect() if len(sys.argv) == 1 else collect_offsite(sys.argv[1])))
+        evidence, code = offsite_cli_evidence(argv[0]) if argv else (collect(), 0)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError, subprocess.SubprocessError):
         # Do not expose credentials, SSH output, SSIDs, or HTTP URLs in job logs.
-        print(json.dumps({'error': 'uplink inspection failed', 'checked_at': time.time()}))
-        sys.exit(1)
+        evidence, code = {'error': 'uplink inspection failed', 'checked_at': time.time()}, 1
+    print(json.dumps(evidence))
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

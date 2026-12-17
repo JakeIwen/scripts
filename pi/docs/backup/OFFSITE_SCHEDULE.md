@@ -47,8 +47,9 @@ preceding service exits. An hourly fallback also checks readiness if the
 first trigger was skipped; it cannot bypass the recorded retry time. When no
 payload is active, the worker repeats the full admission check once immediately
 with fresh evidence and normal probe timeouts after a probe timeout or the strict
-guard's `uplink:stale-evidence`, unless a stop is requested. A
-`metered:stale-evidence` denial is not retried. Readiness shares a 60-second
+guard's `uplink:stale-evidence` or `uplink:clientwan-disconnecting`, unless a
+stop is requested. `uplink:clientwan-offline`, other classified collector
+exits, and `metered:stale-evidence` are not retried. Readiness shares a 60-second
 budget across both passes and won't retry after it runs out.
 
 Only an active transfer in the dedicated `vanpi-offsite-auto.service` or
@@ -71,7 +72,8 @@ everything. A Tailscale control connection may take 15–17 minutes to
 recover. The job does not reset unrelated connections to speed this up.
 
 Unsuccessful attempts back off for 30 minutes, one hour, two hours and then
-four hours. After a network refusal (`network-refused`) or a stall
+four hours. Classified `uplink:<reason>` failures use the same backoff as
+`uplink:exit`. After a network refusal (`network-refused`) or a stall
 (`no-progress`), the next eligible tick tries the uniquely most recently
 attempted source first if it is due, is not Time Machine, and the global
 failure count is one or two. Tied timestamps keep the ordinary
