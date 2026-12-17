@@ -234,8 +234,10 @@ sudo /home/pi/scripts/backup/offsite_backup.sh receipts --label FORT-MPLS-5TB
 sudo /home/pi/scripts/backup/offsite_backup.sh status
 ```
 
-Use the local runbook's transient systemd-run wrapper for long operations and its
-Time Machine release procedure before `--only time-machine`. These commands do
+Use the local runbook's transient systemd-run wrapper for long operations. For
+`--only time-machine`, run its Mac release script with `--remote`
+(`zsh macbook/scripts/offsite_tm_refresh.zsh --label FORT-MPLS-5TB --remote`),
+which starts this command once the Mac has let go of the image. These commands do
 not enable a timer. `status.json` saves duration, overall/per-source result,
 full source and receipt IDs, and per-source `logical_bytes_processed` versus
 `newly_added_packed_bytes` from restic's summary. Packed bytes exclude already

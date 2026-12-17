@@ -49,7 +49,7 @@ class OffsiteTimeMachineRefreshTests(unittest.TestCase):
     def test_syntax(self):
         subprocess.run(['zsh', '-n', str(SCRIPT)], check=True)
 
-    def run_scenario(self, scenario, volume=False):
+    def run_scenario(self, scenario, volume=False, args=()):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             commands = root / 'bin'
@@ -68,9 +68,9 @@ class OffsiteTimeMachineRefreshTests(unittest.TestCase):
             env = dict(os.environ, HOME=str(root), PATH=str(commands) + ':' + os.environ['PATH'],
                        CALL_LOG=str(log), STATE=str(root / 'state'), SCENARIO=scenario,
                        OFFSITE_TM_REFRESH_VOLUME=str(target))
-            result = subprocess.run(['zsh', str(SCRIPT)], env=env, capture_output=True,
+            result = subprocess.run(['zsh', str(SCRIPT), *args], env=env, capture_output=True,
                                     text=True, timeout=15)
-            return result, log.read_text().splitlines(), str(target)
+            return result, log.read_text().splitlines() if log.exists() else [], str(target)
 
     def test_success_sequence(self):
         result, calls, _ = self.run_scenario('success')
@@ -85,6 +85,20 @@ class OffsiteTimeMachineRefreshTests(unittest.TestCase):
         self.assertLess(handles[-1], start)
         self.assertLess(start, bootstrap)
         self.assertEqual(result.stdout.splitlines()[-1], 'ok ')
+        self.assertIn('offsite_backup.sh backup  --label FORT-MPLS-5TB --only time-machine', calls[start])
+
+    def test_remote_starts_remote_copy(self):
+        result, calls, _ = self.run_scenario('success', args=('--remote', '--label', 'OTHER-1'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        start = next(line for line in calls if 'systemd-run' in line)
+        self.assertIn('offsite_backup.sh backup --remote --label OTHER-1 --only time-machine', start)
+
+    def test_bad_arguments_change_nothing(self):
+        for args in (('--label',), ('--remote', '--bogus'), ('--label', 'bad label')):
+            with self.subTest(args=args):
+                result, calls, _ = self.run_scenario('success', args=args)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(any(line.startswith(('launchctl', 'ssh', 'diskutil')) for line in calls))
 
     def test_handle_failure_reloads_agent(self):
         for scenario in ('failure', 'handles'):

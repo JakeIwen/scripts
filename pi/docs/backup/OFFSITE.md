@@ -154,6 +154,8 @@ snapshots, image and SMB share, and waits for zero Pi-side image handles before
 starting the detached run. It reloads the agent when the Pi gate is up or the
 run ends, including on exit. `sudo tmutil disable` does not pause this agent.
 The Pi refuses open image handles rather than forcing them closed.
+Add `--remote` to copy to the label's registered NAS target instead of the local
+drive; the Pi then applies the [remote admission rules](OFFSITE_NAS.md).
 
 For the other sources, on the Pi, select `exfat512`, `movingparts` or `borg`:
 

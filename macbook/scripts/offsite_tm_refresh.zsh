@@ -1,8 +1,5 @@
 #!/bin/zsh
 set -eux -o pipefail
-sudo -v
-( set +x; while kill -0 $$; do sudo -n true; sleep 50; done 2>/dev/null ) &
-keepalive=$!
 
 # The agent and share names match the Time Machine installer and runner.
 agent=com.jacobr.vanpi-time-machine
@@ -16,6 +13,23 @@ unit=vanpi-offsite
 label=FORT-MPLS-5TB
 # OFFSITE_TM_REFRESH_VOLUME is a test seam: an isolated volume instead of the real mount.
 volume=${OFFSITE_TM_REFRESH_VOLUME:-/Volumes/Backups of m4mac}
+
+# --remote copies to the registered NAS target (OFFSITE_NAS.md) instead of the local drive.
+remote=()
+usage() { print -u2 'Usage: offsite_tm_refresh.zsh [--label LABEL] [--remote]'; exit 2; }
+while (( $# )); do
+  case $1 in
+    --label) (( $# >= 2 )) || usage; label=$2; shift 2 ;;
+    --remote) remote=(--remote); shift ;;
+    *) usage ;;
+  esac
+done
+# Restrict labels to the disk-label contract before passing one to the remote shell.
+[[ $label =~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$' ]] || { print -u2 'Invalid disk label'; exit 2; }
+
+sudo -v
+( set +x; while kill -0 $$; do sudo -n true; sleep 50; done 2>/dev/null ) &
+keepalive=$!
 
 # Reload the starter and warn if launchd still cannot find it.
 reload_agent() {
@@ -38,13 +52,6 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 trap 'cleanup; exit 129' HUP
-
-# Restrict labels to the disk-label contract before passing one to the remote shell.
-if (( $# )); then
-  [[ $# == 2 && $1 == --label ]] || { print -u2 'Usage: offsite_tm_refresh.zsh [--label LABEL]'; exit 2; }
-  label=$2
-fi
-[[ $label =~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$' ]] || { print -u2 'Invalid disk label'; exit 2; }
 
 # Count the files the Mac still has open inside the Time Machine image on the Pi.
 # A failed smbstatus prints nothing (never a false zero), so the wait below keeps waiting.
@@ -80,7 +87,7 @@ for i in {1..12}; do [[ $(pi_handles) == 0 ]] && break; sleep 10; done
 [[ $(pi_handles) == 0 ]] || { ssh vanpi "sudo smbstatus -L 2>/dev/null | grep '$image' | head -5"; exit 1; }
 
 # Start the offsite Time Machine copy in a detached Pi unit.
-ssh vanpi "sudo systemd-run --unit=$unit --collect --service-type=exec --property=KillMode=mixed --property=TimeoutStopSec=120 /home/pi/scripts/backup/offsite_backup.sh backup --label $label --only time-machine"
+ssh vanpi "sudo systemd-run --unit=$unit --collect --service-type=exec --property=KillMode=mixed --property=TimeoutStopSec=120 /home/pi/scripts/backup/offsite_backup.sh backup $remote --label $label --only time-machine"
 
 # Reload the starter after the Pi gate is up or the run has ended.
 until ssh -o ConnectTimeout=15 vanpi "test -e $gate || ! systemctl -q is-active $unit"; do sleep 10; done
