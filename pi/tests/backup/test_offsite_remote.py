@@ -131,6 +131,7 @@ class AdmissionRetryTests(unittest.TestCase):
         self.assertEqual([call.kwargs['timeout'] for call in status_reads], [6, 6])
         admit_reads = [call for call in run.call_args_list if call.args[:2] == ('metered', 'admit')]
         self.assertEqual([call.kwargs['timeout'] for call in admit_reads], [6, 6])
+        self.assertTrue(all(call.kwargs['probe_priority'] for call in run.call_args_list))
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
         self.assertEqual(clock.sleeps, [])
         self.assertEqual(self.stderr.getvalue().splitlines(), [

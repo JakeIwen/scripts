@@ -31,6 +31,12 @@ REST = {'schema': 1, 'address': '100.64.0.10', 'port': 8088, 'transport_password
 LANE_PINS = REPO_SCRIPTS.parents[1] / 'macbook' / 'linux_test_lane' / 'pins.env'
 SMB_REPOSITORY = 'rclone::smb:Jake_Share/vanpi-restic'
 SERVE_OPTION = 'rclone.args=serve restic --stdio --append-only'
+READ_PRIORITY = """
+import ctypes, os
+nr = {'aarch64': 31, 'x86_64': 252}[os.uname().machine]
+print(os.getpriority(os.PRIO_PROCESS, 0), ctypes.CDLL(None).syscall(nr, 1, 0))
+"""
+
 NAS_ALONE = '''
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location('offsite_config', sys.argv[1])
@@ -323,6 +329,34 @@ class ExecuteTests(unittest.TestCase):
                 self.assertIn('[redacted]', message)
                 for form in (*secret_forms(secret), self.obscured):
                     self.assertNotIn(form, message)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux ioprio syscall and inheritance')
+    def test_guard_probe_priority_is_inherited_but_restic_and_setup_are_unchanged(self):
+        self.cfg.commands.update({name: sys.executable for name in ('uplink', 'metered', 'tailscale', 'route', 'restic')})
+        inherited = subprocess.check_output([sys.executable, '-c', READ_PRIORITY], text=True)
+        grandchild = f'import subprocess, sys; subprocess.run([sys.executable, "-c", {READ_PRIORITY!r}], check=True)'
+        for name in ('uplink', 'metered', 'tailscale', 'route'):
+            with self.subTest(name=name):
+                self.assertEqual(self.commands.run(name, '-c', grandchild, probe_priority=True), '0 16388\n')
+        self.assertEqual(self.commands.run('restic', '-c', READ_PRIORITY), inherited)
+        setup = self.commands.run_setup([sys.executable, '-c', READ_PRIORITY], timeout=10,
+                                        capture_output=True, text=True, check=True)
+        self.assertEqual(setup.stdout, inherited)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux child priority fallback')
+    def test_unavailable_probe_priority_preserves_inherited_settings_and_probe_output(self):
+        self.cfg.commands['uplink'] = sys.executable
+        sentinel = 'private-priority-error-DO-NOT-LOG'
+        def unavailable():
+            raise OSError(sentinel)
+        dup = os.dup
+        with tempfile.TemporaryFile() as journal:
+            with (patch('offsite_repository._ioprio_setter', return_value=unavailable),
+                  patch('offsite_repository.os.dup', side_effect=lambda fd: dup(journal.fileno() if fd == 2 else fd))):
+                output = self.commands.run('uplink', '-c', READ_PRIORITY, probe_priority=True)
+            journal.seek(0)
+            self.assertEqual(journal.read(), b'offsite: probe priority unavailable\n')
+        self.assertEqual(output, subprocess.check_output([sys.executable, '-c', READ_PRIORITY], text=True))
 
     def test_rclone_servers_are_reaped_after_a_stopped_restic(self):
         def stop():

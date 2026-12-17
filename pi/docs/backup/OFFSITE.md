@@ -265,8 +265,13 @@ is `ok` or `phase:stage:reason`; a late `ok` still cannot authorize resume
 past the deadline. `paused` measures time since confirmed pause, not time
 spent proving it, and is zero on the idle path or when proof fails. Stops
 such as ignition or a remote hold still take precedence over admission results.
-The two remote evidence
-files keep only the latest attempt of each operation and are overwritten by
+On Linux the guard launches only its probe children at nice 0 and best-effort
+I/O class 2, level 4; their descendants inherit those priorities. The unit's
+cgroup weights and restic/rclone priorities do not change. If the Linux
+priority adjustment is unavailable, the probe still runs and the journal logs
+`offsite: probe priority unavailable`. On macOS it is a no-op.
+
+The two remote evidence files keep only the latest attempt of each operation and are overwritten by
 later attempts; consult captured command output or the unit journal for older
 refusals from logged runs.
 

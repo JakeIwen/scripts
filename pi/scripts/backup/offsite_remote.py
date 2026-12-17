@@ -387,7 +387,7 @@ class RemoteRepository(LocalRepository):
     def _run_probe(self, stages, stage, timeouts, name, *args, **kwargs):
         started = time.monotonic()
         try:
-            return self.commands.run(name, *args, timeout=timeouts[stage], **kwargs)
+            return self.commands.run(name, *args, timeout=timeouts[stage], probe_priority=True, **kwargs)
         finally:
             stages[stage] = time.monotonic() - started
 

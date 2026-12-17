@@ -1,5 +1,6 @@
 """Bounded subprocess supervision and local repository trust boundary."""
 from contextlib import contextmanager
+from functools import lru_cache, partial
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,70 @@ def no_core_dumps():
     # file would leave them on disk. As a preexec the child's rclone inherits it; call it directly
     # before this process reads a credential.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+# Linux ioprio_set ABI. The Pi and its Linux test lane use aarch64.
+IOPRIO_SET_SYSCALL = {'aarch64': 30, 'x86_64': 251}
+IOPRIO_WHO_PROCESS = 1
+IOPRIO_BEST_EFFORT_4 = (2 << 13) | 4
+PROBE_PRIORITY_WARNING = b'offsite: probe priority unavailable\n'
+
+
+@lru_cache(maxsize=1)
+def _ioprio_setter():
+    # Resolve the syscall in the supervisor, not in the child between fork and exec.
+    import ctypes
+    syscall = ctypes.CDLL(None).syscall
+    return partial(syscall, IOPRIO_SET_SYSCALL[os.uname().machine], IOPRIO_WHO_PROCESS, 0,
+                   IOPRIO_BEST_EFFORT_4)
+
+
+def _warn_probe_priority(journal):
+    try:
+        os.write(journal, PROBE_PRIORITY_WARNING)
+    except OSError:
+        pass  # A missing journal must not turn a working probe into a refusal.
+
+
+def _set_probe_priority(set_ioprio, journal):
+    try:
+        original_nice = os.getpriority(os.PRIO_PROCESS, 0)
+        if original_nice < 0:
+            # A nonstandard caller might not be able to restore a negative nice.
+            _warn_probe_priority(journal)
+            return
+        if original_nice:
+            os.setpriority(os.PRIO_PROCESS, 0, 0)
+        try:
+            if set_ioprio() != 0:
+                raise OSError
+        except Exception:
+            if original_nice:
+                os.setpriority(os.PRIO_PROCESS, 0, original_nice)
+            raise
+    except Exception:
+        _warn_probe_priority(journal)
+    finally:
+        os.close(journal)
+
+
+def _spawn_command(name, argv, *, probe_priority, pass_fds, **kwargs):
+    if name == 'restic':
+        return subprocess.Popen(argv, pass_fds=pass_fds, preexec_fn=no_core_dumps, **kwargs)
+    if not probe_priority or not sys.platform.startswith('linux'):
+        return subprocess.Popen(argv, pass_fds=pass_fds, **kwargs)
+    try:
+        set_ioprio = _ioprio_setter()
+        # Probe stderr is captured with stdout. The fixed warning goes to the journal instead.
+        journal = os.dup(2)
+    except (OSError, KeyError, ImportError, AttributeError):
+        _warn_probe_priority(2)
+        return subprocess.Popen(argv, pass_fds=pass_fds, **kwargs)
+    try:
+        return subprocess.Popen(argv, pass_fds=(*pass_fds, journal),
+                                preexec_fn=partial(_set_probe_priority, set_ioprio, journal), **kwargs)
+    finally:
+        os.close(journal)
 
 
 class CommandFailed(RuntimeError):
@@ -177,7 +242,7 @@ class Commands:
         return self.execute(name, *args, accept=accept, **kwargs)[0]
 
     def execute(self, name, *args, accept, timeout=60, input_text=None, line=None, guard=None, cleanup=False,
-                rest_auth=None, rclone_env=None, redact=(), holds=True, on_stop=None):
+                rest_auth=None, rclone_env=None, redact=(), holds=True, on_stop=None, probe_priority=False):
         """Run one fixed command; returns (exit code, output).
 
         The output and every `line` are the command's raw text, so parsed JSON is
@@ -195,10 +260,10 @@ class Commands:
         argv = [self.cfg.commands[name], *map(str, args)]
         environment = self._environment(name, holds, rest_auth, rclone_env)
         hidden = (*redact, *(rest_auth[1:] if rest_auth else ()))
-        with subprocess.Popen(argv, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
-                              pass_fds=self.locks.fds(resources=holds), start_new_session=True,
-                              preexec_fn=no_core_dumps if name == 'restic' else None) as child:
+        with _spawn_command(name, argv, probe_priority=probe_priority, env=environment,
+                            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            pass_fds=self.locks.fds(resources=holds), start_new_session=True) as child:
             payload = None
             previous_payload, previous_pause = self._payload, self._paused_seconds
             self._paused_seconds = 0.0
