@@ -44,7 +44,8 @@ PAUSED_RETRY_TIMEOUTS = {**ADMISSION_TIMEOUTS, 'metered': 15, 'metered-status': 
 # A peer's Online flag is its session with Tailscale's coordination server, not the
 # tunnel: a NAS can stay "offline" there for hours while it answers through the tunnel.
 # One TSMP pong proves the WireGuard path to the address end to end. The CLI stops at
-# the first pong and fails only when all three 2 s tries go unanswered: guards repeat
+# the first pong, retries a try that times out (2 s each, three in all) and fails at
+# once on any other error (no matching peer, backend not running): guards repeat
 # every few seconds through a run, and one lost packet (about 1 in 130 on 2026-12-17)
 # stopped an hour-long restore test.
 PEER_PING_ARGS = ('ping', '-c', '3', '--until-direct=false', '--tsmp', '--timeout', '2s')

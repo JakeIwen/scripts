@@ -3,7 +3,7 @@
 A malformed row, usable standby or policy override must not let a repository
 command run or continue, even if other probes would say it was safe.
 """
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from functools import partial
 from io import StringIO
@@ -337,6 +337,20 @@ class GuardCommands(Commands):
         raise AssertionError(name)
 
 
+@contextmanager
+def ping_timeouts(commands):
+    """Record the subprocess timeout each tunnel ping gets."""
+    timeouts, original = [], commands.run
+
+    def run(name, *args, **kwargs):
+        if name == 'tailscale' and args[:1] == ('ping',):
+            timeouts.append(kwargs['timeout'])
+        return original(name, *args, **kwargs)
+
+    with patch.object(commands, 'run', side_effect=run):
+        yield timeouts
+
+
 class GuardTests(unittest.TestCase):
     def setUp(self):
         self.f = SmbFixture()
@@ -381,9 +395,12 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.commands.calls[-1], ping)
         self.commands.ping_answers = True
         self.commands.calls.clear()
-        self.repo.network_guard()
+        with ping_timeouts(self.commands) as timeouts:
+            self.repo.network_guard()
         self.assertIn(('tailscale', ('ping', '-c', '3', '--until-direct=false', '--tsmp', '--timeout', '2s',
                                      self.commands.address)), self.commands.calls)
+        # Three 2 s tries plus CLI startup must fit inside the stage's own deadline.
+        self.assertEqual(timeouts, [10])
         self.assertEqual(self.commands.calls[-1], ('uplink', (ANTENNA_FLAG,)))
         # This host's own control session stays required, and an online peer is never pinged.
         self.commands.calls.clear()
@@ -551,9 +568,10 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         self.start_transition()
         self.commands.peer['Online'] = False
         clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', ROUTER))
-        with self.assertRaisesRegex(Interrupted, 'tailscale-status:peer-offline'):
+        with ping_timeouts(self.commands) as timeouts, self.assertRaisesRegex(Interrupted, 'tailscale-status:peer-offline'):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(timeouts, [12])
         self.assertEqual(self.commands.calls[-2:], [('tailscale', ('status', '--json')),
                                                     ('tailscale', (*PEER_PING_ARGS, self.commands.address))])
 

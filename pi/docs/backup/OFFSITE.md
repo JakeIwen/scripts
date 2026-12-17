@@ -241,8 +241,9 @@ what to check:
   session with Tailscale's coordination server, which can drop for hours while
   the tunnel works, so a peer listed offline is pinged (`tailscale ping
   --tsmp`, stage `tailscale-ping`, up to three 2 s tries, stopping at the first
-  answer, so one lost packet does not stop a run); `peer-offline` means all
-  three went unanswered.
+  answer, so one lost packet does not stop a run); `peer-offline` means the
+  ping failed: three unanswered tries, or an immediate error such as no
+  matching peer.
   The Pi's own flag has no such fallback. `peer-missing` means no
   matching peer, including when `Peer` is null or an empty map. `wrong-device`
   is a route to a different interface; `invalid-response` means the reply
