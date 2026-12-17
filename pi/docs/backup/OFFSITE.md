@@ -222,9 +222,11 @@ what to check:
   The strict router collector reports `clientwan-disconnecting` for an active
   connecting or disconnecting tracker with otherwise eligible router/radio
   evidence, and `clientwan-offline` for a confirmed offline tracker, down
-  interface or disassociated radio. `policy-rejected` means the router or radio
-  report did not meet strict admission; `local-route-failed` means the Pi route
-  commands did not yield usable evidence. `router-ssh-timeout`, `router-ssh-failed`
+  interface or zero-BSSID radio. In these states only, the IPv4 `balanced`
+  policy may be empty, `unreachable`, or contain only a reduced `clientwan`
+  share. None of these snapshots authorizes a transfer. `policy-rejected` is a
+  hard refusal; the journal names the failed check without raw router data.
+  `local-route-failed` means the Pi route commands did not yield usable evidence. `router-ssh-timeout`, `router-ssh-failed`
   and `remote-query-failed` distinguish a timed-out router SSH call, a failed SSH
   launch/connection and a router query that started but exited unsuccessfully.
   An unrecognized collector error still reports `uplink:exit`.
@@ -248,8 +250,10 @@ can retry: they must first prove all payload threads are stopped. They allow
 up to 10 seconds for that proof so a thread blocked on disk I/O can finish its
 read and stop. An unproved pause stops the transfer without retrying. After
 proof they wait five seconds before the first fresh check and, if it still
-times out, finds stale uplink evidence or sees the same tracker transition, 15 seconds
-before the second. `uplink:clientwan-offline` never retries. The paused checks allow up to 15 seconds
+times out, finds stale uplink evidence or sees `uplink:clientwan-disconnecting`
+or `uplink:clientwan-offline`, 15 seconds before the second. `uplink:clientwan-offline`
+is retryable only during an identity-verified transfer with a proven pause;
+idle and pre-identity checks still refuse it immediately. The paused checks allow up to 15 seconds
 each for metered admission, metered status and antenna; 10 each for Tailscale
 status and route; and the usual 35 for the uplink collector. All paused checks
 must finish with uplink evidence no more than 30 seconds old, measured from both

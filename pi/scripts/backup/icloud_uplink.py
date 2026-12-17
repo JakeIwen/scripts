@@ -254,19 +254,14 @@ def collect_offsite_router(command, strict):
     except OSError:
         raise strict.ProbeRefused(strict.ProbeReason.ROUTER_SSH_FAILED) from None
     except ValueError:
-        raise strict.ProbeRefused(strict.ProbeReason.POLICY_REJECTED) from None
+        raise strict.ProbeRefused(strict.ProbeReason.POLICY_REJECTED, strict.PolicyCheck.ROUTER_OUTPUT) from None
     if result.returncode:
         # SSH itself reports 255. The query prints its marker before any
         # fallible lookup, so an early runuser failure is not a query error.
         if result.returncode != 255 and strict.HEADER in result.stdout.splitlines():
             raise strict.ProbeRefused(strict.ProbeReason.REMOTE_QUERY_FAILED)
         raise strict.ProbeRefused(strict.ProbeReason.ROUTER_SSH_FAILED)
-    try:
-        return strict.router_evidence(result.stdout, connectivity_status.MAC_ADDRESS)
-    except strict.ProbeRefused:
-        raise
-    except (ValueError, OverflowError):
-        raise strict.ProbeRefused(strict.ProbeReason.POLICY_REJECTED) from None
+    return strict.router_evidence(result.stdout, connectivity_status.MAC_ADDRESS)
 
 
 def collect(command=run_probe_command, wall_clock=time.time):
@@ -321,6 +316,8 @@ def offsite_cli_evidence(flag):
     try:
         return collect_offsite(flag), 0
     except strict.ProbeRefused as exc:
+        if exc.check is not None:
+            print(strict.POLICY_CHECK_PREFIX + exc.check.value, file=sys.stderr, flush=True)
         return {'error': strict.PROBE_ERROR, 'checked_at': time.time(), 'reason': exc.reason.value}, 1
 
 

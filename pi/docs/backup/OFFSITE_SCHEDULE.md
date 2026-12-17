@@ -54,8 +54,9 @@ budget across both passes and won't retry after it runs out.
 
 Only an active transfer in the dedicated `vanpi-offsite-auto.service` or
 `vanpi-offsite.service` systemd cgroup can pause for up to two fresh checks and
-resumes only on a pass. Settling for five seconds before the first retry and
-15 before the second gives load bursts time to clear; the
+resumes only on a pass. During an identity-verified transfer the same paused
+retry also covers `uplink:clientwan-offline`. Settling for five seconds before
+the first retry and 15 before the second gives the hotspot time to recover; the
 [paused probe timeouts and 90-second window](OFFSITE.md#dashboard-data)
 bound the wait below the backend's usual idle timeout. Stop requests are checked
 at most one second apart during settling. These units kill remaining cgroup

@@ -31,9 +31,12 @@ ADMISSION_REFUSAL = ('Remote offsite admission denied or unknown; '
                      'retry explicitly after checking uplink and Tailscale')
 COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'os-error',
                   RuntimeError: 'other-command-error'}
+OFFLINE_FAILURE = ('uplink', strict.ProbeReason.CLIENTWAN_OFFLINE.value)
+OFFLINE_REFUSAL = ':'.join(OFFLINE_FAILURE)
 RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]),
                                          ('uplink', 'stale-evidence'),
-                                         ('uplink', strict.ProbeReason.CLIENTWAN_DISCONNECTING.value)})
+                                         ('uplink', strict.ProbeReason.CLIENTWAN_DISCONNECTING.value),
+                                         OFFLINE_FAILURE})
 METERED_READ_TIMEOUT = 6
 ADMISSION_TIMEOUTS = {'uplink': 35, 'metered': METERED_READ_TIMEOUT,
                       'metered-status': METERED_READ_TIMEOUT, 'tailscale-status': 5,
@@ -134,17 +137,30 @@ def transport_config(path):
     return validate_transport(read_protected_json(path, 'Unsafe offsite remote configuration'), kinds=TRANSPORT_KINDS)
 
 
-def uplink_exit_reason(output):
+def uplink_exit_reason(output, diagnostics):
     try:
+        # Commands merges stderr into stdout. Accept and relay only the exact
+        # collector diagnostic, never arbitrary command output or banners.
+        check = None
+        if output.startswith(strict.POLICY_CHECK_PREFIX):
+            line, _, output = output.partition('\n')
+            check = strict.PolicyCheck(line.removeprefix(strict.POLICY_CHECK_PREFIX))
         payload = strict.strict_json(output)
         if isinstance(payload, dict) and payload.get('error') == strict.PROBE_ERROR:
-            return strict.ProbeReason(payload.get('reason')).value
+            reason = strict.ProbeReason(payload.get('reason'))
+            if check is None:
+                return reason.value
+            if reason == strict.ProbeReason.POLICY_REJECTED:
+                diagnostics.append(strict.POLICY_CHECK_PREFIX + check.value)
+                return reason.value
     except (ValueError, RecursionError):
         pass
     return COMMAND_ERRORS[CommandFailed]
 
 
-def _retryable_admission(reason):
+def _retryable_admission(reason, *, allow_offline):
+    if reason == OFFLINE_REFUSAL and not allow_offline:
+        return False
     stage, _, failure = reason.partition(':')
     return {(None, failure), (stage, failure)} & RETRYABLE_ADMISSION_FAILURES
 
@@ -268,15 +284,17 @@ class RemoteRepository(LocalRepository):
         except CommandTimedOut:
             self.commands.allowed()
             raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:transport:timeout]') from None
-        started, stages = time.monotonic(), {}
-        reason = self._bounded_admission_refusal(stages)
+        started, stages, diagnostics = time.monotonic(), {}, []
+        reason = self._bounded_admission_refusal(stages, diagnostics)
         if reason is None:
             return
         # A stop that lands while a check fails or times out is the real cause.
         self.commands.allowed()
-        if self.commands.budget_left() and _retryable_admission(reason):
+        if self.commands.budget_left() and _retryable_admission(reason, allow_offline=self.verified):
             self._retry_admission(phase, reason, started, stages)
             return
+        if diagnostics:
+            _write_diagnostics(diagnostics)
         raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
 
     def _retry_admission(self, phase, first_reason, started, stages):
@@ -289,9 +307,10 @@ class RemoteRepository(LocalRepository):
             with self.commands.pause_payload(diagnostics) as paused:
                 confirmed_at = time.monotonic() if paused else None
                 self.commands.allowed()
-                if paused is None:
+                if paused is None and reason != OFFLINE_REFUSAL:
+                    # An offline retry is only for a quiesced transfer, not readiness or idle guards.
                     stages = {}
-                    attempt, reason = 1, self._bounded_admission_refusal(stages)
+                    attempt, reason = 1, self._bounded_admission_refusal(stages, diagnostics)
                     self.commands.allowed()
                     diagnostics.append(_retry_diagnostic(phase, attempt, 0, 0, reason, stages))
                 elif paused:
@@ -313,12 +332,13 @@ class RemoteRepository(LocalRepository):
         with self.commands.limit_probe_deadline(deadline) as deadline:
             for delay in PAUSED_RETRY_DELAYS:
                 settle_start = time.monotonic()
-                if not _retryable_admission(reason) or not self._settle_paused(delay, deadline):
+                if (not _retryable_admission(reason, allow_offline=self.verified)
+                        or not self._settle_paused(delay, deadline)):
                     break
                 settled = time.monotonic() - settle_start
                 attempts += 1
                 stages = {}
-                refusal = self._admission_refusal(stages, PAUSED_RETRY_TIMEOUTS, require_fresh=True)
+                refusal = self._admission_refusal(stages, diagnostics, PAUSED_RETRY_TIMEOUTS, require_fresh=True)
                 self.commands.allowed()
                 diagnostics.append(_retry_diagnostic(phase, attempts, settled, time.monotonic() - confirmed_at,
                                                      refusal, stages))
@@ -341,15 +361,15 @@ class RemoteRepository(LocalRepository):
             self.commands.allowed()
         return False
 
-    def _bounded_admission_refusal(self, stages):
+    def _bounded_admission_refusal(self, stages, diagnostics):
         if not self.commands.budget_left():
             return 'advisory:timeout'
-        reason = self._admission_refusal(stages)
+        reason = self._admission_refusal(stages, diagnostics)
         if reason is None and not self.commands.budget_left():
             return 'advisory:timeout'
         return reason
 
-    def _admission_refusal(self, stages, timeouts=ADMISSION_TIMEOUTS, *, require_fresh=False):
+    def _admission_refusal(self, stages, diagnostics, timeouts=ADMISSION_TIMEOUTS, *, require_fresh=False):
         # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
         stage, failure = 'transport', 'reread-failed'
         try:
@@ -424,7 +444,7 @@ class RemoteRepository(LocalRepository):
             raise
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, OverflowError) as exc:
             if failure is None and stage == 'uplink' and unlimited and isinstance(exc, CommandFailed):
-                return f'{stage}:{uplink_exit_reason(exc.output)}'
+                return f'{stage}:{uplink_exit_reason(exc.output, diagnostics)}'
             if failure is None:
                 failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
                                'invalid-response')

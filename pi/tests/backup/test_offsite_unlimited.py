@@ -3,7 +3,7 @@
 A malformed row, usable standby or policy override must not let a repository
 command run or continue, even if other probes would say it was safe.
 """
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from functools import partial
 from io import StringIO
@@ -65,6 +65,11 @@ RADIO sta0 {"ssid":"private-test-pin","mode":"Client","bssid":"02:00:00:00:00:01
 ONLINE_TRACKER = 'clientwan is online and tracking is active (online 07h:37m:37s, uptime 11h:02m:34s)'
 DISCONNECTING = ROUTER.replace(ONLINE_TRACKER, 'clientwan is disconnecting and tracking is active')
 OFFLINE = ROUTER.replace(ONLINE_TRACKER, 'clientwan is offline and tracking is active (1)')
+CONNECTING = ROUTER.replace(ONLINE_TRACKER, 'clientwan is connecting and tracking is active (3)')
+LINK_DOWN = ROUTER.split('RADIO ')[0].replace('"up":true,"l3_device":"sta0"', '"up":false')
+ZERO_BSSID = ROUTER.replace('02:00:00:00:00:01', '00:00:00:00:00:00')
+ACTIVE_MEMBER = ' clientwan (100%)\n'
+POLICY_DIAGNOSTIC = 'offsite: router policy check failed: '
 ANTENNA = '''ath0 IEEE 802.11ng ESSID:"other-network"
  Mode:Managed Frequency:2.424 GHz Access Point: Not-Associated
  Bit Rate:0 kb/s
@@ -100,12 +105,12 @@ class Probes:
 
 
     def cli(self, flag=ROUTER_FLAG):
-        stdout = StringIO()
+        stdout, stderr = StringIO(), StringIO()
         collect = partial(icloud_uplink.collect_offsite, command=self.command)
         with (patch('icloud_uplink.collect_offsite', collect),
-              patch('icloud_uplink.os.geteuid', return_value=0), redirect_stdout(stdout)):
+              patch('icloud_uplink.os.geteuid', return_value=0), redirect_stdout(stdout), redirect_stderr(stderr)):
             rc = icloud_uplink.main([flag])
-        return rc, stdout.getvalue()
+        return rc, stdout.getvalue(), stderr.getvalue()
 
 
 class CollectorTests(unittest.TestCase):
@@ -141,8 +146,9 @@ class CollectorTests(unittest.TestCase):
                 with patch.object(probes, 'router', probes.router.replace('(31)', f'({mask})')):
                     probes.collect()
 
-    def assert_probe_reason(self, probes, reason):
-        rc, output = probes.cli(ROUTER_FLAG)
+    def assert_probe_reason(self, probes, reason, check=None):
+        rc, output, stderr = probes.cli(ROUTER_FLAG)
+        self.assertEqual(stderr, f'{POLICY_DIAGNOSTIC}{check}\n' if check else '')
         self.assertEqual(rc, 1)
         self.assertNotIn(SENSITIVE, output)
         self.assertNotIn(PIN, output)
@@ -150,24 +156,68 @@ class CollectorTests(unittest.TestCase):
         self.assertIsInstance(payload.pop('checked_at'), float)
         self.assertEqual(payload, {'error': 'uplink inspection failed', 'reason': reason})
 
-    def test_collector_reports_tracker_and_policy_refusals(self):
-        connecting = ROUTER.replace(ONLINE_TRACKER, 'clientwan is connecting and tracking is active (3)')
-        down = DISCONNECTING.split('RADIO ')[0].replace('"up":true,"l3_device":"sta0"', '"up":false')
+    def test_degraded_balanced_membership_requires_explicit_transition_or_link_down(self):
         for report, reason in (
-            (DISCONNECTING, 'clientwan-disconnecting'),
-            (connecting.replace(' clientwan (100%)', ' unreachable'), 'clientwan-disconnecting'),
-            (OFFLINE.replace(' clientwan (100%)', ' unreachable'), 'clientwan-offline'),
-            (down, 'clientwan-offline'),
-            (DISCONNECTING.replace('02:00:00:00:00:01', '00:00:00:00:00:00'), 'clientwan-offline'),
-            (DISCONNECTING.replace(' clientwan (100%)', ' wan (100%)'), 'policy-rejected'),
-            (DISCONNECTING.replace('tracking is active\n interface lifiwan',
-                                   'tracking is paused\n interface lifiwan'), 'policy-rejected'),
-            (DISCONNECTING.replace('"mode":"Client"', '"mode":"AP"'), 'policy-rejected'),
+            (DISCONNECTING, 'clientwan-disconnecting'), (CONNECTING, 'clientwan-disconnecting'),
+            (OFFLINE, 'clientwan-offline'), (LINK_DOWN, 'clientwan-offline'),
+            (ZERO_BSSID, 'clientwan-offline'),
         ):
-            with self.subTest(reason=reason, report=report):
+            for member in (ACTIVE_MEMBER, '', ' unreachable\n', ' clientwan (67.5%)\n'):
+                with self.subTest(reason=reason, report=report, member=member):
+                    probes = Probes()
+                    probes.router = report.replace(ACTIVE_MEMBER, member)
+                    self.assert_probe_reason(probes, reason)
+        for member in ('', ' unreachable\n', ' clientwan (67.5%)\n'):
+            with self.subTest(online_member=member):
+                probes = Probes()
+                probes.router = ROUTER.replace(ACTIVE_MEMBER, member)
+                self.assert_probe_reason(probes, 'policy-rejected', 'ipv4-policy')
+
+    def test_hard_policy_rejections_and_safe_diagnostics_win_over_offline(self):
+        for old, new, check in (
+            ('starwan {"up":false}', 'starwan {"up":true}', 'starwan-up'),
+            ('lifiwan {"up":false}', 'lifiwan {"up":true}', 'lifiwan-up'),
+            ('wan is offline', 'wan is disabled', 'wan-not-tracked-offline'),
+            ('balanced\n', 'default\n', 'default-rule'),
+            ('unreachable\n', 'blackhole\n', 'last-resort'),
+            ('mwan3.default_rule_v4=rule', 'mwan3.other=rule', 'rule-set'),
+            (ACTIVE_MEMBER, ' clientwan (99%)\n wan (1%)\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ACTIVE_MEMBER + ' wan (0%)\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ' lifiwan (100%)\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ' unreachable\n wan (100%)\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ' default\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ' blackhole\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ' clientwan (100.01%)\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ' clientwan (01%)\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ACTIVE_MEMBER * 2, 'ipv4-policy'),
+            ('balanced:\n' + ACTIVE_MEMBER, '', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ACTIVE_MEMBER + 'balanced:\n unreachable\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, f' {SENSITIVE}\n', 'ipv4-policy'),
+            ('Current ipv6 policies:\nbalanced:\n unreachable',
+             'Current ipv6 policies:\nbalanced:\n wan (100%)', 'ipv6-policy'),
+            ('__STATES__', '__STATES__\n__STATES__', 'sections'),
+            ('Current ipv4 policies:', '', 'sections'),
+            ('lifiwan is offline', 'lifiwan is online', 'trackers'),
+            ('network.interface.lan', 'network.interface.extra', 'devices'),
+            ('starwan {"up":false}', 'starwan {"up":true,"up":false}', 'interface-status'),
+            ('RADIO sta0', 'RADIO other', 'radio-identity'),
+            ('"mode":"Client"', '"mode":"AP"', 'radio-identity'),
+            ('02:00:00:00:00:01', 'ff:ff:ff:ff:ff:ff', 'radio-identity'),
+            ('02:00:00:00:00:01', '�', 'router-output'),
+        ):
+            for report in (OFFLINE, DISCONNECTING):
+                with self.subTest(report=report, check=check, old=old, new=new):
+                    probes = Probes()
+                    probes.router = report.replace(old, new, 1)
+                    self.assert_probe_reason(probes, 'policy-rejected', check)
+
+    def test_missing_or_bad_radio_cannot_be_masked_by_tracker_or_zero_bssid(self):
+        for report in (OFFLINE.split('RADIO ')[0], ZERO_BSSID.replace(f'"{PIN}"', '[]'),
+                       LINK_DOWN + ROUTER[ROUTER.index('RADIO '):]):
+            with self.subTest(report=report):
                 probes = Probes()
                 probes.router = report
-                self.assert_probe_reason(probes, reason)
+                self.assert_probe_reason(probes, 'policy-rejected', 'radio-identity')
 
     def test_nonzero_probe_even_with_a_plausible_report_is_never_evidence(self):
         probes = Probes()
@@ -245,9 +295,9 @@ class GuardCommands(Commands):
     def run(self, name, *args, **kwargs):
         self.calls.append((name, args))
         if name == 'uplink':
-            rc, output = self.probes.cli(*args)
+            rc, output, stderr = self.probes.cli(*args)
             if rc:
-                raise CommandFailed(SENSITIVE, output)
+                raise CommandFailed(SENSITIVE, stderr + output)
             if self.after_probe:
                 evidence = json.loads(output)
                 self.after_probe(evidence)
@@ -418,8 +468,8 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         self.lines = []
         self.enterContext(patch.object(offsite_remote, '_write_diagnostics', self.capture_diagnostics))
 
-    def test_paused_transfer_resumes_only_after_every_fresh_check(self):
-        self.start_transition()
+    def test_paused_offline_transfer_resumes_only_after_every_fresh_check(self):
+        self.start_transition(OFFLINE.replace(ACTIVE_MEMBER, ''))
         clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', ROUTER))
         original = self.commands.run
 
@@ -436,7 +486,7 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
             ('metered', ('status', '--json')), ('tailscale', ('status', '--json')),
             ('route', ('-j', '-4', 'route', 'get', self.commands.address)), ('uplink', (ANTENNA_FLAG,)),
         ])
-        self.assertIn('[after-identity-verification:uplink:clientwan-disconnecting]', self.diagnostics_text)
+        self.assertIn('[after-identity-verification:uplink:clientwan-offline]', self.diagnostics_text)
 
     def test_online_tracker_is_not_enough_if_a_later_check_refuses(self):
         self.start_transition()
@@ -463,23 +513,45 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(clock.events, ['paused'])
         self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
 
-    def test_transition_to_offline_stops_without_a_second_retry(self):
+    def test_transition_to_persistent_offline_uses_both_settles_without_resuming(self):
         self.start_transition()
         clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', OFFLINE))
         with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-offline'):
             self.repo.network_guard()
+        self.assertEqual(sum(clock.sleeps), 20)
         self.assertEqual(clock.events, ['paused'])
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 2)
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 3)
+        self.assertIn('gave up attempts=2', self.diagnostics_text)
 
-    def test_initial_offline_and_unrecognized_failure_do_not_pause(self):
+    def test_idle_offline_refusal_does_not_retry(self):
         self.start_transition(OFFLINE)
-        clock = self.fake_clock()
+        clock = self.fake_clock(paused=None)
         with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-offline'):
             self.repo.network_guard()
-        for raw in ('not JSON', '{"error":"uplink inspection failed","reason":"private-probe-data"}'):
+        self.assertEqual(clock.events, [])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+
+    def test_hard_policy_refusal_is_logged_without_pausing(self):
+        self.start_transition(OFFLINE.replace('starwan {"up":false}', 'starwan {"up":true}'))
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(Interrupted, r'uplink:policy-rejected\]$'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, [])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+        self.assertEqual(self.diagnostics_text, f'{POLICY_DIAGNOSTIC}starwan-up\n')
+
+    def test_unrecognized_failure_does_not_pause_or_relay_command_output(self):
+        self.start_transition()
+        clock = self.fake_clock()
+        for raw in ('not JSON', '{"error":"uplink inspection failed","reason":"private-probe-data"}',
+                    f'{POLICY_DIAGNOSTIC}{SENSITIVE}\n'
+                    '{"error":"uplink inspection failed","reason":"policy-rejected"}',
+                    f'{POLICY_DIAGNOSTIC}starwan-up\n'
+                    '{"error":"uplink inspection failed","reason":"clientwan-offline"}'):
             with patch.object(self.commands, 'run', side_effect=CommandFailed(SENSITIVE, raw)) as run:
                 with self.assertRaisesRegex(Interrupted, r'uplink:exit\]$'):
                     self.repo.network_guard()
                 run.assert_called_once()
         self.assertEqual(clock.events, [])
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+        self.assertFalse(self.commands.calls)
+        self.assertEqual(self.diagnostics_text, '')

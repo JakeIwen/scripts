@@ -4,6 +4,7 @@ The dashboard parsers deliberately tolerate partial reports. Here a skipped row
 could be a second uplink. Parse the complete reports inside the frozen collector;
 return just the evidence needed by the worker and the live metering CLI.
 """
+from contextlib import contextmanager
 from enum import Enum
 import ipaddress
 import json
@@ -36,10 +37,39 @@ class ProbeReason(str, Enum):
     REMOTE_QUERY_FAILED = 'remote-query-failed'
 
 
+POLICY_CHECK_PREFIX = 'offsite: router policy check failed: '
+
+
+class PolicyCheck(str, Enum):
+    ROUTER_OUTPUT = 'router-output'
+    SECTIONS = 'sections'
+    DEFAULT_RULE = 'default-rule'
+    LAST_RESORT = 'last-resort'
+    RULE_SET = 'rule-set'
+    IPV4_POLICY = 'ipv4-policy'
+    IPV6_POLICY = 'ipv6-policy'
+    TRACKERS = 'trackers'
+    DEVICES = 'devices'
+    INTERFACE_STATUS = 'interface-status'
+    LIFIWAN_UP = 'lifiwan-up'
+    STARWAN_UP = 'starwan-up'
+    WAN_NOT_TRACKED_OFFLINE = 'wan-not-tracked-offline'
+    RADIO_IDENTITY = 'radio-identity'
+
+
 class ProbeRefused(ValueError):
-    def __init__(self, reason: ProbeReason):
+    def __init__(self, reason: ProbeReason, check=None):
         super().__init__(reason.value)
         self.reason = reason
+        self.check = check
+
+
+@contextmanager
+def policy_check(check):
+    try:
+        yield
+    except (ValueError, OverflowError, RecursionError):
+        raise ProbeRefused(ProbeReason.POLICY_REJECTED, check) from None
 
 
 _TRANSITIONAL = ('connecting', 'disconnecting')
@@ -124,7 +154,7 @@ def check_interfaces(lines):
     return states
 
 
-def check_policies(lines):
+def check_policies(lines, *, degraded_clientwan=False):
     # A truncated/malformed member must never disappear from the active policy.
     policies = {}
     current = None
@@ -148,27 +178,14 @@ def check_policies(lines):
         if percent == '100':
             require(not fraction or not fraction.strip('0'))
         if current == POLICY:
-            require(percent == '100')
+            require(percent == '100' or (degraded_clientwan and name == MEMBER['name']
+                                         and (len(percent) == 1 or not percent.startswith('0'))))
         rows.append(name)
-    require(all(policies.values()))
+    require(all(rows or (degraded_clientwan and name == POLICY) for name, rows in policies.items()))
     return policies
 
 
-def router_states(output):
-    require('�' not in output)
-    lines = [line.strip(' \t') for line in output.split('\n') if line.strip(' \t')]
-    markers = ('__POLICIES__', 'Current ipv4 policies:', 'Current ipv6 policies:',
-               '__INTERFACES__', '__DEVICES__', '__STATES__')
-    require(all(lines.count(marker) == 1 for marker in markers))
-    start, v4, v6, interfaces, devices, states = map(lines.index, markers)
-    require(start + 1 == v4 < v6 < interfaces < devices < states)
-    require(lines[:start] == [HEADER, POLICY, 'unreachable', f'mwan3.{RULE}=rule'])
-    v4_members = check_policies(lines[v4 + 1:v6]).get(POLICY)
-    require(check_policies(lines[v6 + 1:interfaces]).get(POLICY) == ['unreachable'])
-    tracker = check_interfaces(lines[interfaces + 1:devices])
-    wan_state = tracker['wan']
-    require(sorted(lines[devices + 1:states]) == sorted('network.interface.' + name for name in DEVICES))
-    rows = lines[states + 1:]
+def interface_statuses(rows):
     require(len(rows) in (4, 5))
     statuses = {}
     for name, line in zip(('wan', 'lifiwan', 'starwan', 'clientwan'), rows):
@@ -177,33 +194,79 @@ def router_states(output):
         record = strict_json(value)
         require(isinstance(record, dict) and type(record.get('up')) is bool)
         statuses[name] = record
-    require(not statuses['lifiwan']['up'] and not statuses['starwan']['up'])
-    # A disabled tracker says nothing about an up WAN. Only an explicit
-    # offline result plus the antenna's own AP evidence can disqualify it.
-    require(not statuses['wan']['up'] or wan_state == 'offline')
-    if not statuses['clientwan']['up'] or tracker['clientwan'] == 'offline':
-        raise ProbeRefused(ProbeReason.CLIENTWAN_OFFLINE)
+    return statuses
+
+
+def clientwan_radio(rows, link, mac_address):
+    if not link['up']:
+        require(len(rows) == 4)  # The query only omits RADIO after explicit link down.
+        return None, True
     require(len(rows) == 5)
-    # While connecting, the exact policy may still be at its unreachable
-    # fallback. No alternate uplink is allowed, even for a retry.
-    require(v4_members == [MEMBER['name']]
-            or (tracker['clientwan'] == 'connecting' and v4_members == ['unreachable']))
     prefix, device, value = rows[-1].split(' ', 2)
-    require(prefix == 'RADIO' and device == statuses['clientwan'].get('l3_device'))
+    require(prefix == 'RADIO' and device == link.get('l3_device'))
     require(re.fullmatch(r'[a-zA-Z0-9_.:-]{1,50}', device))
-    return statuses['wan']['up'], wan_state, tracker['clientwan'], strict_json(value)
+    radio = strict_json(value)
+    require(isinstance(radio, dict) and radio.get('mode') == 'Client')
+    ssid, bssid = radio.get('ssid'), radio.get('bssid')
+    require(isinstance(bssid, str) and mac_address.fullmatch(bssid)
+            and bssid.lower() != 'ff:ff:ff:ff:ff:ff')
+    disassociated = bssid == '00:00:00:00:00:00'
+    # A disassociated station need not report an SSID, but malformed identity
+    # fields are never retry evidence.
+    if not (disassociated and ('ssid' not in radio or ssid == '')):
+        require(isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32 and ssid.isprintable())
+    return ssid, disassociated
 
 
 def router_evidence(output, mac_address):
-    wan_up, wan_state, clientwan_state, radio = router_states(output)
-    require(isinstance(radio, dict) and radio.get('mode') == 'Client')
-    ssid, bssid = radio.get('ssid'), radio.get('bssid')
-    if isinstance(bssid, str) and bssid == '00:00:00:00:00:00':
+    with policy_check(PolicyCheck.SECTIONS):
+        require('�' not in output)
+        lines = [line.strip(' \t') for line in output.split('\n') if line.strip(' \t')]
+        markers = ('__POLICIES__', 'Current ipv4 policies:', 'Current ipv6 policies:',
+                   '__INTERFACES__', '__DEVICES__', '__STATES__')
+        require(all(lines.count(marker) == 1 for marker in markers))
+        start, v4, v6, interfaces, devices, states = map(lines.index, markers)
+        require(3 <= start and start + 1 == v4 < v6 < interfaces < devices < states)
+        require(lines[0] == HEADER)
+    with policy_check(PolicyCheck.DEFAULT_RULE):
+        require(lines[1] == POLICY)
+    with policy_check(PolicyCheck.LAST_RESORT):
+        require(lines[2] == 'unreachable')
+    with policy_check(PolicyCheck.RULE_SET):
+        require(lines[3:start] == [f'mwan3.{RULE}=rule'])
+    with policy_check(PolicyCheck.IPV6_POLICY):
+        require(check_policies(lines[v6 + 1:interfaces]).get(POLICY) == ['unreachable'])
+    with policy_check(PolicyCheck.TRACKERS):
+        tracker = check_interfaces(lines[interfaces + 1:devices])
+    with policy_check(PolicyCheck.DEVICES):
+        require(sorted(lines[devices + 1:states]) == sorted('network.interface.' + name for name in DEVICES))
+    rows = lines[states + 1:]
+    with policy_check(PolicyCheck.INTERFACE_STATUS):
+        statuses = interface_statuses(rows)
+    with policy_check(PolicyCheck.LIFIWAN_UP):
+        require(not statuses['lifiwan']['up'])
+    with policy_check(PolicyCheck.STARWAN_UP):
+        require(not statuses['starwan']['up'])
+    wan_up, wan_state = statuses['wan']['up'], tracker['wan']
+    # A disabled tracker says nothing about an up WAN. Only an explicit
+    # offline result plus the antenna's own AP evidence can disqualify it.
+    with policy_check(PolicyCheck.WAN_NOT_TRACKED_OFFLINE):
+        require(not wan_up or wan_state == 'offline')
+    with policy_check(PolicyCheck.RADIO_IDENTITY):
+        ssid, radio_down = clientwan_radio(rows, statuses['clientwan'], mac_address)
+    clientwan_state = tracker['clientwan']
+    offline = radio_down or clientwan_state == 'offline'
+    transitional = clientwan_state in _TRANSITIONAL
+    degraded = offline or transitional
+    with policy_check(PolicyCheck.IPV4_POLICY):
+        # The named policy can temporarily hold no route (empty or unreachable),
+        # or only a reduced clientwan share. A missing policy or any alternate
+        # member, even at zero share, isn't evidence of this transient shape.
+        members = check_policies(lines[v4 + 1:v6], degraded_clientwan=degraded).get(POLICY)
+        require(members == [MEMBER['name']] or (degraded and members in ([], ['unreachable'])))
+    if offline:
         raise ProbeRefused(ProbeReason.CLIENTWAN_OFFLINE)
-    require(isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32 and ssid.isprintable())
-    require(isinstance(bssid, str) and mac_address.fullmatch(bssid)
-            and bssid.lower() != 'ff:ff:ff:ff:ff:ff')
-    if clientwan_state in _TRANSITIONAL:
+    if transitional:
         raise ProbeRefused(ProbeReason.CLIENTWAN_DISCONNECTING)
     return {'router': {'reachable': True, 'default_policy': POLICY, 'route_members': [MEMBER.copy()]},
             'wireless_uplinks': {'clientwan': {'up': True, 'ssid_verified': ssid},
