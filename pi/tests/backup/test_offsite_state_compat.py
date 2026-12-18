@@ -21,7 +21,10 @@ import unittest
 from backup_locks import LockClass
 import backup_locks
 import offsite_schedule_state as schedule_state
+import offsite_watchdog as watchdog
+from offsite_repository import durable_json
 from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SmbFixture
+from pi.tests.backup.offsite_schedule_fixtures import ScheduledCase
 from pi.tests.backup.offsite_state_writes import readers, writes
 
 REPO = Path(__file__).resolve().parents[3]
@@ -188,18 +191,48 @@ finally:
 
 @unittest.skipUnless(history_available(RETRY_PREDECESSOR),
                      f'needs the schedule predecessor {RETRY_PREDECESSOR} in local Git history')
-class ScheduleLedgerCompatibilityTests(unittest.TestCase):
+class ScheduleLedgerCompatibilityTests(ScheduledCase):
     @classmethod
     def setUpClass(cls):
         temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temporary.cleanup)
-        path = Path(temporary.name) / 'offsite_schedule_state.py'
-        path.write_bytes(subprocess.run(
-            ['/usr/bin/git', '-C', str(REPO), 'show', f'{RETRY_PREDECESSOR}:pi/scripts/backup/offsite_schedule_state.py'],
-            capture_output=True, check=True, timeout=30).stdout)
-        spec = importlib.util.spec_from_file_location(f'offsite_schedule_state_at_{RETRY_PREDECESSOR}', path)
-        cls.legacy = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.legacy)
+        for name, attribute in (('offsite_schedule_state', 'legacy'), ('offsite_watchdog', 'legacy_watchdog')):
+            path = Path(temporary.name) / f'{name}.py'
+            path.write_bytes(subprocess.run(
+                ['/usr/bin/git', '-C', str(REPO), 'show', f'{RETRY_PREDECESSOR}:pi/scripts/backup/{name}.py'],
+                capture_output=True, check=True, timeout=30).stdout)
+            spec = importlib.util.spec_from_file_location(f'{name}_at_{RETRY_PREDECESSOR}', path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            setattr(cls, attribute, module)
+
+    def test_lock_conflict_uses_only_legacy_progress_and_alert_values(self):
+        self.opt['enabled_at'] -= watchdog.STALE_SECONDS + 1
+        durable_json(self.cfg.state / schedule_state.SCHEDULE, self.opt)
+        self.only_due('exfat512')
+        self.f.reload()
+        self.f.state['repository_locked'] = True
+        self.f.save()
+        self.tick()
+        self.assertEqual(self.status()['cause'], 'restic:repository-locked')
+        progress = self.progress()
+        self.assertEqual(progress['last_reason'], self.legacy.Reason.FAILED)
+        self.assertEqual(self.legacy.load_progress(self.cfg, self.opt), progress)
+
+        def unit_properties(unit, _):
+            if unit.endswith('.timer'):
+                return dict(LoadState='loaded', UnitFileState='enabled', ActiveState='active')
+            return dict(LoadState='loaded', Result='success')
+
+        notices = []
+        watchdog.check(self.cfg, notices.append, now=self.clock.time(), unit_properties=unit_properties)
+        self.assertEqual(len(notices), 1)
+        self.assertIn('Last recorded schedule reason: backup-failed.', notices[0])
+        path = self.cfg.state / watchdog.ALERT_FILE
+        allowed = self.legacy_watchdog.STATIC_CODES | {f'stale-{name}' for name in self.legacy.ORDER}
+        expected = ({'stale-exfat512'}, self.clock.time())
+        self.assertEqual(watchdog.load_alert(path, allowed), expected)
+        self.assertEqual(self.legacy_watchdog.load_alert(path, allowed), expected)
 
     def test_both_revisions_read_and_rewrite_each_others_real_ledger(self):
         for writer, reader in ((self.legacy, schedule_state), (schedule_state, self.legacy)):
@@ -211,7 +244,7 @@ class ScheduleLedgerCompatibilityTests(unittest.TestCase):
     def round_trip(self, writer, reader, failures, reason):
         with tempfile.TemporaryDirectory() as directory:
             cfg = SimpleNamespace(owner=os.geteuid(), state=Path(directory))
-            now = int(time.time())
+            now = self.clock.time()
             opt = dict(schema=1, label='offsite-3tb', repo_id='e' * 64, ssid='test-pin',
                        enabled=True, enabled_at=now - 60)
             progress = writer.load_progress(cfg, opt)

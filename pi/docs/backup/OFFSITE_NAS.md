@@ -269,12 +269,14 @@ forget, delete or prune is attempted remotely. An interrupted/changed source has
 no completion receipt. A failure after a receipt was committed may still leave a
 valid per-source receipt; inspect it, not just the last overall run outcome.
 
-If a paused transfer has to be killed, the supervisor logs
-`restic:paused-payload-killed-lock-may-remain`. An abruptly stopped restic
-process can leave a lock. `restic:repository-locked` means a remote operation
-failed on a repository lock; it does not establish whether the lock is stale.
-Offsite verifies identity without taking a lock and never removes repository
-locks automatically. Before considering manual `restic unlock`, confirm no
+If a paused transfer has to be killed, the supervisor tries to log
+`restic:paused-payload-killed-lock-may-remain` without blocking cleanup. An
+abruptly stopped restic process can leave a lock. `restic:repository-locked`
+in the run status and history means a repository lock refused the operation;
+it does not establish whether the lock is stale. An exclusive lock blocks the
+identity check before a scheduled Time Machine reservation. Normal fault
+backoff and alerting apply. Offsite never removes repository locks automatically.
+Before considering manual `restic unlock`, confirm no
 offsite run is active or can start on the Pi, and no other host is using the
 repository. `offsite_backup.sh` has no unlock command.
 

@@ -378,7 +378,7 @@ class DiagnosticSinkTests(unittest.TestCase):
         with writer, reader:
             reader.settimeout(1)
             fd = writer.fileno()
-            with patch('offsite_remote.sys.stderr', SimpleNamespace(fileno=lambda: fd)):
+            with patch('offsite_repository.sys.stderr', SimpleNamespace(fileno=lambda: fd)):
                 _write_diagnostics(['offsite: payload pause idle'])
             self.assertTrue(os.get_blocking(fd))
             self.assertEqual(reader.recv(1024), b'offsite: payload pause idle\n')
@@ -390,7 +390,7 @@ class DiagnosticSinkTests(unittest.TestCase):
             previous = socket.getdefaulttimeout()
             try:
                 socket.setdefaulttimeout(1)
-                with patch('offsite_remote.sys.stderr', SimpleNamespace(fileno=lambda: fd)):
+                with patch('offsite_repository.sys.stderr', SimpleNamespace(fileno=lambda: fd)):
                     _write_diagnostics(['offsite: payload pause idle'])
                 self.assertTrue(os.get_blocking(fd))
             finally:
@@ -567,7 +567,7 @@ class SmbRepositoryTests(unittest.TestCase):
         self.assertIn('no errors', repo.restic('check'))
         calls = self.restic_calls(before)
         self.assertEqual([row[-1] for row in calls], ['config', 'check'])
-        self.assertEqual(calls[0][-3:], ['--no-lock', 'cat', 'config'])
+        self.assertNotIn('--no-lock', calls[0])
         self.f.reload()
         self.f.state['repo_id'] = 'f' * 64
         self.f.save()

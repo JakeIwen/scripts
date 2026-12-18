@@ -128,8 +128,9 @@ Repeating the upload is not a byte-offset resume. Restic can reuse
 indexed data; interrupted uploads can leave unused files and require rereading
 or resending data. A crash after receipt publication but before local progress
 is saved can cause another backup. Do not automatically remove repository locks,
-leftover packs or incomplete snapshots. `restic:repository-locked` uses normal
-fault backoff and alerts through the independent watchdog; see
+leftover packs or incomplete snapshots. `restic:repository-locked` is a run
+cause, not a separate schedule state or alert. Normal fault backoff and
+watchdog alerts apply; see
 [manual lock recovery](OFFSITE_NAS.md#completion-and-recovery).
 
 A scheduled transfer stops after an hour without increasing processed bytes

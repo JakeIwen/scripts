@@ -9,6 +9,7 @@ import resource
 import secrets
 import selectors
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -43,6 +44,37 @@ RELEASED, RELEASE_BUSY, ALREADY_UNMOUNTED = 0, 3, 4
 REDACTED = '[redacted]'
 # Bound cooperative stop latency without a filesystem probe for each repository object.
 SHARE_GUARD_ENTRIES = 128
+
+
+def _write_diagnostics(lines):
+    """Best effort only; never flush stderr or change its shared file status flags."""
+    # Darwin Unix sockets do not reliably honor per-send MSG_DONTWAIT.
+    if not sys.platform.startswith('linux') or sys.stderr is None:
+        return
+    data = ('\n'.join(lines) + '\n').encode('ascii')
+    try:
+        fd = sys.stderr.fileno()
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISSOCK(mode):
+            # Wrapping the fd must not apply a configured global socket timeout to it.
+            if socket.getdefaulttimeout() is not None:
+                return
+            # systemd supplies a Unix stream socket; this flag applies only to this send.
+            journal = socket.socket(fileno=fd)
+            try:
+                journal.send(data, socket.MSG_DONTWAIT)
+            finally:
+                journal.detach()
+        elif stat.S_ISFIFO(mode) or os.isatty(fd):
+            # Reopen, not dup: the new file description owns its O_NONBLOCK flag.
+            writer = os.open(f'/proc/self/fd/{fd}', os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+            try:
+                os.write(writer, data)
+            finally:
+                os.close(writer)
+        # Regular files can block on I/O even with O_NONBLOCK. Don't write to them here.
+    except (OSError, ValueError):
+        pass
 
 
 def no_core_dumps():
@@ -316,10 +348,7 @@ class Commands:
                 if payload is not None:
                     payload.close()
                 if stopped:
-                    try:
-                        print('offsite: restic:paused-payload-killed-lock-may-remain', file=sys.stderr, flush=True)
-                    except OSError:
-                        pass  # Keep the admission failure if the diagnostic sink failed.
+                    _write_diagnostics(['offsite: restic:paused-payload-killed-lock-may-remain'])
 
     def _environment(self, name, holds, rest_auth, rclone_env):
         # Every held job/disk/data/slot descriptor is inherited (holds=False:

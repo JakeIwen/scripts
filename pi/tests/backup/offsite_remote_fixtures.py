@@ -210,7 +210,7 @@ class RetryClock:
         self.lines.extend(lines)
 
     def write_with_failed_sink(self, lines, failure):
-        with patch('offsite_remote.sys.stderr') as stderr, patch('offsite_remote.sys.platform', 'linux'):
+        with patch('offsite_repository.sys.stderr') as stderr, patch('offsite_repository.sys.platform', 'linux'):
             stderr.fileno.side_effect = failure
             self.write_diagnostics(lines)
             stderr.fileno.assert_called_once_with()

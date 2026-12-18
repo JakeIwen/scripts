@@ -288,10 +288,13 @@ class Backup:
             result = Result.INTERRUPTED if isinstance(exc, Interrupted) else Result.FAILED
             outcome = {'result': result, 'cause': str(exc)}
             self.state.update(result=result, cause=str(exc), last_result=outcome)
-            name = self.state['source']
-            if name and self.state['sources'][name]['result'] == Result.NOT_RUN:
-                self.state['sources'][name] = outcome
-                self.record_history(name, outcome)
+            source = self.state['source']
+            # An exclusive lock can refuse identity verification before a source is selected.
+            blocked = self.sources if source is None and isinstance(exc, RepositoryLocked) else (source,)
+            for name in blocked:
+                if name and self.state['sources'][name]['result'] == Result.NOT_RUN:
+                    self.state['sources'][name] = outcome
+                    self.record_history(name, outcome)
         finally:
             self.cleanup()
             self.state.update(finished=time.time(), rate=None, eta=None)

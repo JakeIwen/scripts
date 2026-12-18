@@ -21,7 +21,7 @@ NOTIFY_TIMEOUT = 20
 TIMER_PROPERTIES = ('LoadState', 'UnitFileState', 'ActiveState')
 STATIC_CODES = frozenset({'schedule-invalid', 'timer-without-opt-in', 'timer-inactive',
                           'service-failed', 'service-unknown', 'control-invalid',
-                          'progress-invalid', Reason.EXHAUSTED.value, Reason.REPOSITORY_LOCKED.value})
+                          'progress-invalid', Reason.EXHAUSTED.value})
 STATE_ERRORS = (OSError, RuntimeError, ValueError)
 RETRY = (f'The timer wakes about a minute after the service becomes inactive. Network waits are checked '
          f'about once a minute; other skips can defer a full check up to {TICK // 60} minutes. '
@@ -92,10 +92,6 @@ def inspect(cfg, now, unit_properties):
     except STATE_ERRORS:
         problems['progress-invalid'] = 'Offsite schedule progress is invalid, unreadable or ahead of the clock; check state and clock before retrying.'
     else:
-        if progress['last_reason'] == Reason.REPOSITORY_LOCKED:
-            problems[Reason.REPOSITORY_LOCKED.value] = (
-                'Offsite restic repository is locked. Confirm that no local or remote client is using it '
-                'before considering manual stale-lock recovery; see OFFSITE_NAS.md.')
         problems.update(source_problems(schedule, progress, now, paused=paused))
         if problems and not paused:
             add_retry_context(problems, progress, now)

@@ -1,7 +1,6 @@
 """Fail-closed remote setup/admission through the offsite CLI, with disposable files."""
-from contextlib import nullcontext, redirect_stderr
+from contextlib import nullcontext
 from dataclasses import replace
-from io import StringIO
 import json
 import os
 import select
@@ -440,11 +439,11 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         discovery = patch('offsite_smb._task_children', return_value=None) if fallback else nullcontext()
         if outcome == 'partial':
             discovery = patch('offsite_smb._payload_members', side_effect=failed_discovery)
-        log = StringIO()
         with (patch.object(self.commands, 'run', side_effect=run_payload),
               patch('offsite_remote.PAUSED_RETRY_DELAYS', (0, 0)),
               patch('offsite_repository.GUARD_SECONDS', 0.05),
-              patch('offsite_smb._service_cgroup', return_value=cgroup), discovery, redirect_stderr(log)):
+              patch('offsite_smb._service_cgroup', return_value=cgroup), discovery,
+              patch('offsite_repository._write_diagnostics') as teardown_diagnostics):
             if outcome == 'pass':
                 self.repo.restic('backup')
                 self.assertTrue((root / 'finish-payload').is_file())
@@ -463,7 +462,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
             self.assertEqual((root / f'term-{level}').is_file(), outcome == 'unmanaged')
         if outcome in ('deny', 'partial', 'stop', 'exception'):
             self.assertEqual(counts(), sizes, 'the rejected payload processed more bytes after the pause')
-            self.assertEqual(log.getvalue().count('offsite: restic:paused-payload-killed-lock-may-remain'), 1)
+            teardown_diagnostics.assert_called_once_with(['offsite: restic:paused-payload-killed-lock-may-remain'])
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
     def test_active_payload_tree_stops_during_retry_and_resumes_only_on_pass(self):

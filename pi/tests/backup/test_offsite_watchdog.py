@@ -93,19 +93,6 @@ class OffsiteWatchdogTests(unittest.TestCase):
         self.check()
         self.assertEqual(2, len(self.notices))
 
-    def test_repository_lock_fault_alerts_without_waiting_for_a_stale_source(self):
-        self.opt_in()
-        self.progress(last_reason=wd.Reason.REPOSITORY_LOCKED, next_at=self.now + wd.BACKOFF[0])
-        self.check()
-        self.check()
-        self.assertEqual(len(self.notices), 1)
-        self.assertIn('restic repository is locked', self.notices[0])
-        self.assertIn('global backoff', self.notices[0])
-        self.assertEqual(self.ledger()['keys'], ['restic:repository-locked'])
-        self.progress(last_reason=wd.Reason.OK)
-        self.check()
-        self.assertEqual(self.ledger()['keys'], [])
-
     def test_normal_skip_and_handled_outcomes_are_not_service_failures(self):
         self.opt_in()
         for result in ('exec-condition', 'success'):

@@ -10,18 +10,14 @@ after that check; the docs record that residual race.
 from dataclasses import dataclass
 from itertools import chain, repeat
 import json
-import os
 from pathlib import Path
-import socket
-import stat
-import sys
 import time
 from typing import Optional
 
 from offsite_config import LIVE_ROOT, METERED_CLI, REMOTE_CONFIG, REMOTE_CONSUMER, TRANSPORT_KINDS, TransportKind
 from offsite_config import validate_transport
 from offsite_repository import CommandFailed, CommandTimedOut, Interrupted, LocalRepository
-from offsite_repository import no_core_dumps, password, records, redacted
+from offsite_repository import _write_diagnostics, no_core_dumps, password, records, redacted
 import offsite_smb
 import offsite_unlimited as strict
 from protected_json import read_protected_json
@@ -205,37 +201,6 @@ def _retry_diagnostic(phase, attempt, settled, paused, reason, stages):
     result = 'ok' if reason is None else f'{phase}:{reason}'
     return (f'offsite: admission retry attempt={attempt} settle={settled:.3f}s paused={paused:.3f}s '
             f'result={result} stages {_format_stages(stages)}')
-
-
-def _write_diagnostics(lines):
-    """Best effort only; never flush stderr or change its shared file status flags."""
-    # Darwin Unix sockets do not reliably honor per-send MSG_DONTWAIT.
-    if not sys.platform.startswith('linux') or sys.stderr is None:
-        return
-    data = ('\n'.join(lines) + '\n').encode('ascii')
-    try:
-        fd = sys.stderr.fileno()
-        mode = os.fstat(fd).st_mode
-        if stat.S_ISSOCK(mode):
-            # Wrapping the fd must not apply a configured global socket timeout to it.
-            if socket.getdefaulttimeout() is not None:
-                return
-            # systemd supplies a Unix stream socket; this flag applies only to this send.
-            journal = socket.socket(fileno=fd)
-            try:
-                journal.send(data, socket.MSG_DONTWAIT)
-            finally:
-                journal.detach()
-        elif stat.S_ISFIFO(mode) or os.isatty(fd):
-            # Reopen, not dup: the new file description owns its O_NONBLOCK flag.
-            writer = os.open(f'/proc/self/fd/{fd}', os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
-            try:
-                os.write(writer, data)
-            finally:
-                os.close(writer)
-        # Regular files can block on I/O even with O_NONBLOCK. Don't write to them here.
-    except (OSError, ValueError):
-        pass
 
 
 class RemoteRepository(LocalRepository):
@@ -534,9 +499,6 @@ class RemoteRepository(LocalRepository):
         if (self.transport_kind == TransportKind.SMB and not self.registering and not self.verified
                 and command != VERIFY_COMMAND):
             raise RuntimeError('Shared-folder repository identity must be verified before any other restic command')
-        # An existing exclusive lock must not block this read-only identity check.
-        if command == VERIFY_COMMAND and not self.registering:
-            args = ('--no-lock', *args)
         result = self.commands.run('restic', '--repo', self.path, '--password-file',
                                    self.cfg.password, '--no-cache', *self.options, *args,
                                    rest_auth=self.auth, rclone_env=self.rclone_env, redact=self.secrets,
