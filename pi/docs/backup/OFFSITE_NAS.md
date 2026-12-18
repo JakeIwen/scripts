@@ -219,7 +219,8 @@ repository identity verification, a confirmed pause lets the managed worker retr
 `tailscale-status:peer-offline`, `tailscale-status:self-offline`, or
 `tailscale-status:self-and-peer-offline` for up to four minutes. The strict router
 collector's `uplink:clientwan-offline` retries the same way, but only for a
-well-formed link-down shape: netifd reports the `clientwan` interface down (with
+well-formed link-down shape: mwan3 tracks `clientwan` offline while it is still
+up and associated; netifd reports the `clientwan` interface down (with
 its mwan3 tracker online, offline, connecting, disconnecting, or disabled with
 tracking paused, as mwan3track leaves it after a lost DHCP lease); the station
 reports an all-zero BSSID (older iwinfo); or the station reports no SSID while
