@@ -1,13 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, On, Register, RenderSurface } from 'claude-code'
 
-import type { SessionMessage, StateRead } from 'claude-code'
+import type { StateRead } from 'claude-code'
 
 import type { CleanSite, CleanView, PromptRecord } from '../types'
 import { parseArgs, type CleanOptions } from './clean'
 import { NO_WINDOW, drawable, lastTurnKey, newestTarget, sectionKey, viewText, windowLine } from './clean-view'
 import { withHistory } from './compaction-history'
-import { cleanExchanges } from './exchanges'
+import { handoffExchanges } from './handoff-parent'
+import { MAX_PROMPTS, rememberHandoff, rememberPrompt } from './handoff-store'
 import { loadHistory, saveCompaction } from './history-store'
 import { TYPED_KINDS, promptHead } from './prompt-kinds'
 import { turnEndings } from './turn-endings'
@@ -19,7 +20,6 @@ const PANE_OPEN = { id: PANE, title: 'Clean', focus: true, closeOnEscape: true, 
 const PROMPT_BACKGROUND = 'userMessageBackground'
 const EMPTY: CleanView = { label: '', sections: [] }
 const NO_PROMPTS: PromptRecord[] = []
-const MAX_PROMPTS = 200
 /**
  * Every read in one dispatch sees one moment, so a hook that awaited across a
  * newer `/clean` (it runs at once, mid-turn too) can't see that view by
@@ -80,17 +80,11 @@ async function forgetView($: EngineInterface): Promise<void> {
   await update($, paneOptions, () => null)
 }
 
-const buildView = (
-  messages: readonly SessionMessage[],
-  records: readonly PromptRecord[],
-  opts: CleanOptions,
-): CleanView | undefined => (opts.turns ? turnEndings(messages, records, opts) : cleanExchanges(messages, records, opts))
-
-/** The view over the whole session, the rows earlier compactions replaced included. */
-async function sessionView($: EngineInterface, opts: CleanOptions): Promise<CleanView | undefined> {
+/** Turn endings belong to this session; exchange views can span a handoff. */
+async function sessionView($: EngineInterface, opts: CleanOptions, refresh = false): Promise<CleanView | undefined> {
   const history = await loadHistory($).catch(() => [])
   const { messages, records } = withHistory(history, await $.session.messages(), await read($, prompts))
-  return buildView(messages, records, opts)
+  return opts.turns ? turnEndings(messages, records, opts) : handoffExchanges($, messages, records, opts, refresh)
 }
 
 /**
@@ -145,7 +139,7 @@ async function refreshPane($: EngineInterface): Promise<void> {
   const held = await $.state.get(PANE_REF)
   const opts = await openOptions($)
   if (opts === null) return
-  const view = await sessionView($, opts)
+  const view = await sessionView($, opts, true)
   if (view === undefined || JSON.stringify(view) === JSON.stringify(held.value)) return
   const written = await $.state.set(PANE_REF, view, { ifVersion: held.version })
   if (written.isSet) await revealNewest($, newestTarget(view), await read($, site))
@@ -160,6 +154,7 @@ function onCommand(on: On): void {
       // Typed mid-turn it opens at once instead of queueing behind the turn.
       immediate: true,
     })
+    await rememberHandoff($).catch(() => undefined)
     return next(e)
   })
 
@@ -167,17 +162,19 @@ function onCommand(on: On): void {
   // own prompts from worker messages, notices and wake-ups.
   on('prompt.submit', async ($, e, next) => {
     const held = await $.state.get(OPTIONS_REF).catch(() => undefined)
+    const submitted = await next(e)
+    // Persist only the text that entered, never a blocked prompt or an
+    // unmasked original that another hook rewrote.
+    if (submitted.drop !== undefined) return submitted
     if (!e.command) {
-      const record: PromptRecord = { head: promptHead(e.text), kind: e.origin.kind }
+      const record: PromptRecord = { head: promptHead(submitted.text), kind: e.origin.kind }
       // A failed record only weakens the grouping; it must never hold up the prompt.
       await update($, prompts, list => [...list, record].slice(-MAX_PROMPTS)).catch(() => undefined)
+      await rememberPrompt($, record).catch(() => undefined)
     }
-    const submitted = await next(e)
-    // Waits for `next`: a hook beneath may drop the prompt, and then nothing
-    // starts. The person's own prompt closes the view; worker messages,
+    // The person's own prompt closes the view; worker messages,
     // notices and wake-ups land while they read, and a slash command may be
     // `/clean` itself, so those keep it and ask the keyboard back.
-    if (submitted.drop !== undefined) return submitted
     const isTyped = !e.command && TYPED_KINDS.has(e.origin.kind)
     await (isTyped ? closeView($, held) : refocusPane($, held)).catch(() => undefined)
     return submitted

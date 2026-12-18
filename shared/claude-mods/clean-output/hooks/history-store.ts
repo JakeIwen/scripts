@@ -6,10 +6,10 @@ import type { EngineInterface, SessionMessage } from 'claude-code'
 import type { PromptRecord } from '../types'
 import { keptCount, slimRow, type HistoryChunk } from './compaction-history'
 
-async function historyDir($: EngineInterface): Promise<string | undefined> {
+async function historyDir($: EngineInterface, id?: string): Promise<string | undefined> {
   const home = await $.env.get('HOME')
   const configDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (home === undefined ? undefined : `${home}/.claude`)
-  return configDir === undefined ? undefined : `${configDir}/clean-output/history/${await $.session.id()}`
+  return configDir === undefined ? undefined : `${configDir}/clean-output/history/${id ?? await $.session.id()}`
 }
 
 /** Saves the rows the compaction from `before` to `after` ran over. */
@@ -28,9 +28,9 @@ export async function saveCompaction(
   await $.fs.write(`${dir}/${name}.json`, JSON.stringify(chunk))
 }
 
-/** Every saved compaction of this session, oldest first; none when there are none. */
-export async function loadHistory($: EngineInterface): Promise<HistoryChunk[]> {
-  const dir = await historyDir($)
+/** Every saved compaction of one session, oldest first; the current session by default. */
+export async function loadHistory($: EngineInterface, id?: string): Promise<HistoryChunk[]> {
+  const dir = await historyDir($, id)
   if (dir === undefined) return []
   const entries = await $.fs.list(dir).catch(() => [])
   const names = entries.filter(e => e.kind === 'file' && e.name.endsWith('.json')).map(e => e.name).sort()

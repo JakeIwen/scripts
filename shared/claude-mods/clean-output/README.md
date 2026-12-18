@@ -62,6 +62,14 @@ that turn and leaves the band open.
   earlier.
 - Words combine in any order: `/clean 3 tools copy md`.
 
+After a `+ho` handoff, `/clean` includes up to five earlier sessions in the
+same project, oldest first, with a divider at each handoff. Counts and copies
+span sessions; `/clean turns` stays in the current one. The mod keeps handoff
+links and prompt origins (up to 200 short prompt heads per session) in its
+shared store, limited to 25 recently active sessions and 1 MiB. Older origins
+go first under byte pressure. A resumed session loses its earlier history if
+its link has been evicted; an unreadable parent also stops the chain.
+
 Compaction doesn't hide earlier exchanges: when the conversation compacts,
 the mod saves the rows it ran over (text and one-line tool inputs, no tool
 output) to `~/.claude/clean-output/history/<session id>/`, one file per
@@ -90,9 +98,10 @@ with `/reload-plugins`.
 `hooks/clean.ts` runs each reply's parts through `FILTERS` in order. Each
 filter is `{ name, apply(parts, opts) }` over `Part` values
 (`{ kind: 'text' | 'tool' | 'divider', text }`). Append one to the array; the
-pane picks it up on the next `/reload-plugins`. The files under `hooks/` have
-no engine dependency except `register.tsx` and `history-store.ts`, so `codexclean` (below) reuses
-them for Codex sessions:
+pane picks it up on the next `/reload-plugins`. The engine-side files are
+`register.tsx`, `history-store.ts`, `handoff-store.ts` (links and origins) and
+`handoff-parent.ts` (combined views). `codexclean` (below) reuses the pure
+view modules for Codex sessions:
 
 - `clean.ts`: options, parts and filters.
 - `prompt-kinds.ts`: where each prompt row came from (typed, slash command,
