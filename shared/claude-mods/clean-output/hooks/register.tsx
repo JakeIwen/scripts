@@ -8,7 +8,7 @@ import { parseArgs, type CleanOptions } from './clean'
 import { NO_WINDOW, drawable, lastTurnKey, newestTarget, sectionKey, viewText, windowLine } from './clean-view'
 import { withHistory } from './compaction-history'
 import { handoffExchanges } from './handoff-parent'
-import { MAX_PROMPTS, rememberHandoff, rememberPrompt } from './handoff-store'
+import { MAX_PROMPTS, handoffPrompt, rememberPrompt } from './handoff-store'
 import { loadHistory, saveCompaction } from './history-store'
 import { TYPED_KINDS, promptHead } from './prompt-kinds'
 import { turnEndings } from './turn-endings'
@@ -154,7 +154,6 @@ function onCommand(on: On): void {
       // Typed mid-turn it opens at once instead of queueing behind the turn.
       immediate: true,
     })
-    await rememberHandoff($).catch(() => undefined)
     return next(e)
   })
 
@@ -162,6 +161,7 @@ function onCommand(on: On): void {
   // own prompts from worker messages, notices and wake-ups.
   on('prompt.submit', async ($, e, next) => {
     const held = await $.state.get(OPTIONS_REF).catch(() => undefined)
+    const first = e.command ? undefined : await handoffPrompt($, e.text).catch(() => undefined)
     const submitted = await next(e)
     // Persist only the text that entered, never a blocked prompt or an
     // unmasked original that another hook rewrote.
@@ -176,7 +176,7 @@ function onCommand(on: On): void {
       const record: PromptRecord = { head: promptHead(submitted.text), kind: e.origin.kind }
       // A failed record only weakens the grouping; it must never hold up the prompt.
       await update($, prompts, list => [...list, record].slice(-MAX_PROMPTS)).catch(() => undefined)
-      await rememberPrompt($, record).catch(() => undefined)
+      await rememberPrompt($, record, first).catch(() => undefined)
     }
     return submitted
   })

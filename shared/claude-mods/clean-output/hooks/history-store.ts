@@ -6,9 +6,14 @@ import type { EngineInterface, SessionMessage } from 'claude-code'
 import type { PromptRecord } from '../types'
 import { keptCount, slimRow, type HistoryChunk } from './compaction-history'
 
-async function historyDir($: EngineInterface, id?: string): Promise<string | undefined> {
+export async function configDirs($: EngineInterface) {
   const home = await $.env.get('HOME')
-  const configDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (home === undefined ? undefined : `${home}/.claude`)
+  const standardDir = home === undefined ? undefined : `${home}/.claude`
+  return { standardDir, configDir: (await $.env.get('CLAUDE_CONFIG_DIR')) ?? standardDir }
+}
+
+async function historyDir($: EngineInterface, id?: string): Promise<string | undefined> {
+  const { configDir } = await configDirs($)
   return configDir === undefined ? undefined : `${configDir}/clean-output/history/${id ?? await $.session.id()}`
 }
 

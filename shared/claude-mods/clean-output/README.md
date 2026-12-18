@@ -64,7 +64,10 @@ that turn and leaves the band open.
 
 After a `+ho` handoff, `/clean` includes up to five earlier sessions in the
 same project, oldest first, with a divider at each handoff. Counts and copies
-span sessions; `/clean turns` stays in the current one. The mod keeps handoff
+span sessions; `/clean turns` stays in the current one. The mod recognizes
+`+ho` only when the launcher's parent id accompanies its exact prompt-copy
+path as the first prompt. A reload after `/clear` does not inherit that id,
+and a resumed parent can hand off again. The mod keeps handoff
 links and prompt origins (up to 200 short prompt heads per session) in its
 shared store, limited to 25 recently active sessions and 1 MiB. Older origins
 go first under byte pressure. If missing origins could hide a real prompt,

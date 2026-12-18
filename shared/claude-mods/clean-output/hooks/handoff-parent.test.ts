@@ -13,6 +13,9 @@ const command = (args = 'copy') => ({
 } as const)
 const exchange = (word: string) => [user(`${word}?`), assistant(`${word}!`)]
 const link = (id: string, from: string) => ({ id, from, records: [] })
+const home = '/home/test'
+const copy = `${home}/.claude/claude-restart/handoff-${'ab12'.repeat(8)}.md`
+const prompt = (text = copy) => ({ text, origin: { kind: 'composer' }, wait: false } as const)
 
 function world(on: On, entries: unknown[] | null = []) {
   const w = {
@@ -28,7 +31,11 @@ function world(on: On, entries: unknown[] | null = []) {
   }
   if (entries) mock.store(on, { 'handoff-sessions': entries })
   else on('store.get', () => ({ deny: 'store offline' }))
-  on('env.get', (_, e) => ({ value: e.name === 'CLAUDE_HANDOFF_FROM' ? w.from : e.name === 'CLAUDE_CONFIG_DIR' ? w.config : undefined }))
+  on('env.get', (_, e) => {
+    const env: Record<string, string | undefined> = { HOME: home, CLAUDE_HANDOFF_FROM: w.from, CLAUDE_CONFIG_DIR: w.config }
+    return { value: env[e.name] }
+  })
+  on('fs.list', { path: /^\/home\/test\// }, () => ({ value: [] }))
   on('session.id', () => ({ value: w.id }))
   on('session.info', () => ({ value: { transcriptPath: w.transcriptPath } }))
   on('session.turns', () => ({ value: w.turns }))
@@ -59,9 +66,20 @@ test('without a link /clean still reads only the current session', async ($, on)
 })
 
 test('a launch marker survives a later start without the variable; the divider is not an exchange', async ($, on) => {
+  const writes: unknown[] = []
+  on('store.set', { key: /./ }, async (_, e, next) => {
+    writes.push(e.value)
+    return next(e)
+  })
+  on('prompt.submit', { text: /handoff-/ }, (_, e) => {
+    w.turns++ // The submitted prompt counts once it has entered.
+    return { text: e.text }
+  })
   const w = world(on)
   w.from = parent
   await $.session.start(startup)
+  await $.prompt.submit(prompt(`${copy}  \n`))
+  expect(writes).toEqual([[{ id: current, from: parent, records: [{ head: copy, kind: 'composer' }] }]])
   await $.command.run(command())
   w.from = undefined
   await $.session.start(startup)
@@ -72,14 +90,19 @@ test('a launch marker survives a later start without the variable; the divider i
   expect(w.read).toEqual([parent, parent, parent])
 })
 
-test('a reload after /clear cannot claim the previous conversation’s launch marker', async ($, on) => {
+test('eviction followed by /clear, reload and a typed first prompt cannot reuse the old marker', async ($, on) => {
   const w = world(on)
   w.from = parent
   await $.session.start(startup)
+  await $.prompt.submit(prompt())
+  for (let n = 4; n < 29; n++) {
+    w.id = session(n)
+    await $.prompt.submit(prompt('ordinary session'))
+  }
   w.id = session(3)
   await $.session.start(startup)
   await $.command.run(command())
-  await $.prompt.submit({ text: 'Current?', origin: { kind: 'composer' }, wait: false })
+  await $.prompt.submit(prompt('Current?'))
   w.from = undefined
   await $.session.start(startup)
   await $.command.run(command())
@@ -92,6 +115,54 @@ test('a reload in an existing conversation cannot claim an evicted launch marker
   w.turns = 1
   w.from = parent
   await $.session.start(startup)
+  await $.prompt.submit(prompt())
+  await $.command.run(command())
+  expect(w.read).toEqual([])
+})
+
+test('a second handoff from a resumed parent coexists with its first successor', async ($, on) => {
+  const w = world(on, [link(session(3), parent)])
+  w.from = parent
+  w.config = '/custom [config]'
+  on('fs.list', { path: /^\/custom/ }, () => ({ value: [] }))
+  await $.session.start(startup)
+  await $.prompt.submit(prompt(copy.replace(`${home}/.claude`, w.config)))
+  await $.command.run(command())
+  w.id = session(3)
+  await $.command.run(command())
+  expect(w.read).toEqual([parent, parent])
+  expect(w.copies[0]).toContain('Parent!')
+})
+
+test('only the launcher’s exact first argument plus a different valid parent id binds a handoff', async ($, on) => {
+  const w = world(on)
+  const cases = [
+    [parent, ` ${copy}`], [parent, `${copy} extra`], [parent, copy.slice(1)],
+    [parent, copy.replace('/.claude/', '/other/')], [parent, copy.replace('ab12', 'AB12')],
+    [parent, copy.replace('ab12', 'ab1')], [parent, copy.replace('ab12', 'ab123')],
+    [parent, copy.replace('.md', '.txt')], [parent, copy.replace('handoff-', '../handoff-')],
+    [undefined, copy], ['../invalid', copy],
+  ] as const
+  for (const [i, [from, text]] of cases.entries()) {
+    w.from = from
+    w.id = session(10 + i)
+    await $.session.start(startup)
+    await $.prompt.submit(prompt(text))
+    await $.command.run(command())
+  }
+  w.from = w.id = current
+  await $.session.start(startup)
+  await $.prompt.submit(prompt())
+  await $.command.run(command())
+  expect(w.read).toEqual([])
+})
+
+test('a blocked first argument never leaves a link', async ($, on) => {
+  on('prompt.submit', { text: /handoff-/ }, () => ({ drop: 'blocked' }))
+  const w = world(on)
+  w.from = parent
+  await $.session.start(startup)
+  await $.prompt.submit(prompt())
   await $.command.run(command())
   expect(w.read).toEqual([])
 })
@@ -162,6 +233,7 @@ test('a parent’s unmarked scheduled prompt uses its saved origin, without chan
   w.id = current
   w.from = parent
   await $.session.start(startup)
+  await $.prompt.submit(prompt())
   await $.command.run(command('turns copy'))
   expect(w.read).toEqual([])
   expect(w.copies[0]).toBe('❯ Turn 1 of 1 · after your prompt\n  Current?\nCurrent!')
@@ -191,6 +263,7 @@ test('no transcript means no stored link or prompt, but the atom still groups th
   w.from = parent
   w.transcriptPath = ''
   await $.session.start(startup)
+  await $.prompt.submit(prompt())
   await $.prompt.submit({ text: 'Current?', origin: { kind: 'composer' }, wait: false })
   await $.prompt.submit({ text: 'Alarm', origin: { kind: 'scheduled-trigger' }, wait: false })
   w.rows.push(user('Alarm'), assistant('Update.'))
@@ -220,6 +293,7 @@ test('denied storage never blocks submission and the launch fallback does not fo
   const w = world(on, null)
   w.from = parent
   await $.session.start(startup)
+  await $.prompt.submit(prompt())
   const result = await $.prompt.submit({ text: 'Current?', origin: { kind: 'composer' }, wait: false })
   expect(result.text).toBe('Current?')
   await $.command.run(command())
@@ -233,11 +307,13 @@ test('invalid ids are never used for transcript or history reads; a saved link b
   const w = world(on, [link(current, '../bad'), link(parent, session(3))])
   w.from = `../${parent}`
   await $.session.start(startup)
+  await $.prompt.submit(prompt())
   await $.command.run(command())
   expect(w.read).toEqual([])
   w.id = parent
   w.from = current
   await $.session.start(startup)
+  await $.prompt.submit(prompt())
   await $.command.run(command())
   expect(w.read).toEqual([session(3)])
   expect(w.copies[1]).toBe('❯ Current?\nCurrent!')
