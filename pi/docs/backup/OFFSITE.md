@@ -263,15 +263,16 @@ up to 10 seconds for that proof so a thread blocked on disk I/O can finish its
 read and stop. An unproved pause stops the transfer without retrying. After
 proof they wait five seconds before the first fresh check and, if it still
 times out, finds stale uplink evidence or sees `uplink:clientwan-disconnecting`
-or `uplink:clientwan-offline`, 15 seconds before the second. The transition
+or `uplink:clientwan-offline`, ten seconds before the second, then 15 seconds
+between checks while the latest refusal remains retryable. The transition
 shapes excluded from the idle retry and `uplink:clientwan-offline` are retryable
 only during an identity-verified transfer with a proven pause. The paused checks allow up to 15 seconds
 each for metered admission, metered status and antenna; 10 each for Tailscale
 status and route; and the usual 35 for the uplink collector. All paused checks
 must finish with uplink evidence no more than 30 seconds old, measured from both
-the collector timestamp and the monotonic start of that check. The 90-second
-window starts before pause proof and caps settling and probe time so the
-paused payload does not approach the backend's idle timeout. A confirmed pause
+the collector timestamp and the monotonic start of that check. The 240-second
+window starts before pause proof and caps settling and probe time. DSM tolerance
+of a client paused this long is unverified; a timeout can still break the connection. A confirmed pause
 does not count toward the restic
 command's execution timeout; advisory and schedule deadlines still run.
 Other runs, including `vanpi-offsite-resume.service` and direct commands, stop

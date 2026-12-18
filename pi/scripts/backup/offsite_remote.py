@@ -8,6 +8,7 @@ config ID to the registration (plan review R5). The share could still be swapped
 after that check; the docs record that residual race.
 """
 from dataclasses import dataclass
+from itertools import chain, repeat
 import json
 import os
 from pathlib import Path
@@ -54,9 +55,10 @@ PEER_PING_ARGS = ('ping', '-c', '3', '--until-direct=false', '--tsmp', '--timeou
 # response). It went false mid-run on 2026-12-17 with every tunnel ping answered and
 # stopped the restore test again, so either flag listed false is settled by the ping.
 CONTROL_SESSION_REASONS = frozenset({'peer-offline', 'self-offline', 'self-and-peer-offline'})
-# Give load bursts time to clear without approaching the backend's idle timeout.
-PAUSED_RETRY_DELAYS = (5, 15)
-PAUSED_RETRY_WINDOW = 90
+# Give uplink transitions time to settle without extending the probe deadline.
+PAUSED_RETRY_DELAYS = (5, 10)
+PAUSED_RETRY_INTERVAL = 15
+PAUSED_RETRY_WINDOW = 240
 PAUSED_RETRY_SLICE = 1
 # Exact public reasons from the live metering CLI and shared evaluator. Other text,
 # including joined unsupported-evidence details, must stay out of diagnostics.
@@ -354,7 +356,7 @@ class RemoteRepository(LocalRepository):
         # Cap the probe subprocesses as well as the settle waits; a late pass cannot resume the payload.
         attempts = 0
         with self.commands.limit_probe_deadline(deadline) as deadline:
-            for delay in PAUSED_RETRY_DELAYS:
+            for delay in chain(PAUSED_RETRY_DELAYS, repeat(PAUSED_RETRY_INTERVAL)):
                 settle_start = time.monotonic()
                 if (not _retryable_admission(reason, allow_paused_only=self.verified)
                         or not self._settle_paused(delay, deadline)):

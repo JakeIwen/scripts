@@ -154,37 +154,32 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         with self.time_out(antenna, antenna) as run:
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused', 'resumed'])
-        self.assertEqual(sum(clock.sleeps), 20)
+        self.assertEqual(sum(clock.sleeps), 15)
         timeout_rows = [call.kwargs['timeout'] for call in run.call_args_list]
         self.assertEqual(timeout_rows, [35, 6, 6, 5, 5, 12] + [35, 15, 15, 10, 10, 15] * 2)
         lines = self.lines
         self.assertEqual(lines[1], 'offsite: payload pause confirmed elapsed=0.000s')
         self.assertIn('attempt=1 settle=5.000s paused=5.000s result=before-identity-verification:antenna:timeout',
                       lines[2])
-        self.assertIn('attempt=2 settle=15.000s paused=20.000s result=ok', lines[3])
+        self.assertIn('attempt=2 settle=10.000s paused=15.000s result=ok', lines[3])
         self.assertEqual(lines[4],
                          'offsite: admission check retried after [before-identity-verification:antenna:timeout]'
                          ' (attempt 2)')
         self.assertIsNone(self.commands.deadline)
 
-    def test_both_paused_retries_timeout_and_leave_payload_paused(self):
+    def test_third_paused_retry_succeeds_after_three_transient_failures(self):
         clock = self.fake_clock()
         route = ('route', '-j', '-4', 'route', 'get', self.commands.address)
-        with (self.time_out(('metered', 'status', '--json'), ('tailscale', 'status', '--json'), route),
-              self.assertRaises(Interrupted) as caught):
+        with self.time_out(('metered', 'status', '--json'), ('tailscale', 'status', '--json'), route):
             self.repo.network_guard()
-        self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:route:timeout]')
-        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 3)
-        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 4)
+        self.assertEqual(clock.events, ['paused', 'resumed'])
         lines = self.lines
-        self.assertEqual(lines[2], 'offsite: admission retry attempt=1 settle=5.000s paused=5.000s '
-                         'result=before-identity-verification:tailscale-status:timeout stages '
-                         'uplink=0.000s metered=0.000s metered-status=0.000s tailscale-status=0.000s')
-        self.assertEqual(lines[3], 'offsite: admission retry attempt=2 settle=15.000s paused=20.000s '
-                         'result=before-identity-verification:route:timeout stages '
-                         'uplink=0.000s metered=0.000s metered-status=0.000s tailscale-status=0.000s route=0.000s')
-        self.assertEqual(lines[4], 'offsite: admission retry gave up attempts=2 paused=20.000s '
-                         '[before-identity-verification:route:timeout]')
+        self.assertIn('attempt=1 settle=5.000s paused=5.000s '
+                      'result=before-identity-verification:tailscale-status:timeout', lines[2])
+        self.assertIn('attempt=2 settle=10.000s paused=15.000s '
+                      'result=before-identity-verification:route:timeout', lines[3])
+        self.assertIn('attempt=3 settle=15.000s paused=30.000s result=ok', lines[4])
         self.assertNotIn(SENTINEL, self.diagnostics_text)
         self.assertNotIn(self.fixture.transport['password'], self.diagnostics_text)
         self.assertIsNone(self.commands.deadline)
@@ -218,7 +213,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
             if name == 'route':
                 # Delayed scheduling consumed nearly all of the paused window; the command
                 # must receive no more than the remainder and the settled retry must not start.
-                clock.now += 80
+                clock.now += 230
                 self.assertEqual(self.commands.bounded_timeout(timeout), 5)
                 clock.now += 5
                 raise CommandTimedOut(SENTINEL)
@@ -280,7 +275,8 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
               self.time_out(('tailscale', 'status', '--json')), self.assertRaises(Interrupted) as caught):
             repo.network_guard()
         self.assertEqual(str(caught.exception), f'{REFUSAL} [before-identity-verification:uplink:stale-evidence]')
-        self.assertEqual(self.commands.calls.count(('uplink', ())), 3)
+        # A stale response never resumes; monotonic probe time also consumes the pause budget.
+        self.assertEqual(self.commands.calls.count(('uplink', ())), 6 if clock_field == 'now' else 17)
         self.assertEqual(clock.events, ['paused'])
         self.assertNotIn('admission check retried', self.diagnostics_text)
 
@@ -301,7 +297,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
 
         def late_result(evidence, started_at):
             check(evidence, started_at)
-            clock.now = started + 90
+            clock.now = started + 240
 
         with (patch('offsite_unlimited.check_fresh', side_effect=late_result),
               self.time_out(('tailscale', 'status', '--json')), self.assertRaises(Interrupted) as caught):

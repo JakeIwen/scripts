@@ -587,25 +587,43 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-disconnecting'):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 3)
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 17)
+        self.assertEqual(sum(clock.sleeps), 225)
 
     def test_elapsed_window_keeps_the_payload_paused(self):
         self.start_transition()
-        clock = self.fake_clock(after_pause=lambda clock: setattr(clock, 'now', clock.now + 91))
+        clock = self.fake_clock(after_pause=lambda clock: setattr(clock, 'now', clock.now + 241))
         with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-disconnecting'):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
         self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
 
-    def test_transition_to_persistent_offline_uses_both_settles_without_resuming(self):
+    def test_transition_to_persistent_offline_uses_bounded_settles_without_resuming(self):
         self.start_transition()
         clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', OFFLINE))
         with self.assertRaisesRegex(Interrupted, 'uplink:clientwan-offline'):
             self.repo.network_guard()
-        self.assertEqual(sum(clock.sleeps), 20)
+        self.assertEqual(sum(clock.sleeps), 225)
         self.assertEqual(clock.events, ['paused'])
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 3)
-        self.assertIn('gave up attempts=2', self.diagnostics_text)
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 17)
+        self.assertIn('gave up attempts=16', self.diagnostics_text)
+
+    def test_timeout_then_paused_only_refusal_before_verification_still_stops(self):
+        self.commands.probes.router = OFFLINE
+        clock = self.fake_clock()
+        original = self.commands.run
+
+        def time_out_then_probe(name, *args, **kwargs):
+            if not clock.events:
+                raise CommandTimedOut(SENSITIVE)
+            return original(name, *args, **kwargs)
+
+        with (patch.object(self.commands, 'run', side_effect=time_out_then_probe),
+              self.assertRaisesRegex(Interrupted, r'before-identity-verification:uplink:clientwan-offline')):
+            self.repo.network_guard()
+        self.assertEqual(sum(clock.sleeps), 5)
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
 
     def test_idle_pause_only_refusals_do_not_retry(self):
         self.start_transition(OFFLINE)
