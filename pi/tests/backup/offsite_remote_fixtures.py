@@ -74,14 +74,14 @@ def stopped(*_):
         child.wait(timeout=10)
     sys.exit(0)
 
-signal.signal(signal.SIGTERM, stopped)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if (root / 'ignore-term').exists() else stopped)
 if level:
     child = subprocess.Popen([sys.executable, __file__, str(level - 1)],
                              start_new_session=not (root / 'same-session').exists())
 (root / f'pid-{level}').write_text(str(os.getpid()))
 with (root / f'bytes-{level}').open('ab', buffering=0) as output:
     while not (root / 'finish-payload').exists():
-        output.write(b'x')
+        output.write((root / 'payload-input').read_bytes())
         time.sleep(0.01)
 if child is not None:
     child.wait(timeout=10)

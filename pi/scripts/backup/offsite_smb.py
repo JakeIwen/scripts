@@ -238,6 +238,7 @@ class PayloadPause:
     def __init__(self, child, rclone):
         self.root, self.rclone = child.pid, rclone
         self.handles = {}
+        self.confirmed = False
 
     def _stop(self, pid, started, deadline):
         _check_pause_deadline(deadline)
@@ -287,6 +288,7 @@ class PayloadPause:
             if not sys.platform.startswith('linux') or _service_cgroup() not in OFFSITE_SERVICE_CGROUPS:
                 return PauseOutcome(PauseResult.NOT_SERVICE)
             if self._prove_pause(allowed, counts):
+                self.confirmed = True
                 return PauseOutcome(PauseResult.CONFIRMED)
         except ProcessLookupError:
             result = PauseResult.IDENTITY_CHANGED
@@ -340,6 +342,7 @@ class PayloadPause:
     def resume(self):
         self._signal(signal.SIGCONT)
         self._release()
+        self.confirmed = False
 
     def terminate(self):
         try:

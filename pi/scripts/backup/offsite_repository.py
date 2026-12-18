@@ -276,12 +276,16 @@ class Commands:
 
     def _finish_child(self, child, payload, rclone):
         try:
-            try:
-                if child.poll() is None:
-                    signal_group(child, signal.SIGTERM)
-            finally:
-                if payload is not None:
-                    payload.terminate()
+            if payload is not None and payload.confirmed:
+                # A caught or ignored TERM would let a continued payload use a refused uplink.
+                payload.close()
+            else:
+                try:
+                    if child.poll() is None:
+                        signal_group(child, signal.SIGTERM)
+                finally:
+                    if payload is not None:
+                        payload.terminate()
             if child.poll() is None:
                 grace = STOP_SECONDS
                 # A timed-out probe must not spend another full TERM grace while restic is paused.

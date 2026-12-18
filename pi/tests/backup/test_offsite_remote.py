@@ -280,11 +280,14 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(clock.events, ['paused'])
         self.assertNotIn('admission check retried', self.diagnostics_text)
 
-    def test_ordinary_paused_retry_resumes_with_fresh_evidence(self):
-        clock = self.fake_clock()
+    def test_ordinary_paused_retry_recovers_lost_uplink_identity_with_fresh_evidence(self):
         repo = RemoteRepository(self.fixture.cfg, self.commands, self.fixture.label)
-        with self.time_out(('tailscale', 'status', '--json')):
-            repo.network_guard()
+        repo.verify()
+        self.commands.calls.clear()
+        self.commands.admit = {'allowed': False, 'reason': 'selected uplink identity is unknown'}
+        clock = self.fake_clock(after_pause=lambda _: setattr(self.commands, 'admit',
+                                                              {'allowed': True, 'reason': 'unmetered'}))
+        repo.network_guard()
         self.assertEqual(self.commands.calls.count(('uplink', ())), 2)
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertIn(' (attempt 1)\n', self.diagnostics_text)
@@ -372,6 +375,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         payload = root / 'restic-pulse'
         payload.write_text(f'#!{sys.executable}\n' + PULSE_PROGRAM)
         payload.chmod(0o700)
+        (root / 'payload-input').write_bytes(b'x')
         self.commands.cfg.commands.update(restic=str(payload), stall=sys.executable)
         return root
 
@@ -385,6 +389,8 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         root = self.start_real_payload()
         if outcome == 'unmanaged':
             (root / 'same-session').touch()
+        if outcome == 'deny':
+            (root / 'ignore-term').touch()
         counters = [root / f'bytes-{level}' for level in range(3)]
         handles = []
         run = self.commands.run
@@ -403,13 +409,17 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
                     return real_run(name, *args, **kwargs)
                 finally:
                     phase = 'postexit'
-            if phase == 'first' and name == 'metered' and args == ('status', '--json'):
+            first_probe = ('admit',) if outcome == 'deny' else ('status',)
+            if phase == 'first' and name == 'metered' and args[:1] == first_probe:
                 self.wait_for_payload(lambda: all(path.is_file() and path.stat().st_size for path in counters))
                 for level in range(3):
                     fd = os.pidfd_open(int((root / f'pid-{level}').read_text()))
                     self.addCleanup(os.close, fd)
                     handles.append(fd)
                 phase = 'retry'
+                if outcome == 'deny':
+                    self.commands.admit = {'allowed': False, 'reason': 'selected uplink identity is unknown'}
+                    return run(name, *args, **kwargs)
                 return real_run('stall', '-c', 'import time; time.sleep(120)', timeout=0.15)
             if phase == 'retry' and name == 'uplink' and args == (ROUTER_FLAG,):
                 self.assertNotEqual(outcome, 'unmanaged', 'unmanaged payload must interrupt rather than retry')
@@ -420,6 +430,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
                     phase = 'second-retry'
                     raise CommandTimedOut(SENTINEL)
                 if outcome == 'deny':
+                    (root / 'payload-input').write_bytes(b'queued')
                     self.commands.admit = {'allowed': False, 'reason': 'held on a metered or unknown network'}
                 if outcome == 'stop':
                     self.commands.cfg.ignition.touch()
@@ -452,19 +463,20 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
                          'unmanaged': 'metered-status:timeout'}[outcome]
                 with self.assertRaisesRegex(Interrupted, cause):
                     self.repo.restic('backup')
-        self.assertEqual(len(handles), 3)
         for level, fd in enumerate(handles):
             poller = select.poll()
             poller.register(fd, select.POLLIN)
             self.assertTrue(poller.poll(1000), 'payload member did not exit')
-            self.assertEqual((root / f'term-{level}').is_file(), outcome != 'pass')
+            self.assertEqual((root / f'term-{level}').is_file(), outcome == 'unmanaged')
+        if outcome in ('deny', 'stop', 'exception'):
+            self.assertEqual(counts(), sizes, 'the rejected payload processed more bytes after the pause')
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
     def test_active_payload_tree_stops_during_retry_and_resumes_only_on_pass(self):
         self.assert_payload_retry('pass')
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
-    def test_denied_retry_terminates_every_stopped_payload_member(self):
+    def test_denied_retry_never_continues_a_term_ignoring_payload(self):
         self.assert_payload_retry('deny')
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')

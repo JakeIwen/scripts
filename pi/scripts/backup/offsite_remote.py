@@ -346,7 +346,7 @@ class RemoteRepository(LocalRepository):
                     diagnostics.append(_retry_diagnostic(phase, attempt, 0, 0, reason, stages))
                 elif paused:
                     attempt, reason = self._retry_paused(phase, reason, confirmed_at, deadline, diagnostics)
-                # Keep the payload stopped on failure until the command supervisor sends TERM.
+                # A confirmed pause on failure is killed by the supervisor without continuing.
                 if reason is not None:
                     elapsed = 0 if confirmed_at is None else time.monotonic() - confirmed_at
                     diagnostics.append(f'offsite: admission retry gave up attempts={attempt} paused={elapsed:.3f}s '

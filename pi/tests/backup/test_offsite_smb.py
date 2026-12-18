@@ -233,16 +233,18 @@ class RcloneRuntimeTests(unittest.TestCase):
             # command line, so it would match lingering() and show up as a second PID.
             # Reading a FIFO held open read-write blocks without ever forking.
             os.mkfifo(root / 'idle')
-            (root / 'serve').write_text("trap '' TERM\nexec 3<>idle\nwhile :; do read line <&3; done\n")
+            (root / 'serve').write_text("trap '' TERM\nexec 3<>idle\n"
+                                        'if [ -n "${OFFSITE_TEST_READY:-}" ]; then : >"$OFFSITE_TEST_READY"; fi\n'
+                                        "while :; do read line <&3; done\n")
             server = subprocess.Popen([program, 'serve', 'restic', '--stdio', '--append-only', ':smb:s/p'],
                                       executable='/bin/sh', cwd=root, start_new_session=True,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                      env={**os.environ, 'OFFSITE_TEST_READY': 'ready'}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             other = subprocess.Popen(['/usr/local/bin/rclone', 'serve', 'restic', '--stdio'], executable='/bin/sh',
                                      cwd=root, start_new_session=True)
             try:
                 deadline = time.monotonic() + 10
-                while server.pid not in offsite_smb.lingering(offsite_smb.processes(), program):
-                    self.assertLess(time.monotonic(), deadline, 'server never appeared')
+                while not (root / 'ready').is_file():
+                    self.assertLess(time.monotonic(), deadline, 'server never armed its TERM trap')
                     time.sleep(0.05)
                 with patch('sys.stderr'):
                     self.assertEqual(offsite_smb.reap(program, grace=0.5), [server.pid])
