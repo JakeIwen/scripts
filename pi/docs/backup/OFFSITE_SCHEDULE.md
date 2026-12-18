@@ -107,6 +107,11 @@ mismatch (`uplink:invalid-response`), an enforced override
 is a fault because it also covers unreadable or invalid local policy.
 `uplink:policy-rejected` is intentionally retried even when caused by a malformed
 router report; the journal prints `offsite: router policy check failed: <token>`.
+`tailscale-status:backend-not-running` (including `NeedsLogin` and `NeedsMachineAuth`),
+`tailscale-status:peer-missing`, and `route:wrong-device` can persist after a
+configuration change. They are still rechecked each minute as network waits;
+none permits a transfer. A recorded cleanup error uses fault backoff even
+after a network interruption; harmless cleanup notes do not change the result.
 These classifications never decide whether a paused payload can resume.
 
 The next eligible tick prefers the uniquely most recently attempted source if

@@ -83,7 +83,7 @@ class RefusalInventoryTests(unittest.TestCase):
                       **{'tailscale-status': faults['tailscale-status'] + ' peer-duplicate'},
                       transport='reread-failed changed timeout', registration='reread-failed changed',
                       password='check-failed', schedule='reread-failed changed', advisory='timeout')
-        attempted = SimpleNamespace(reason=None)
+        attempted = schedule.Attempt('borg', {}, {'failures': 0, 'sources': {'borg': {'attempt': None}}})
         classifications = {}
         for reasons, outcome in ((network, state.Reason.NETWORK), (faults, state.Reason.FAILED)):
             for stage, tokens in reasons.items():
@@ -93,7 +93,7 @@ class RefusalInventoryTests(unittest.TestCase):
                     with self.subTest(stage=stage, token=token), patch('builtins.print'):
                         cause = f'{remote.ADMISSION_REFUSAL} [after-identity-verification:{stage}:{token}]'
                         backup = SimpleNamespace(state={'result': Result.INTERRUPTED, 'cause': cause})
-                        self.assertEqual(schedule.Attempt.outcome(attempted, backup, 1), outcome)
+                        self.assertEqual(attempted.outcome(backup, 1), outcome)
         self.assertEqual(collected, set(classifications))
 
 
@@ -414,6 +414,41 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertEqual(self.control()['sources'], list(self.cfg.sources()))
         self.assertFalse(self.ledger.exists())
         self.assertFalse(self.calls)
+
+    def test_interrupted_upload_backs_off_only_if_deferred_release_records_error(self):
+        def drop_peer(_commands, name, args):
+            if name == 'restic' and 'backup' in args:
+                self.probes.peer['Online'] = False
+
+        self.on_command = drop_peer
+        for fixture_flag, cleanup_field, reason, failures, delay in (
+            ('drained_before_release', 'cleanup_notes', state.Reason.NETWORK, 0, state.NETWORK_RETRY),
+            ('release_failure', 'cleanup_errors', state.Reason.FAILED, 1, state.BACKOFF[0]),
+        ):
+            with self.subTest(release=fixture_flag):
+                self.calls.clear()
+                self.probes.peer['Online'] = True
+                self.f.reload()
+                self.f.state['mounts'].pop(str(self.cfg.mount_root / 'EXFAT512'), None)
+                self.f.state.pop('drained_before_release', None)
+                self.f.state[fixture_flag] = 'EXFAT512'
+                self.f.save()
+                log = self.tick()
+                self.assertIn('scheduled admission refused [after-identity-verification:tailscale-status:peer-offline]',
+                              log)
+                self.assertIn(['mounts', 'release', 'EXFAT512'], self.f.calls())
+                status = self.status()
+                self.assertEqual(status['result'], 'interrupted')
+                self.assertTrue(status[cleanup_field][0].startswith('EXFAT512:'))
+                if reason == state.Reason.NETWORK:
+                    self.assertNotIn('cleanup_errors', status)
+                    self.assertEqual(state.load_network(self.cfg)['count'], 1)
+                else:
+                    self.assertIsNone(state.load_network(self.cfg))
+                progress = self.progress()
+                self.assertEqual((progress['last_reason'], progress['failures'], progress['next_at']),
+                                 (reason, failures, self.clock.time() + delay))
+                self.clock.advance(delay)
 
     def test_readback_failure_retries_the_same_source_and_verified_success_resets_backoff(self):
         self.probes.after_probe = lambda row: self.probes.peer.update(Online=False) if (

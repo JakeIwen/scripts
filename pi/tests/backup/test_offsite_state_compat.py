@@ -26,6 +26,7 @@ from pi.tests.backup.offsite_state_writes import readers, writes
 
 REPO = Path(__file__).resolve().parents[3]
 V2_RELEASE = '5ed7311'
+RETRY_PREDECESSOR = '3753a8fa'
 V2_PATHS = ('pi/__init__.py', 'pi/tests/__init__.py', 'pi/scripts/backup', 'pi/tests/backup')
 
 
@@ -35,9 +36,9 @@ def legacy_sections(value):
                                    if key not in ('controls', 'availability')}}
 
 
-def v2_available():
+def history_available(revision):
     try:
-        return subprocess.run(['git', '-C', str(REPO), 'cat-file', '-e', V2_RELEASE + '^{commit}'],
+        return subprocess.run(['/usr/bin/git', '-C', str(REPO), 'cat-file', '-e', revision + '^{commit}'],
                               capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -63,7 +64,7 @@ print(json.dumps({'status': status(cfg), 'dashboard': dashboard(cfg),
 '''
 
 
-@unittest.skipUnless(v2_available(), f'needs the offsite v2 release commit {V2_RELEASE} in local Git history')
+@unittest.skipUnless(history_available(V2_RELEASE), f'needs the offsite v2 release commit {V2_RELEASE} in local Git history')
 class StateCompatibilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -185,6 +186,8 @@ finally:
             self.assertEqual({key: old[key] for key in ('status', 'dashboard', 'rates')}, legacy_sections(newest))
 
 
+@unittest.skipUnless(history_available(RETRY_PREDECESSOR),
+                     f'needs the schedule predecessor {RETRY_PREDECESSOR} in local Git history')
 class ScheduleLedgerCompatibilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -192,9 +195,9 @@ class ScheduleLedgerCompatibilityTests(unittest.TestCase):
         cls.addClassCleanup(temporary.cleanup)
         path = Path(temporary.name) / 'offsite_schedule_state.py'
         path.write_bytes(subprocess.run(
-            ['/usr/bin/git', '-C', str(REPO), 'show', '3753a8fa:pi/scripts/backup/offsite_schedule_state.py'],
+            ['/usr/bin/git', '-C', str(REPO), 'show', f'{RETRY_PREDECESSOR}:pi/scripts/backup/offsite_schedule_state.py'],
             capture_output=True, check=True, timeout=30).stdout)
-        spec = importlib.util.spec_from_file_location('offsite_schedule_state_at_3753a8fa', path)
+        spec = importlib.util.spec_from_file_location(f'offsite_schedule_state_at_{RETRY_PREDECESSOR}', path)
         cls.legacy = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.legacy)
 

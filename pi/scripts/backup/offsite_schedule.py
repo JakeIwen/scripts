@@ -282,13 +282,17 @@ class Attempt:
         commands.allowed()
 
     def outcome(self, backup, rc):
-        if rc == 0 and backup.state['result'] == Result.OK:
-            return Reason.OK
-        if backup.state['result'] != Result.INTERRUPTED:
-            return Reason.FAILED
-        if self.reason:
-            return self.reason
-        detail = interruption_detail(backup.state.get('cause', ''))
+        result = backup.state['result']
+        if result == Result.INTERRUPTED:
+            reason = self.reason or self.interrupted_outcome(backup.state.get('cause', ''))
+        else:
+            reason = Reason.OK if rc == 0 and result == Result.OK else Reason.FAILED
+        # A failed deferred disk release still needs backoff after a network stop.
+        return Reason.FAILED if backup.state.get('cleanup_errors') else reason
+
+    @staticmethod
+    def interrupted_outcome(cause):
+        detail = interruption_detail(cause)
         if isinstance(detail, Reason):
             return detail
         print(f'offsite: scheduled admission refused {detail}', flush=True)
