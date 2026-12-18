@@ -33,6 +33,7 @@ ADMISSION_REFUSAL = ('Remote offsite admission denied or unknown; '
                      'retry explicitly after checking uplink and Tailscale')
 COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'os-error',
                   RuntimeError: 'other-command-error'}
+# Only these refusals can retry without a stopped payload.
 RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]),
                                          ('uplink', 'stale-evidence'),
                                          ('uplink', strict.ProbeReason.CLIENTWAN_DISCONNECTING.value)})
@@ -55,6 +56,9 @@ PEER_PING_ARGS = ('ping', '-c', '3', '--until-direct=false', '--tsmp', '--timeou
 # response). It went false mid-run on 2026-12-17 with every tunnel ping answered and
 # stopped the restore test again, so either flag listed false is settled by the ping.
 CONTROL_SESSION_REASONS = frozenset({'peer-offline', 'self-offline', 'self-and-peer-offline'})
+# A reassociating uplink can briefly lose its identity or online state. Wait only
+# with a stopped, verified payload; a policy denial is not a link transition.
+PAUSED_METERED_DENIALS = frozenset({'identity-unknown', 'uplink-offline'})
 # Give uplink transitions time to settle without extending the probe deadline.
 PAUSED_RETRY_DELAYS = (5, 10)
 PAUSED_RETRY_INTERVAL = 15
@@ -114,7 +118,8 @@ def metered_refusal(verdict, unlimited):
     reason = verdict.get('reason')
     if allowed is False:
         denial = METERED_DENIAL_REASONS.get(reason, 'denied') if isinstance(reason, str) else 'denied'
-        return f'metered:{denial}'
+        refusal = f'metered:{denial}'
+        return PausedRetryOnly(refusal) if denial in PAUSED_METERED_DENIALS else refusal
     if allowed is not True or (unlimited and reason != 'unmetered'):
         return 'metered:invalid-response'
     return None
@@ -444,8 +449,10 @@ class RemoteRepository(LocalRepository):
             if reason in CONTROL_SESSION_REASONS:
                 stage, failure = 'tailscale-ping', None
                 reason = self._peer_ping_refusal(stages, timeouts, transport['address'], reason)
+                if reason is not None:
+                    return reason
                 stage, failure = 'tailscale-status', 'invalid-response'
-            if reason is not None:
+            elif reason is not None:
                 return f'tailscale-status:{reason}'
             if unlimited:
                 strict.check_peer_ips(status)
@@ -481,11 +488,12 @@ class RemoteRepository(LocalRepository):
             return f'{stage}:{failure}'
 
     def _peer_ping_refusal(self, stages, timeouts, address, reason):
-        # Only an Online flag listed false is pinged; a failed ping keeps the status reason.
+        # A tunnel loss can clear before the control flags recover. Keep the original
+        # status reason on a failed ping and allow fresh checks only while paused.
         try:
             self._run_probe(stages, 'tailscale-ping', timeouts, 'tailscale', *PEER_PING_ARGS, address)
         except CommandFailed:
-            return reason
+            return PausedRetryOnly(f'tailscale-status:{reason}')
         return None
 
     def _run_probe(self, stages, stage, timeouts, name, *args, **kwargs):

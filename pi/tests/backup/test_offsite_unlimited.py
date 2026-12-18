@@ -3,7 +3,7 @@
 A malformed row, usable standby or policy override must not let a repository
 command run or continue, even if other probes would say it was safe.
 """
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from functools import partial
 from io import StringIO
@@ -570,16 +570,99 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(sum(clock.sleeps), 5)
         self.assertEqual(self.commands.calls[-1], ('uplink', (ANTENNA_FLAG,)))
 
-    def test_online_tracker_is_not_enough_if_a_later_check_refuses(self):
+    def test_online_tracker_cannot_resume_while_a_later_tunnel_check_refuses(self):
         self.start_transition()
         self.commands.peer['Online'] = False
         clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', ROUTER))
         with ping_timeouts(self.commands) as timeouts, self.assertRaisesRegex(Interrupted, 'tailscale-status:peer-offline'):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
-        self.assertEqual(timeouts, [12])
+        self.assertEqual(timeouts, [12] * 16)
         self.assertEqual(self.commands.calls[-2:], [('tailscale', ('status', '--json')),
                                                     ('tailscale', (*PEER_PING_ARGS, self.commands.address))])
+
+    BLIPS = (
+        ('metered:identity-unknown', 'selected uplink identity is unknown', True, True),
+        ('metered:uplink-offline', 'selected uplink is not online', True, True),
+        ('tailscale-status:peer-offline', None, True, False),
+        ('tailscale-status:self-offline', None, False, True),
+        ('tailscale-status:self-and-peer-offline', None, False, False),
+    )
+
+    def set_blip(self, verdict=None, local=True, peer=True):
+        self.commands.admit = {'allowed': verdict is None, 'reason': verdict or 'unmetered'}
+        self.commands.self_online = local
+        self.commands.peer['Online'] = peer
+
+    def test_verified_network_blips_resume_after_a_full_fresh_pass(self):
+        self.start_transition(ROUTER)
+        uplink = ('uplink', (ROUTER_FLAG,))
+
+        def recover():
+            # Let the initial check and first paused check fail before recovering.
+            if self.commands.calls.count(uplink) == 2:
+                self.set_blip()
+
+        clock = self.fake_clock(after_sleep=recover)
+        for reason, *blip in self.BLIPS:
+            with self.subTest(reason=reason):
+                self.commands.calls.clear()
+                clock.events.clear()
+                self.lines.clear()
+                self.set_blip(*blip)
+                self.repo.network_guard()
+                self.assertEqual(clock.events, ['paused', 'resumed'])
+                self.assertEqual(self.commands.calls.count(uplink), 3)
+                self.assertEqual(self.commands.calls[-6:], [
+                    uplink, ('metered', ('admit', REMOTE_CONSUMER)), ('metered', ('status', '--json')),
+                    ('tailscale', ('status', '--json')), ('route', ('-j', '-4', 'route', 'get', self.commands.address)),
+                    ('uplink', (ANTENNA_FLAG,)),
+                ])
+                self.assertIn(f'result=after-identity-verification:{reason}', self.diagnostics_text)
+                self.assertIn('attempt=2 settle=10.000s paused=15.000s result=ok', self.diagnostics_text)
+                self.assertNotIn(SENSITIVE, self.diagnostics_text)
+
+    def test_network_blips_do_not_retry_before_verification_or_without_payload(self):
+        clock = self.fake_clock()
+        for phase in ('before-identity-verification', 'after-identity-verification'):
+            if phase == 'after-identity-verification':
+                self.set_blip()
+                self.repo.verify()
+            for reason, *blip in self.BLIPS:
+                with self.subTest(phase=phase, reason=reason):
+                    self.commands.calls.clear()
+                    self.set_blip(*blip)
+                    # Before verification even a pausable payload must not be stopped for a retry.
+                    with patch.object(self.commands, '_payload', None) if self.repo.verified else nullcontext():
+                        with self.assertRaisesRegex(Interrupted, rf'\[{phase}:{reason}\]'):
+                            self.repo.network_guard()
+                    self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 1)
+        self.assertEqual(clock.events, [])
+        self.assertEqual(clock.sleeps, [])
+
+    def test_persistent_network_blips_exhaust_the_window_without_resuming(self):
+        self.start_transition(ROUTER)
+        clock = self.fake_clock()
+        for reason, *blip in self.BLIPS:
+            with self.subTest(reason=reason):
+                self.commands.calls.clear()
+                clock.events.clear()
+                clock.sleeps.clear()
+                self.set_blip(*blip)
+                with self.assertRaisesRegex(Interrupted, rf'\[after-identity-verification:{reason}\]'):
+                    self.repo.network_guard()
+                self.assertEqual(clock.events, ['paused'])
+                self.assertEqual(sum(clock.sleeps), 225)
+                self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 17)
+
+    def test_policy_hold_does_not_pause_a_verified_payload(self):
+        self.start_transition(ROUTER)
+        clock = self.fake_clock()
+        self.set_blip('held on a metered or unknown network')
+        with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:metered:policy-hold\]'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, [])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,)), ('metered', ('admit', REMOTE_CONSUMER))])
 
     def test_persistent_transition_exhausts_retries_without_resuming(self):
         self.start_transition()

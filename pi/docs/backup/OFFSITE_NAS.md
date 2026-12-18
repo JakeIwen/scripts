@@ -213,9 +213,14 @@ collects fresh existing uplink evidence and asks `vanpi-metered admit
 pi.offsite_backup`, checks a running Tailscale client, the Pi's own online state and
 the configured peer's (or, when control lists either offline, an answered
 `tailscale ping --tsmp` through the tunnel, up to three tries) and a kernel route through
-the Pi's `tailscale0`, then repeats during
-and after the operation. Lost/unknown/denied
-admission interrupts the process; manual commands do not retry. Guard polling uses
+the Pi's `tailscale0`, then repeats during and after the operation. After
+repository identity verification, a confirmed pause lets the managed worker retry
+`metered:identity-unknown`, `metered:uplink-offline`, and failed tunnel pings after
+`tailscale-status:peer-offline`, `tailscale-status:self-offline`, or
+`tailscale-status:self-and-peer-offline` for up to four minutes. These refusals
+cannot retry without a proven pause, and only a fresh full admission can resume
+the payload. `metered:policy-hold` interrupts immediately. See the
+[retry limits](OFFSITE.md#dashboard-data). Guard polling uses
 the existing five-second cadence plus bounded collector/CLI execution time, not
 a promise of instantaneous cost cancellation. The immediate drive fence is
 server-side and does not depend on this cadence.
