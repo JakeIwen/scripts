@@ -45,24 +45,6 @@ class AdmissionFixtureTests(unittest.TestCase):
                     self.assertIs(json.loads(result.stdout)['allowed'], True)
 
 
-    def test_unlock_failure_is_sanitized_and_the_command_still_runs(self):
-        fixture = RemoteFixture()
-        self.addCleanup(fixture.close)
-        self.assertEqual(fixture.prepare_replayed().returncode, 0)
-        fixture.reload()
-        fixture.state['unlock_failure'] = 'private unlock command output'
-        fixture.save()
-        before = len(fixture.calls())
-        result = fixture.run('check', '--remote', '--label', fixture.label)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stderr.count('offsite: restic:stale-unlock-failed'), 1)
-        self.assertNotIn(fixture.state['unlock_failure'], result.stdout + result.stderr)
-        cat, unlock, check = [row for row in fixture.calls()[before:] if row[0] == 'restic']
-        self.assertEqual(cat[-3:], ['--no-lock', 'cat', 'config'])
-        self.assertEqual(unlock[-2:], ['--no-cache', 'unlock'])
-        self.assertEqual(check[-2:], ['--no-cache', 'check'])
-
-
 @unittest.skipUnless(RESTIC and SERVER, 'opt-in acceptance: set isolated pinned OFFSITE_RESTIC and OFFSITE_REST_SERVER binaries')
 class RestProtocolTests(unittest.TestCase):
     def setUp(self):
@@ -160,22 +142,17 @@ class RestProtocolTests(unittest.TestCase):
                 child.terminate()
             child.communicate(timeout=10)
 
-    def test_backup_recovers_from_a_killed_exclusive_check(self):
+    def test_backup_reports_and_preserves_a_killed_checks_exclusive_lock(self):
         with self.holding_lock('check') as (child, locks):
             child.kill()
             child.wait(timeout=5)
         self.assertTrue(all(path.exists() for path in locks))
         result = self.backup()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout)['sources']['borg']['result'], 'ok')
-        self.assertFalse(any(path.exists() for path in locks))
-
-    def test_backup_preserves_the_lock_of_a_live_restic_process(self):
-        with self.holding_lock('backup', '--stdin') as (child, locks):
-            result = self.backup()
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIsNone(child.poll())
-            self.assertTrue(all(path.exists() for path in locks))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        state = json.loads(result.stdout)
+        self.assertEqual(state['cause'], 'restic:repository-locked')
+        self.assertEqual(state['sources']['borg']['cause'], state['cause'])
+        self.assertTrue(all(path.exists() for path in locks))
 
     def test_backup_receipt_check_restore_and_append_only_refusal(self):
         self.f.env.update(RESTIC_PASSWORD='wrong ambient encryption password',

@@ -9,7 +9,7 @@ from backup_locks import LockBusy, LockClass
 from offsite_config import BORG_REPOSITORY_LOCK, BORG_SOURCE, HOST, INCOMPLETE_TAG, Result, SCHEMA
 from offsite_config import StatusRecord, TargetKind
 from offsite_dashboard import rate_sampler, record_outcome
-from offsite_repository import Interrupted, durable_json, private_directory
+from offsite_repository import Interrupted, RepositoryLocked, durable_json, private_directory
 from offsite_samba import quiesced
 
 
@@ -199,8 +199,9 @@ class Backup:
         except Deferred:
             print(f'{name}: Borg repository is busy; deferred to the end of this run', flush=True)
             return False
-        except Interrupted as exc:
-            self.state['sources'][name] = {'result': Result.INTERRUPTED, 'cause': str(exc),
+        except (Interrupted, RepositoryLocked) as exc:
+            result = Result.INTERRUPTED if isinstance(exc, Interrupted) else Result.FAILED
+            self.state['sources'][name] = {'result': result, 'cause': str(exc),
                                            'duration_seconds': time.monotonic() - started}
             self.record_history(name, self.state['sources'][name])
             raise

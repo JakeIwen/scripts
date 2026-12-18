@@ -225,15 +225,14 @@ def restic(state, args):
             print(f"Fatal: create repository at {args[args.index('--repo') + 1]} failed: config file already exists")
             return 1
         print('created restic repository')
-    elif 'unlock' in args:
-        if state.get('unlock_failure'):
-            print(state['unlock_failure'])
-            return 1
     elif 'cat' in args:
         if state.get('cat_config_fails'):
             print('Fatal: wrong password or no key found')
             return 1
         print(json.dumps({'id': state.get('repo_id', 'a' * 64)}))
+    elif state.get('repository_locked') and any(command in args for command in ('backup', 'check')):
+        print('private fixture lock owner')
+        return 11
     elif 'backup' in args and '--stdin' in args:
         receipt = Path(state['mount_root']).parent / 'receipt.json'
         receipt.write_text(sys.stdin.read())

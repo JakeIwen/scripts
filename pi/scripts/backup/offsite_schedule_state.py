@@ -8,7 +8,7 @@ from typing import TypedDict
 
 from backup_locks import TIME_MACHINE
 from offsite_config import BORG_SOURCE, LABEL_PATTERN, REPO_ID_PATTERN, SCHEMA
-from offsite_repository import durable_json
+from offsite_repository import RESTIC_REPOSITORY_LOCKED, durable_json
 from protected_json import MISSING, read_protected_json
 
 SCHEDULE = 'schedule.json'
@@ -26,6 +26,7 @@ ORDER = ('exfat512', BORG_SOURCE, TIME_MACHINE, 'movingparts')
 class Reason(StrEnum):
     STARTED = 'attempt-started'
     FAILED = 'backup-failed'
+    REPOSITORY_LOCKED = RESTIC_REPOSITORY_LOCKED
     INTERRUPTED = 'interrupted'
     NETWORK = 'network-refused'
     PAUSE = 'paused'

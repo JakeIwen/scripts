@@ -330,7 +330,7 @@ class GuardCommands(Commands):
             return json.dumps(self.route)
         if name == 'restic':
             self.restic.append(args)
-            if self.during and args[-1] != 'unlock':
+            if self.during:
                 self.during()
                 kwargs['guard']()
             return json.dumps({'id': records(self.cfg)['repos'][self.label]['repo_id']})
@@ -494,26 +494,7 @@ class GuardTests(unittest.TestCase):
         c.during = lambda: setattr(c.probes, 'router', ROUTER.replace(PIN, SENSITIVE))
         with self.assertRaisesRegex(Interrupted, 'after-identity-verification'):
             self.repo.restic('backup')
-        self.assertEqual([args[-1] for args in c.restic], ['config', 'unlock', 'backup'])
-
-    def test_unlock_does_not_swallow_a_source_guard_failure(self):
-        self.repo.verify()
-
-        def source_guard():
-            if self.commands.restic[-1][-1] == 'unlock':
-                raise CommandFailed('source guard refused', SENSITIVE)
-
-        original = self.commands.run
-
-        def run(name, *args, **kwargs):
-            result = original(name, *args, **kwargs)
-            if name == 'restic' and args[-1] == 'unlock':
-                kwargs['guard']()
-            return result
-
-        with patch.object(self.commands, 'run', side_effect=run), self.assertRaisesRegex(CommandFailed, 'source guard'):
-            self.repo.restic('backup', guard=source_guard)
-        self.assertEqual([args[-1] for args in self.commands.restic], ['config', 'unlock'])
+        self.assertEqual(len(c.restic), 2)
 
     def test_registration_or_opt_in_change_refuses_even_when_probe_started_eligible(self):
         for changes in ({'ssid': SENSITIVE}, {'repo_id': 'e' * 64}, {'enabled': False}):

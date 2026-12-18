@@ -24,6 +24,16 @@ from time_machine_store import atomic_json
 REPOSITORIES = 'repos.json'
 
 
+RESTIC_REPOSITORY_LOCKED = 'restic:repository-locked'
+# Pinned restic 0.19.1 maps IsAlreadyLocked to this exit status.
+RESTIC_LOCK_EXIT = 11
+
+
+class RepositoryLocked(RuntimeError):
+    def __init__(self):
+        super().__init__(RESTIC_REPOSITORY_LOCKED)
+
+
 class Interrupted(RuntimeError):
     pass
 
@@ -268,6 +278,8 @@ class Commands:
                         raise CommandTimedOut('advisory budget exhausted') from None
                     raise RuntimeError(f'{name} closed output but failed to exit') from exc
                 if rc not in accept:
+                    if name == 'restic' and rc == RESTIC_LOCK_EXIT and (rest_auth is not None or rclone_env is not None):
+                        raise RepositoryLocked()
                     raise CommandFailed(f'{name} exited {rc}: {redacted(output, hidden)[-3000:].strip()}', output)
                 return rc, output
             finally:
@@ -275,17 +287,15 @@ class Commands:
                 self._finish_child(child, payload, self.cfg.commands['rclone'] if rclone_env is not None else None)
 
     def _finish_child(self, child, payload, rclone):
+        stopped = payload is not None and payload.has_stopped_members
         try:
-            if payload is not None and payload.confirmed:
-                # A caught or ignored TERM would let a continued payload use a refused uplink.
+            if stopped:
+                # A partial proof may still have stopped restic or its descendants.
                 payload.close()
-            else:
-                try:
-                    if child.poll() is None:
-                        signal_group(child, signal.SIGTERM)
-                finally:
-                    if payload is not None:
-                        payload.terminate()
+            # After SIGKILL the group signal is only for members discovery missed.
+            # Signal before polling the unreaped leader in the partial-pause case.
+            if stopped or child.poll() is None:
+                signal_group(child, signal.SIGTERM)
             if child.poll() is None:
                 grace = STOP_SECONDS
                 # A timed-out probe must not spend another full TERM grace while restic is paused.
@@ -305,6 +315,11 @@ class Commands:
             finally:
                 if payload is not None:
                     payload.close()
+                if stopped:
+                    try:
+                        print('offsite: restic:paused-payload-killed-lock-may-remain', file=sys.stderr, flush=True)
+                    except OSError:
+                        pass  # Keep the admission failure if the diagnostic sink failed.
 
     def _environment(self, name, holds, rest_auth, rclone_env):
         # Every held job/disk/data/slot descriptor is inherited (holds=False:

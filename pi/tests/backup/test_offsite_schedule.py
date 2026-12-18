@@ -168,6 +168,28 @@ class ScheduleAdmissionTests(ScheduledCase):
                                  (reason, 0 if network else 1, self.clock.time() + delay))
                 self.clock.advance(1)
 
+    def test_repository_lock_conflict_records_a_fault_and_backs_off(self):
+        self.only_due('exfat512')
+        self.f.reload()
+        self.f.state['repository_locked'] = True
+        self.f.save()
+        log = self.tick()
+        self.assertIn('restic:repository-locked', log)
+        self.assertNotIn('private fixture lock owner', log)
+        status = self.status()
+        self.assertEqual(status['cause'], 'restic:repository-locked')
+        self.assertEqual(status['sources']['exfat512']['cause'], status['cause'])
+        history = json.loads((self.cfg.state / 'history.json').read_text())
+        self.assertEqual(history[self.f.label]['exfat512']['latest']['cause'], status['cause'])
+        progress = self.progress()
+        self.assertEqual(progress['last_reason'], state.Reason.REPOSITORY_LOCKED)
+        self.assertEqual(progress['next_at'], self.clock.time() + state.BACKOFF[0])
+        calls = list(self.named('restic'))
+        self.assertFalse(any('unlock' in args for args in calls))
+        self.clock.advance(state.NETWORK_RETRY)
+        self.assertIn('in backoff', self.tick())
+        self.assertEqual(self.named('restic'), calls)
+
     def test_managed_condition_shortens_only_network_waits_and_clears_on_pass(self):
         self.probes.peer['Online'] = False
         self.assertIn('about a minute', self.condition(os.EX_TEMPFAIL))

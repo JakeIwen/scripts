@@ -283,6 +283,8 @@ class Attempt:
 
     def outcome(self, backup, rc):
         result = backup.state['result']
+        if result == Result.FAILED and backup.state.get('cause') == Reason.REPOSITORY_LOCKED:
+            return Reason.REPOSITORY_LOCKED
         if result == Result.INTERRUPTED:
             reason = self.reason or self.interrupted_outcome(backup.state.get('cause', ''))
         else:

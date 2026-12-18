@@ -6,11 +6,9 @@ last **scheduled** success. A source needs a completed backup and a verified
 encrypted receipt to advance. A manual command, a locally seeded snapshot,
 `systemctl` success, or a partial upload does not advance the schedule.
 
-The timer does not initialize repositories, prune, repair indexes, change iCloud
-settings or restart Tailscale. Repository commands use the same [stale-only
-lock cleanup](OFFSITE_NAS.md#completion-and-recovery) as on-demand operations.
-The existing [on-demand commands](OFFSITE.md) remain available. The consumer
-registry's on-demand description predates the
+The timer does not initialize repositories, prune, unlock, repair indexes,
+change iCloud settings or restart Tailscale. The existing [on-demand commands](OFFSITE.md)
+remain available. The consumer registry's on-demand description predates the
 optional timer; the timer uses the same `pi.offsite_backup` consumer, never an
 exemption. The native REST receiver is not a scheduled target.
 
@@ -130,7 +128,9 @@ Repeating the upload is not a byte-offset resume. Restic can reuse
 indexed data; interrupted uploads can leave unused files and require rereading
 or resending data. A crash after receipt publication but before local progress
 is saved can cause another backup. Do not automatically remove repository locks,
-leftover packs or incomplete snapshots.
+leftover packs or incomplete snapshots. `restic:repository-locked` uses normal
+fault backoff and alerts through the independent watchdog; see
+[manual lock recovery](OFFSITE_NAS.md#completion-and-recovery).
 
 A scheduled transfer stops after an hour without increasing processed bytes
 or files. The service has a 48-hour outer limit. Time Machine has tighter

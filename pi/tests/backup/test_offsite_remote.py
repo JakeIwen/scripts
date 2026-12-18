@@ -1,6 +1,7 @@
 """Fail-closed remote setup/admission through the offsite CLI, with disposable files."""
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
 from dataclasses import replace
+from io import StringIO
 import json
 import os
 import select
@@ -17,7 +18,7 @@ from offsite_remote import RemoteRepository, tailscale_status_reason
 from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json, records
 from offsite_schedule_state import SCHEDULE
 from offsite_unlimited import ANTENNA_FLAG, ROUTER_FLAG
-from pi.tests.backup.offsite_remote_fixtures import PULSE_PROGRAM, RemoteFixture, RetryClock, SECRET, SmbFixture
+from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, RetryClock, SECRET, SmbFixture
 from pi.tests.backup.test_offsite_unlimited import GuardCommands, PIN
 from pi.tests.metered.test_admission import evidence
 from shared.metered.admission import cloud_permits
@@ -369,27 +370,11 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
                          'offsite: admission check retried after [before-identity-verification:uplink:stale-evidence]'
                          ' (attempt 2)')
 
-    def start_real_payload(self):
-        self.repo.verify()
-        root = self.fixture.root
-        payload = root / 'restic-pulse'
-        payload.write_text(f'#!{sys.executable}\n' + PULSE_PROGRAM)
-        payload.chmod(0o700)
-        (root / 'payload-input').write_bytes(b'x')
-        self.commands.cfg.commands.update(restic=str(payload), stall=sys.executable)
-        return root
-
-    def wait_for_payload(self, predicate):
-        deadline = time.monotonic() + 8
-        while not predicate():
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(0.01)
-
     def assert_payload_retry(self, outcome, *, cgroup='0::/system.slice/vanpi-offsite-auto.service', fallback=False):
         root = self.start_real_payload()
         if outcome == 'unmanaged':
             (root / 'same-session').touch()
-        if outcome == 'deny':
+        if outcome in ('deny', 'partial'):
             (root / 'ignore-term').touch()
         counters = [root / f'bytes-{level}' for level in range(3)]
         handles = []
@@ -403,7 +388,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
 
         def run_payload(name, *args, **kwargs):
             nonlocal phase, sizes
-            if name == 'restic' and args[-1] != 'unlock':
+            if name == 'restic':
                 phase = 'first'
                 try:
                     return real_run(name, *args, **kwargs)
@@ -447,11 +432,19 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
                 phase = 'resumed'
             return run(name, *args, **kwargs)
 
+        def failed_discovery(*_):
+            nonlocal sizes
+            sizes = self.queue_paused_payload_work(root, counters)
+            raise TimeoutError
+
         discovery = patch('offsite_smb._task_children', return_value=None) if fallback else nullcontext()
+        if outcome == 'partial':
+            discovery = patch('offsite_smb._payload_members', side_effect=failed_discovery)
+        log = StringIO()
         with (patch.object(self.commands, 'run', side_effect=run_payload),
               patch('offsite_remote.PAUSED_RETRY_DELAYS', (0, 0)),
               patch('offsite_repository.GUARD_SECONDS', 0.05),
-              patch('offsite_smb._service_cgroup', return_value=cgroup), discovery):
+              patch('offsite_smb._service_cgroup', return_value=cgroup), discovery, redirect_stderr(log)):
             if outcome == 'pass':
                 self.repo.restic('backup')
                 self.assertTrue((root / 'finish-payload').is_file())
@@ -460,7 +453,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
                     self.repo.restic('backup')
             else:
                 cause = {'deny': 'metered:policy-hold', 'stop': 'Ignition is on',
-                         'unmanaged': 'metered-status:timeout'}[outcome]
+                         'unmanaged': 'metered-status:timeout', 'partial': 'metered-status:timeout'}[outcome]
                 with self.assertRaisesRegex(Interrupted, cause):
                     self.repo.restic('backup')
         for level, fd in enumerate(handles):
@@ -468,8 +461,9 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
             poller.register(fd, select.POLLIN)
             self.assertTrue(poller.poll(1000), 'payload member did not exit')
             self.assertEqual((root / f'term-{level}').is_file(), outcome == 'unmanaged')
-        if outcome in ('deny', 'stop', 'exception'):
+        if outcome in ('deny', 'partial', 'stop', 'exception'):
             self.assertEqual(counts(), sizes, 'the rejected payload processed more bytes after the pause')
+            self.assertEqual(log.getvalue().count('offsite: restic:paused-payload-killed-lock-may-remain'), 1)
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
     def test_active_payload_tree_stops_during_retry_and_resumes_only_on_pass(self):
@@ -478,6 +472,10 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
     def test_denied_retry_never_continues_a_term_ignoring_payload(self):
         self.assert_payload_retry('deny')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
+    def test_discovery_timeout_never_continues_a_term_ignoring_payload(self):
+        self.assert_payload_retry('partial')
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'payload quiescence uses Linux /proc and pidfds')
     def test_stop_during_retry_terminates_every_stopped_payload_member(self):
@@ -562,7 +560,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
 
         def run_payload(name, *args, **kwargs):
             nonlocal active, timed_out
-            if name == 'restic' and args[-1] != 'unlock':
+            if name == 'restic':
                 active = True
                 return real_run(name, *args, **kwargs)
             if active and timed_out and name == 'uplink':

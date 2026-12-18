@@ -238,7 +238,6 @@ class PayloadPause:
     def __init__(self, child, rclone):
         self.root, self.rclone = child.pid, rclone
         self.handles = {}
-        self.confirmed = False
 
     def _stop(self, pid, started, deadline):
         _check_pause_deadline(deadline)
@@ -255,6 +254,7 @@ class PayloadPause:
             # The Popen child has not been reaped; no lookup precedes its SIGSTOP.
             if started is None or ((row := _proc_stat(PROC / str(pid) / 'stat')) and row[19] == started):
                 _check_pause_deadline(deadline)
+                # Retain the pidfd before signalling so an interrupt cannot lose a stopped member.
                 self.handles[pid] = (started, fd)
                 signal_quietly(signal.pidfd_send_signal, fd, signal.SIGSTOP)
         finally:
@@ -288,7 +288,6 @@ class PayloadPause:
             if not sys.platform.startswith('linux') or _service_cgroup() not in OFFSITE_SERVICE_CGROUPS:
                 return PauseOutcome(PauseResult.NOT_SERVICE)
             if self._prove_pause(allowed, counts):
-                self.confirmed = True
                 return PauseOutcome(PauseResult.CONFIRMED)
         except ProcessLookupError:
             result = PauseResult.IDENTITY_CHANGED
@@ -342,13 +341,10 @@ class PayloadPause:
     def resume(self):
         self._signal(signal.SIGCONT)
         self._release()
-        self.confirmed = False
 
-    def terminate(self):
-        try:
-            self._signal(signal.SIGTERM)
-        finally:
-            self._signal(signal.SIGCONT)
+    @property
+    def has_stopped_members(self):
+        return bool(self.handles)
 
     def close(self):
         try:

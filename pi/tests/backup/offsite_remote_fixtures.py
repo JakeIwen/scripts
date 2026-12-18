@@ -4,6 +4,7 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -213,6 +214,31 @@ class RetryClock:
             stderr.fileno.side_effect = failure
             self.write_diagnostics(lines)
             stderr.fileno.assert_called_once_with()
+
+    def start_real_payload(self):
+        self.repo.verify()
+        root = self.fixture.root
+        payload = root / 'restic-pulse'
+        payload.write_text(f'#!{sys.executable}\n' + PULSE_PROGRAM)
+        payload.chmod(0o700)
+        (root / 'payload-input').write_bytes(b'x')
+        self.commands.cfg.commands.update(restic=str(payload), stall=sys.executable)
+        return root
+
+    def wait_for_payload(self, predicate):
+        deadline = time.monotonic() + 8
+        while not predicate():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+
+    def queue_paused_payload_work(self, root, counters):
+        for level in range(len(counters)):
+            pid = (root / f'pid-{level}').read_text()
+            state = (Path('/proc') / pid / 'stat').read_bytes().rsplit(b')', 1)[1].split()[0]
+            self.assertEqual(state, b'T')
+        sizes = [path.stat().st_size for path in counters]
+        (root / 'payload-input').write_bytes(b'queued')
+        return sizes
 
     def fake_clock(self, *, after_sleep=None, after_pause=None, paused=True):
         clock = SimpleNamespace(now=time.monotonic(), wall_offset=0, sleeps=[], events=[])
