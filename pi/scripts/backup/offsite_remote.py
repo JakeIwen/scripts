@@ -164,10 +164,13 @@ def uplink_command_refusal(output, diagnostics):
     try:
         # Commands merges stderr into stdout. Accept and relay only the exact
         # collector diagnostic, never arbitrary command output or banners.
-        check = None
+        check, detail = None, []
         if output.startswith(strict.POLICY_CHECK_PREFIX):
             line, _, output = output.partition('\n')
             check = strict.PolicyCheck(line.removeprefix(strict.POLICY_CHECK_PREFIX))
+        if output.startswith(strict.EVIDENCE_DETAIL_PREFIX):
+            line, _, output = output.partition('\n')
+            detail.append(strict.parse_evidence_detail(line))
         payload = strict.strict_json(output)
         if isinstance(payload, dict) and payload.get('error') == strict.PROBE_ERROR:
             reason = strict.ProbeReason(payload.get('reason'))
@@ -175,11 +178,14 @@ def uplink_command_refusal(output, diagnostics):
             if strict.PAUSED_RETRY_ONLY in payload:
                 if (check is None and reason == strict.ProbeReason.CLIENTWAN_DISCONNECTING
                         and payload[strict.PAUSED_RETRY_ONLY] is True):
+                    diagnostics.extend(detail)
                     return PausedRetryOnly(refusal)
             elif check is None:
+                diagnostics.extend(detail)
                 return PausedRetryOnly(refusal) if reason == strict.ProbeReason.CLIENTWAN_OFFLINE else refusal
             elif reason == strict.ProbeReason.POLICY_REJECTED:
                 diagnostics.append(strict.POLICY_CHECK_PREFIX + check.value)
+                diagnostics.extend(detail)
                 return refusal
     except (ValueError, RecursionError):
         pass
@@ -288,16 +294,17 @@ class RemoteRepository(LocalRepository):
         # A stop that lands while a check fails or times out is the real cause.
         self.commands.allowed()
         if self.commands.budget_left() and _retryable_admission(reason, allow_paused_only=self.verified):
-            self._retry_admission(phase, reason, started, stages)
+            self._retry_admission(phase, reason, started, stages, diagnostics)
             return
         if diagnostics:
             _write_diagnostics(diagnostics)
         raise Interrupted(f'{ADMISSION_REFUSAL} [{phase}:{reason}]') from None
 
-    def _retry_admission(self, phase, first_reason, started, stages):
+    def _retry_admission(self, phase, first_reason, started, stages, first_diagnostics=()):
         pause_start = time.monotonic()
         deadline = pause_start + PAUSED_RETRY_WINDOW
-        diagnostics = [f'offsite: admission retry starting [{phase}:{first_reason}] '
+        # The first refusal's evidence detail says which link-down shape started the pause.
+        diagnostics = [*first_diagnostics, f'offsite: admission retry starting [{phase}:{first_reason}] '
                        f'elapsed={pause_start - started:.3f}s stages {_format_stages(stages)}']
         attempt, reason = 0, first_reason
         try:

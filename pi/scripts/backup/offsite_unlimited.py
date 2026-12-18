@@ -26,6 +26,8 @@ MEMBER = {'name': 'clientwan', 'percent': 100}
 HEADER = '__OFFSITE_ROUTER__'
 PROBE_ERROR = 'uplink inspection failed'
 PAUSED_RETRY_ONLY = 'paused_retry_only'
+# A second collector diagnostic line; it carries only the closed vocabulary below.
+EVIDENCE_DETAIL_PREFIX = 'offsite: clientwan evidence: '
 
 
 class ProbeReason(str, Enum):
@@ -58,23 +60,63 @@ class PolicyCheck(str, Enum):
     RADIO_IDENTITY = 'radio-identity'
 
 
+class Radio(str, Enum):
+    """What the clientwan station rows showed, by field name only: never an SSID or MAC."""
+    ASSOCIATED = 'associated'
+    LINK_DOWN = 'link-down'  # netifd reports the interface down; there is no radio row
+    ZERO_BSSID = 'zero-bssid'
+    NO_SSID_CARRIER_DOWN = 'no-ssid-carrier-down'
+    # Rejected rows, named by the field that failed:
+    BAD_ROWS = 'bad-rows'
+    BAD_DEVICE = 'bad-device'
+    BAD_JSON = 'bad-json'
+    BAD_MODE = 'bad-mode'
+    BAD_BSSID = 'bad-bssid'
+    BAD_SSID = 'bad-ssid'
+    NO_SSID_CARRIER_UP = 'no-ssid-carrier-up'
+    NO_SSID_CARRIER_UNKNOWN = 'no-ssid-carrier-unknown'
+
+
+LINK_DOWN_RADIOS = frozenset({Radio.LINK_DOWN, Radio.ZERO_BSSID, Radio.NO_SSID_CARRIER_DOWN})
+_TRANSITIONAL = ('connecting', 'disconnecting')
+TRACKER_STATES = ('online', 'offline', 'disabled', *_TRANSITIONAL)
+
+
+def evidence_detail(link_up, tracker, radio):
+    return f'link={"up" if link_up else "down"} tracker={tracker} radio={radio.value}'
+
+
+def parse_evidence_detail(line):
+    """Return a collector detail line unchanged only if it is built from the closed vocabulary."""
+    match = re.fullmatch(re.escape(EVIDENCE_DETAIL_PREFIX) + r'link=(up|down) tracker=([a-z]+) radio=([a-z-]+)', line)
+    require(match is not None and match[2] in TRACKER_STATES)
+    Radio(match[3])
+    return line
+
+
 class ProbeRefused(ValueError):
-    def __init__(self, reason: ProbeReason, check=None, *, paused_retry_only=False):
+    def __init__(self, reason: ProbeReason, check=None, *, paused_retry_only=False, detail=None):
         super().__init__(reason.value)
         self.reason = reason
         self.check = check
         self.paused_retry_only = paused_retry_only
+        self.detail = detail
+
+
+class RadioRejected(ValueError):
+    def __init__(self, radio: Radio):
+        super().__init__(radio.value)
+        self.radio = radio
 
 
 @contextmanager
-def policy_check(check):
+def policy_check(check, describe=None):
+    """describe(radio) names the clientwan evidence once it is parsed; radio is set only by RadioRejected."""
     try:
         yield
-    except (ValueError, OverflowError, RecursionError):
-        raise ProbeRefused(ProbeReason.POLICY_REJECTED, check) from None
-
-
-_TRANSITIONAL = ('connecting', 'disconnecting')
+    except (ValueError, OverflowError, RecursionError) as exc:
+        detail = describe(getattr(exc, 'radio', None)) if describe else None
+        raise ProbeRefused(ProbeReason.POLICY_REJECTED, check, detail=detail) from None
 
 
 # Capture each command separately under -e: a failed uci/ubus call must not
@@ -105,6 +147,10 @@ dev=$(printf '%s' "$state" | /usr/bin/jsonfilter -e '@.l3_device')
 case "$dev" in ''|*[!a-zA-Z0-9_.:-]*) exit 1;; esac
 printf 'RADIO %s ' "$dev"
 /bin/ubus -S call iwinfo info "{\"device\":\"$dev\"}"
+# netifd's carrier is the kernel's association state. Only a missing SSID reads it,
+# so an unavailable device record prints null and never stops an admitted report.
+printf 'DEVICE %s ' "$dev"
+/bin/ubus -S call network.device status "{\"name\":\"$dev\"}" || printf 'null\n'
 '''
 _DURATION = r'[0-9]+h:[0-5][0-9]m:[0-5][0-9]s'
 _INTERFACE = re.compile(
@@ -148,6 +194,10 @@ def check_interfaces(lines):
                 require(tracking == 'active' and (legacy_time or (detail and detail.startswith('online '))))
             elif state in _TRANSITIONAL:
                 require(tracking == 'active' and not legacy_time and (not detail or detail.isdecimal()))
+            elif state == 'disabled':
+                # mwan3track stops tracking when it writes disabled; router_evidence
+                # also requires netifd's link down before treating it as evidence.
+                require(tracking == 'paused' and not legacy_time and (not detail or detail.isdecimal()))
             else:
                 require(state == 'offline' and (not detail or detail.isdecimal()))
         else:
@@ -190,7 +240,7 @@ def check_policies(lines, *, degraded_clientwan=False):
 
 
 def interface_statuses(rows):
-    require(len(rows) in (4, 5))
+    require(len(rows) in (4, 6))
     statuses = {}
     for name, line in zip(('wan', 'lifiwan', 'starwan', 'clientwan'), rows):
         key, value = line.split(' ', 1)
@@ -201,25 +251,62 @@ def interface_statuses(rows):
     return statuses
 
 
-def clientwan_radio(rows, link, mac_address):
-    if not link['up']:
-        require(len(rows) == 4)  # The query only omits RADIO after explicit link down.
-        return None, True
-    require(len(rows) == 5)
-    prefix, device, value = rows[-1].split(' ', 2)
-    require(prefix == 'RADIO' and device == link.get('l3_device'))
+def station_row(row, prefix, link):
+    name, device, value = row.split(' ', 2)
+    require(name == prefix and device == link.get('l3_device'))
     require(re.fullmatch(r'[a-zA-Z0-9_.:-]{1,50}', device))
-    radio = strict_json(value)
-    require(isinstance(radio, dict) and radio.get('mode') == 'Client')
-    ssid, bssid = radio.get('ssid'), radio.get('bssid')
-    require(isinstance(bssid, str) and mac_address.fullmatch(bssid)
-            and bssid.lower() != 'ff:ff:ff:ff:ff:ff')
-    disassociated = bssid == '00:00:00:00:00:00'
-    # A disassociated station need not report an SSID, but malformed identity
-    # fields are never retry evidence.
-    if not (disassociated and ('ssid' not in radio or ssid == '')):
+    return value
+
+
+def station_carrier(record):
+    """netifd's carrier for the station device, or None when its record is unavailable."""
+    if isinstance(record, dict) and record.get('present') is True and type(record.get('carrier')) is bool:
+        return record['carrier']
+    return None
+
+
+def clientwan_radio(rows, link, mac_address):
+    """Return the verified SSID (or None) and the Radio shape; RadioRejected names a failed field."""
+    if not link['up']:
+        if len(rows) != 4:  # The query only omits the station rows after explicit link down.
+            raise RadioRejected(Radio.BAD_ROWS)
+        return None, Radio.LINK_DOWN
+    field = Radio.BAD_ROWS
+    try:
+        require(len(rows) == 6)
+        field = Radio.BAD_DEVICE
+        radio_value = station_row(rows[4], 'RADIO', link)
+        device_value = station_row(rows[5], 'DEVICE', link)
+        field = Radio.BAD_JSON
+        radio, carrier = strict_json(radio_value), station_carrier(strict_json(device_value))
+        require(isinstance(radio, dict))
+        field = Radio.BAD_MODE
+        require(radio.get('mode') == 'Client')
+        field = Radio.BAD_BSSID
+        ssid, bssid = radio.get('ssid'), radio.get('bssid')
+        require(isinstance(bssid, str) and mac_address.fullmatch(bssid)
+                and bssid.lower() != 'ff:ff:ff:ff:ff:ff')
+        if bssid == '00:00:00:00:00:00':
+            # Older iwinfo: a disassociated station need not report an SSID.
+            if 'ssid' not in radio or ssid == '':
+                return ssid, Radio.ZERO_BSSID
+            field = Radio.BAD_SSID
+            require(isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32 and ssid.isprintable())
+            return ssid, Radio.ZERO_BSSID
+        if 'ssid' not in radio:
+            # Current iwinfo reports the station's own address as its BSSID, so only
+            # the SSID shows association: rpcd omits it when no BSS is associated.
+            # A missing SSID is link-down evidence only with netifd's carrier off.
+            if carrier is False:
+                return None, Radio.NO_SSID_CARRIER_DOWN
+            raise RadioRejected(Radio.NO_SSID_CARRIER_UNKNOWN if carrier is None else Radio.NO_SSID_CARRIER_UP)
+        field = Radio.BAD_SSID
         require(isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32 and ssid.isprintable())
-    return ssid, disassociated
+        return ssid, Radio.ASSOCIATED
+    except RadioRejected:
+        raise
+    except (ValueError, OverflowError, RecursionError):
+        raise RadioRejected(field) from None
 
 
 def router_evidence(output, mac_address):
@@ -257,25 +344,34 @@ def router_evidence(output, mac_address):
     # offline result plus the antenna's own AP evidence can disqualify it.
     with policy_check(PolicyCheck.WAN_NOT_TRACKED_OFFLINE):
         require(not wan_up or wan_state == 'offline')
-    with policy_check(PolicyCheck.RADIO_IDENTITY):
-        ssid, radio_down = clientwan_radio(rows, statuses['clientwan'], mac_address)
-    clientwan_state = tracker['clientwan']
-    offline = radio_down or clientwan_state == 'offline'
+    link_up, clientwan_state = statuses['clientwan']['up'], tracker['clientwan']
+
+    def describe(radio):
+        return None if radio is None else evidence_detail(link_up, clientwan_state, radio)
+
+    with policy_check(PolicyCheck.RADIO_IDENTITY, describe):
+        ssid, radio = clientwan_radio(rows, statuses['clientwan'], mac_address)
+    with policy_check(PolicyCheck.TRACKERS, lambda _: describe(radio)):
+        # mwan3track writes disabled after an ifdown, or when it finds the interface
+        # down at start; with the link still up that state is not evidence of either.
+        require(clientwan_state != 'disabled' or not link_up)
+    offline = radio in LINK_DOWN_RADIOS or clientwan_state in ('offline', 'disabled')
     transitional = clientwan_state in _TRANSITIONAL
     degraded = offline or transitional
-    with policy_check(PolicyCheck.IPV4_POLICY):
+    with policy_check(PolicyCheck.IPV4_POLICY, lambda _: describe(radio)):
         # The named policy can temporarily hold no route (empty or unreachable),
         # or only a reduced clientwan share. A missing policy or any alternate
         # member, even at zero share, isn't evidence of this transient shape.
         members, reduced = check_policies(lines[v4 + 1:v6], degraded_clientwan=degraded)
         require(members == [MEMBER['name']] or (degraded and members in ([], ['unreachable'])))
     if offline:
-        raise ProbeRefused(ProbeReason.CLIENTWAN_OFFLINE)
+        raise ProbeRefused(ProbeReason.CLIENTWAN_OFFLINE, detail=describe(radio))
     if transitional:
         # Only the original transition shapes can get the immediate idle retry.
         legacy = (members == [MEMBER['name']] and not reduced
                   or clientwan_state == 'connecting' and members == ['unreachable'])
-        raise ProbeRefused(ProbeReason.CLIENTWAN_DISCONNECTING, paused_retry_only=not legacy)
+        raise ProbeRefused(ProbeReason.CLIENTWAN_DISCONNECTING, paused_retry_only=not legacy,
+                           detail=describe(radio))
     return {'router': {'reachable': True, 'default_policy': POLICY, 'route_members': [MEMBER.copy()]},
             'wireless_uplinks': {'clientwan': {'up': True, 'ssid_verified': ssid},
                                  'lifiwan': {'up': False}, 'starwan': {'up': False}},

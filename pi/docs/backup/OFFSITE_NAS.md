@@ -217,7 +217,25 @@ the Pi's `tailscale0`, then repeats during and after the operation. After
 repository identity verification, a confirmed pause lets the managed worker retry
 `metered:identity-unknown`, `metered:uplink-offline`, and failed tunnel pings after
 `tailscale-status:peer-offline`, `tailscale-status:self-offline`, or
-`tailscale-status:self-and-peer-offline` for up to four minutes. These refusals
+`tailscale-status:self-and-peer-offline` for up to four minutes. The strict router
+collector's `uplink:clientwan-offline` retries the same way, but only for a
+well-formed link-down shape: netifd reports the `clientwan` interface down (with
+its mwan3 tracker online, offline, connecting, disconnecting, or disabled with
+tracking paused, as mwan3track leaves it after a lost DHCP lease); the station
+reports an all-zero BSSID (older iwinfo); or the station reports no SSID while
+netifd's device record says carrier off. The router's current iwinfo reports the
+station's own address as its BSSID, so a missing SSID is the only association
+signal there, and it counts only with that carrier record. Each of these still
+requires `wan`, `lifiwan` and `starwan` to pass their usual checks and the IPv4
+`balanced` policy to hold nothing but `clientwan` (or no route), so no other
+uplink can carry traffic while the transfer waits, and each paused pass repeats
+the full admission, including the SSID pin. A missing SSID with carrier on or an
+unreadable device record, a non-`Client` mode, a malformed row, and a disabled
+tracker while netifd still reports the interface up stay hard
+`uplink:policy-rejected` refusals. The journal adds one
+`offsite: clientwan evidence: link=... tracker=... radio=...` line naming the
+interface, tracker and station shape (or the station field that failed), never
+an SSID or address. These refusals
 cannot retry without a proven pause, and only a fresh full admission can resume
 the payload. `metered:policy-hold` interrupts immediately. See the
 [retry limits](OFFSITE.md#dashboard-data). Guard polling uses

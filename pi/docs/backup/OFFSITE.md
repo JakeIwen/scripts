@@ -224,10 +224,14 @@ what to check:
   The strict router collector reports `clientwan-disconnecting` for an active
   connecting or disconnecting tracker with otherwise eligible router/radio
   evidence, and `clientwan-offline` for a confirmed offline tracker, down
-  interface or zero-BSSID radio. In these states only, the IPv4 `balanced`
+  interface (also with a tracker disabled after an ifdown), zero-BSSID radio, or
+  a station with no SSID whose netifd device reports carrier off
+  ([link-down shapes](OFFSITE_NAS.md)). In these states only, the IPv4 `balanced`
   policy may be empty, `unreachable`, or contain only a reduced `clientwan`
   share. None of these snapshots authorizes a transfer. `policy-rejected` is a
-  hard refusal; the journal names the failed check without raw router data.
+  hard refusal; the journal names the failed check without raw router data and,
+  once the clientwan rows were read, a `clientwan evidence` line naming the
+  interface state, tracker state and station shape or failed station field.
   `local-route-failed` means the Pi route commands did not yield usable evidence. `router-ssh-timeout`, `router-ssh-failed`
   and `remote-query-failed` distinguish a timed-out router SSH call, a failed SSH
   launch/connection and a router query that started but exited unsuccessfully.

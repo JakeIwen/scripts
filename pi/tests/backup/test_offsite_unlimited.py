@@ -21,7 +21,7 @@ from offsite_config import REMOTE_CONSUMER
 from offsite_remote import PEER_PING_ARGS, RemoteRepository
 from offsite_repository import CommandFailed, CommandTimedOut, Commands, Interrupted, durable_json, records
 from offsite_schedule_state import SCHEDULE
-from offsite_unlimited import ANTENNA_FLAG, ROUTER_FLAG
+from offsite_unlimited import ANTENNA_FLAG, EVIDENCE_DETAIL_PREFIX, ROUTER_FLAG, parse_evidence_detail
 from pi.tests.backup.offsite_remote_fixtures import RetryClock, SECRET, SmbFixture
 from shared.metered.admission import cloud_permits
 from shared.metered.config import first_run_config
@@ -61,6 +61,7 @@ lifiwan {"up":false}
 starwan {"up":false}
 clientwan {"up":true,"l3_device":"sta0"}
 RADIO sta0 {"ssid":"private-test-pin","mode":"Client","bssid":"02:00:00:00:00:01"}
+DEVICE sta0 {"present":true,"carrier":true}
 '''
 ONLINE_TRACKER = 'clientwan is online and tracking is active (online 07h:37m:37s, uptime 11h:02m:34s)'
 DISCONNECTING = ROUTER.replace(ONLINE_TRACKER, 'clientwan is disconnecting and tracking is active')
@@ -146,9 +147,17 @@ class CollectorTests(unittest.TestCase):
                 with patch.object(probes, 'router', probes.router.replace('(31)', f'({mask})')):
                     probes.collect()
 
-    def assert_probe_reason(self, probes, reason, check=None, *, paused_only=False):
+    def assert_probe_reason(self, probes, reason, check=None, *, paused_only=False, detail=None):
         rc, output, stderr = probes.cli(ROUTER_FLAG)
-        self.assertEqual(stderr, f'{POLICY_DIAGNOSTIC}{check}\n' if check else '')
+        lines = stderr.splitlines()
+        if check:
+            self.assertEqual(lines.pop(0), f'{POLICY_DIAGNOSTIC}{check}')
+        # A parsed clientwan state adds one closed-vocabulary detail line.
+        self.assertLessEqual(len(lines), 1)
+        if detail is not None:
+            self.assertEqual(lines, [EVIDENCE_DETAIL_PREFIX + detail])
+        for line in lines:
+            self.assertEqual(parse_evidence_detail(line), line)
         self.assertEqual(rc, 1)
         self.assertNotIn(SENSITIVE, output)
         self.assertNotIn(PIN, output)
