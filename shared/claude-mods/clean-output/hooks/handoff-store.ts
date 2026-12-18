@@ -47,13 +47,26 @@ export function boundedSessions(entries: Entry[]): Entry[] {
   return recent
 }
 
+/** A reload after /clear can see the original launch variable under a new id.
+ * Check on every versioned attempt, including a retry after a competing claim. */
+function launchParent(id: string, entries: readonly Entry[]): string | undefined {
+  if (launch?.id !== id) return undefined
+  const { from } = launch
+  if (!entries.some(entry => entry.id !== id && entry.from === from)) return from
+  launch = undefined
+  return undefined
+}
+
 /** Share one bounded index without concurrent sessions overwriting one another's entries. */
 async function remember($: EngineInterface, id: string, record?: PromptRecord): Promise<void> {
+  if (!(await $.session.info()).transcriptPath) return
   for (let attempt = 0; attempt < 3; attempt++) {
     const held = await $.store.get(STORE_KEY, { isVersioned: true })
     const entries = sessions(held.value)
     const entry = entries.find(e => e.id === id) ?? { id, records: [] }
-    if (id === launch?.id) entry.from ??= launch.from
+    const from = launchParent(id, entries)
+    if (!record && (!from || entry.from)) return
+    if (from) entry.from ??= from
     if (record) entry.records = [...entry.records, record].slice(-MAX_PROMPTS)
     const next = boundedSessions([entry, ...entries.filter(e => e.id !== id)])
     if ((await $.store.set(STORE_KEY, next, { ifVersion: held.version })).isSet) return
@@ -62,10 +75,14 @@ async function remember($: EngineInterface, id: string, record?: PromptRecord): 
 
 /** session.start runs once per process or mod reload, not for subagents. */
 export async function rememberHandoff($: EngineInterface): Promise<void> {
+  launch = undefined
   const from = sessionId(await $.env.get('CLAUDE_HANDOFF_FROM'))
   const id = from && sessionId(await $.session.id())
-  launch = id && from && id !== from ? { id, from } : undefined
-  if (launch) await remember($, launch.id)
+  // session.start precedes the first prompt; an existing conversation must
+  // rely on its saved link, even when the launch marker's owner was evicted.
+  if (!id || !from || id === from || (await $.session.turns()) !== 0) return
+  launch = { id, from }
+  await remember($, id)
 }
 
 export async function rememberPrompt($: EngineInterface, record: PromptRecord): Promise<void> {
@@ -75,7 +92,9 @@ export async function rememberPrompt($: EngineInterface, record: PromptRecord): 
 
 export async function handoffIndex($: EngineInterface, id: string): Promise<Map<string, Entry>> {
   const saved = await $.store.get(STORE_KEY).catch(() => undefined)
-  const index = new Map(sessions(saved).map(entry => [entry.id, entry]))
-  if (launch?.id === id && !index.get(id)?.from) index.set(id, { ...launch, records: [] })
+  const entries = sessions(saved)
+  const index = new Map(entries.map(entry => [entry.id, entry]))
+  const from = launchParent(id, entries)
+  if (from && !index.get(id)?.from) index.set(id, { id, from, records: [] })
   return index
 }

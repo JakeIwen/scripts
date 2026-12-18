@@ -166,17 +166,18 @@ function onCommand(on: On): void {
     // Persist only the text that entered, never a blocked prompt or an
     // unmasked original that another hook rewrote.
     if (submitted.drop !== undefined) return submitted
+    // The person's own prompt closes the view; worker messages,
+    // notices and wake-ups land while they read, and a slash command may be
+    // `/clean` itself, so those keep it and ask the keyboard back. Do this
+    // before taking the shared store's lock: Esc must reach the right target.
+    const isTyped = !e.command && TYPED_KINDS.has(e.origin.kind)
+    await (isTyped ? closeView($, held) : refocusPane($, held)).catch(() => undefined)
     if (!e.command) {
       const record: PromptRecord = { head: promptHead(submitted.text), kind: e.origin.kind }
       // A failed record only weakens the grouping; it must never hold up the prompt.
       await update($, prompts, list => [...list, record].slice(-MAX_PROMPTS)).catch(() => undefined)
       await rememberPrompt($, record).catch(() => undefined)
     }
-    // The person's own prompt closes the view; worker messages,
-    // notices and wake-ups land while they read, and a slash command may be
-    // `/clean` itself, so those keep it and ask the keyboard back.
-    const isTyped = !e.command && TYPED_KINDS.has(e.origin.kind)
-    await (isTyped ? closeView($, held) : refocusPane($, held)).catch(() => undefined)
     return submitted
   })
 

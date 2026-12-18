@@ -4,6 +4,7 @@ import { withHistory } from './compaction-history'
 import { cleanExchanges } from './exchanges'
 import { handoffIndex } from './handoff-store'
 import { loadHistory } from './history-store'
+import { classifyRows, UNKNOWN_KIND } from './prompt-kinds'
 
 const MAX_PARENTS = 5
 // Keep only cleaned sections, never raw tool results. Recheck access on each
@@ -21,9 +22,11 @@ async function parentSections(
   if ('deny' in rows) return undefined
   const chunks = await loadHistory($, id).catch(() => [])
   const { messages, records } = withHistory(chunks, rows, origins)
-  // With only pre-compaction records, classifyRows would treat every later
-  // unmarked prompt as injected. Older sessions need the text fallback instead.
-  const view = cleanExchanges(messages, origins.length ? records : [], opts)
+  // An unmatched row after a recorded one is normally injected. In a saved
+  // parent it may instead be a typed prompt lost to a gap in the store. Check
+  // actual coverage across chunk boundaries and prefer an extra prompt to a lost one.
+  const hasGap = !origins.length || classifyRows(messages, records).includes(UNKNOWN_KIND)
+  const view = cleanExchanges(messages, hasGap ? [] : records, opts)
   const sections = view?.sections ?? []
   const last = sections.at(-1)
   if (last) last.reply += `\n\n_── handed off from session ${id.slice(0, 8)} ──_`

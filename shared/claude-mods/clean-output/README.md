@@ -67,8 +67,11 @@ same project, oldest first, with a divider at each handoff. Counts and copies
 span sessions; `/clean turns` stays in the current one. The mod keeps handoff
 links and prompt origins (up to 200 short prompt heads per session) in its
 shared store, limited to 25 recently active sessions and 1 MiB. Older origins
-go first under byte pressure. A resumed session loses its earlier history if
-its link has been evicted; an unreadable parent also stops the chain.
+go first under byte pressure. If missing origins could hide a real prompt,
+that parent falls back to text markers. Sessions without a saved transcript
+write neither links nor prompt origins to the shared store. A resumed session
+loses its earlier history if its link has been evicted; an unreadable parent
+also stops the chain.
 
 Compaction doesn't hide earlier exchanges: when the conversation compacts,
 the mod saves the rows it ran over (text and one-line tool inputs, no tool

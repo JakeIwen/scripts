@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
+import type { PromptRecord } from '../types'
 import { boundedSessions } from './handoff-store'
 import { assistant, user } from './test-messages'
 
@@ -16,6 +17,8 @@ const link = (id: string, from: string) => ({ id, from, records: [] })
 function world(on: On, entries: unknown[] | null = []) {
   const w = {
     id: current,
+    transcriptPath: '/project/session.jsonl',
+    turns: 0,
     config: undefined as string | undefined,
     from: undefined as string | undefined,
     rows: exchange('Current'),
@@ -27,6 +30,8 @@ function world(on: On, entries: unknown[] | null = []) {
   else on('store.get', () => ({ deny: 'store offline' }))
   on('env.get', (_, e) => ({ value: e.name === 'CLAUDE_HANDOFF_FROM' ? w.from : e.name === 'CLAUDE_CONFIG_DIR' ? w.config : undefined }))
   on('session.id', () => ({ value: w.id }))
+  on('session.info', () => ({ value: { transcriptPath: w.transcriptPath } }))
+  on('session.turns', () => ({ value: w.turns }))
   on('session.root', () => ({ value: startup.cwd }))
   on('session.messages', (_, e) => {
     if (!e.id) return { value: w.rows }
@@ -67,6 +72,30 @@ test('a launch marker survives a later start without the variable; the divider i
   expect(w.read).toEqual([parent, parent, parent])
 })
 
+test('a reload after /clear cannot claim the previous conversation’s launch marker', async ($, on) => {
+  const w = world(on)
+  w.from = parent
+  await $.session.start(startup)
+  w.id = session(3)
+  await $.session.start(startup)
+  await $.command.run(command())
+  await $.prompt.submit({ text: 'Current?', origin: { kind: 'composer' }, wait: false })
+  w.from = undefined
+  await $.session.start(startup)
+  await $.command.run(command())
+  expect(w.read).toEqual([])
+  expect(w.copies).toEqual(['❯ Current?\nCurrent!', '❯ Current?\nCurrent!'])
+})
+
+test('a reload in an existing conversation cannot claim an evicted launch marker', async ($, on) => {
+  const w = world(on)
+  w.turns = 1
+  w.from = parent
+  await $.session.start(startup)
+  await $.command.run(command())
+  expect(w.read).toEqual([])
+})
+
 test('a resumed chain is oldest first, stops before a cycle, and supports N, tools and markdown', async ($, on) => {
   const oldest = session(3)
   const w = world(on, [link(current, parent), link(parent, oldest), link(oldest, current)])
@@ -97,8 +126,8 @@ test('an inaccessible parent stops the chain before even its compaction files ar
   expect(w.copies[0]).toContain('Current!')
 })
 
-test('pre-handoff compactions keep old prompts, without repeating the rows the summary kept', async ($, on) => {
-  const w = world(on, [link(current, parent)])
+function compactedParent(on: On, records: PromptRecord[]) {
+  const w = world(on, [link(current, parent), { id: parent, records }])
   w.config = '/config'
   const directory = `/config/clean-output/history/${parent}`
   const file = { name: '000000000000001.json', kind: 'file', size: 128, mtimeMs: 1, isLink: false } as const
@@ -108,6 +137,18 @@ test('pre-handoff compactions keep old prompts, without repeating the rows the s
   }) }))
   w.saved.set(parent, [user('This session is being continued from a previous conversation.'),
     assistant('Old!'), ...exchange('Parent')])
+  return w
+}
+
+test('a gap between chunk and saved origins cannot hide a typed parent exchange', async ($, on) => {
+  const w = compactedParent(on, [{ head: 'Latest?', kind: 'composer' }])
+  w.saved.get(parent)!.push(...exchange('Latest'))
+  await $.command.run(command())
+  expect(w.copies[0]).toContain('❯ Old?\nOld!\n\n❯ Parent?\nParent!\n\n❯ Latest?\nLatest!')
+})
+
+test('pre-handoff compactions keep old prompts, without repeating the rows the summary kept', async ($, on) => {
+  const w = compactedParent(on, [])
   await $.command.run(command())
   expect(w.copies[0]).toBe('❯ Old?\nOld!\n\n❯ Parent?\nParent!\n\n── handed off from session 00000002 ──\n\n❯ Current?\nCurrent!')
 })
@@ -138,6 +179,41 @@ test('the shared store never receives a dropped prompt or the original of a mask
   world(on)
   for (const text of ['blocked', 'private']) await $.prompt.submit({ text, origin: { kind: 'composer' }, wait: false })
   expect(writes).toEqual([[{ id: current, records: [{ head: 'masked', kind: 'composer' }] }]])
+})
+
+test('no transcript means no stored link or prompt, but the atom still groups this session', async ($, on) => {
+  const writes: unknown[] = []
+  on('store.set', { key: /./ }, async (_, e, next) => {
+    writes.push(e.value)
+    return next(e)
+  })
+  const w = world(on)
+  w.from = parent
+  w.transcriptPath = ''
+  await $.session.start(startup)
+  await $.prompt.submit({ text: 'Current?', origin: { kind: 'composer' }, wait: false })
+  await $.prompt.submit({ text: 'Alarm', origin: { kind: 'scheduled-trigger' }, wait: false })
+  w.rows.push(user('Alarm'), assistant('Update.'))
+  await $.command.run(command())
+  expect(w.copies[0]).toContain('Current!\n\nafter a scheduled wake-up\n\nUpdate.')
+  expect(writes).toEqual([])
+})
+
+test('the pane gets the keyboard back before a shared-store write can stall it', async ($, on) => {
+  const order: string[] = []
+  on('store.set', { key: /./ }, async (_, e, next) => {
+    order.push('store')
+    return next(e)
+  })
+  world(on)
+  on('ui.open', () => {
+    order.push('focus')
+    return { value: { isPlaced: true } }
+  })
+  on('ui.panes', () => ({ value: [{ id: 'clean', title: 'Clean', isShown: true, isFocused: true, isPlaced: true }] }))
+  await $.command.run({ ...command(''), presentation: { isFullscreen: false, columns: 120 } })
+  await $.prompt.submit({ text: 'update', origin: { kind: 'peer' }, wait: false })
+  expect(order).toEqual(['focus', 'focus', 'store'])
 })
 
 test('denied storage never blocks submission and the launch fallback does not follow a /clear', async ($, on) => {
