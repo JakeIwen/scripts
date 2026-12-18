@@ -43,10 +43,17 @@ spent collecting evidence. No rules are added to the router.
 
 ## Retries and interruptions
 
-The timer checks five minutes after boot and about 15 minutes after the
-preceding service exits. An hourly fallback also checks readiness if the
-first trigger was skipped; it cannot bypass the recorded retry time. When no
-payload is active, the worker repeats the full admission check once immediately
+The timer wakes five minutes after boot and about one minute after the preceding
+service exits (five-second timer accuracy). The hourly fallback wakes the same
+service if a startup condition leaves no inactive transition. The managed Bash
+condition skips without launching Python while the root-owned
+`/run/vanpi-offsite/next-check` stamp is valid and in the future. A network wait
+sets it one minute ahead; other skips set it 15 minutes ahead, or at an earlier
+future ledger floor when not due or in backoff. A passing condition clears it so
+the first tick after the worker exits checks again. A missing or invalid stamp
+runs the full check; it never bypasses admission. `schedule-ready` is read-only.
+
+When no payload is active, the worker repeats the full admission check once immediately
 with fresh evidence and normal probe timeouts after a probe timeout or the strict
 guard's `uplink:stale-evidence`, unless a stop is requested. It also retries
 `uplink:clientwan-disconnecting` with `clientwan` at 100%, or with a connecting
@@ -56,13 +63,13 @@ exits, and `metered:stale-evidence` are not retried. Readiness shares a 60-secon
 budget across both passes and won't retry after it runs out.
 
 Only an active transfer in the dedicated `vanpi-offsite-auto.service` or
-`vanpi-offsite.service` systemd cgroup can pause for up to two fresh checks and
-resumes only on a pass. During an identity-verified transfer the same paused
+`vanpi-offsite.service` systemd cgroup can pause for fresh checks and resumes
+only on an in-budget pass. During an identity-verified transfer the same paused
 retry also covers the transition shapes excluded from the idle retry and
-`uplink:clientwan-offline`. Settling for five seconds before
-the first retry and 15 before the second gives the hotspot time to recover; the
-[paused probe timeouts and 90-second window](OFFSITE.md#dashboard-data)
-bound the wait below the backend's usual idle timeout. Stop requests are checked
+`uplink:clientwan-offline`. The waits are five seconds before the first retry,
+ten before the second, then 15 between checks while the latest refusal is still
+retryable. The [paused probe timeouts and 240-second window](OFFSITE.md#dashboard-data)
+bound the pause from before proof that the payload stopped. Stop requests are checked
 at most one second apart during settling. These units kill remaining cgroup
 processes if the supervisor dies. Direct CLI runs interrupt on the first refusal
 once a payload is active. Restic, rclone and their descendants produce no new
@@ -76,18 +83,41 @@ resources; the next eligible tick starts from a new code snapshot and rechecks
 everything. A Tailscale control connection may take 15–17 minutes to
 recover. The job does not reset unrelated connections to speed this up.
 
-Unsuccessful attempts back off for 30 minutes, one hour, two hours and then
-four hours. Classified `uplink:<reason>` failures use the same backoff as
-`uplink:exit`. After a network refusal (`network-refused`) or a stall
-(`no-progress`), the next eligible tick tries the uniquely most recently
-attempted source first if it is due, is not Time Machine, and the global
-failure count is one or two. Tied timestamps keep the ordinary
-oldest-attempt-first order. A blocked first choice yields to other due
-sources in the same tick; only one attempt starts. At three failures ordinary
-rotation resumes, and a verified success resets the failure count. A network
-refusal also covers changed registration, password, transport or schedule
-checks, so those refusals get the same bounded retry preference. The retry
-ledger format is unchanged; rollback needs no state change.
+A crash retains the backoff recorded when the attempt began. Faults back off
+for 30 minutes, one hour, two hours and then four hours. A verified success
+resets the failure count and keeps the 15-minute floor. A network refusal
+(`network-refused`) restores the pre-attempt failure count and is eligible again
+in one minute. Only the following stage/reason pairs are network waits:
+
+| Stage | Reasons |
+|---|---|
+| `uplink` | `timeout`, `stale-evidence`, `clientwan-disconnecting`, `clientwan-offline`, `policy-rejected`, `local-route-failed`, `router-ssh-timeout`, `router-ssh-failed` |
+| `metered` | `timeout`, `stale-evidence`, `incomplete-default-policy`, `uplink-offline`, `identity-unknown`, `policy-hold`, `incomplete-evidence`, `router-unreachable` |
+| `metered-status` | `timeout` |
+| `tailscale-status` | `timeout`, `backend-not-running`, `peer-missing`, `peer-offline`, `self-offline`, `self-and-peer-offline` |
+| `tailscale-ping` | `timeout` |
+| `route` | `timeout`, `wrong-device` |
+| `antenna` | `timeout` |
+
+A ping that exits unsuccessfully retains the corresponding Tailscale offline
+reason. Other bracketed refusals count as faults. In particular, an SSID pin
+mismatch (`uplink:invalid-response`), an enforced override
+(`metered-status:invalid-response`) or an associated standby antenna
+(`antenna:exit`) can wait through backoff. `metered:incomplete-evidence-or-invalid-policy`
+is a fault because it also covers unreadable or invalid local policy.
+`uplink:policy-rejected` is intentionally retried even when caused by a malformed
+router report; the journal prints `offsite: router policy check failed: <token>`.
+These classifications never decide whether a paused payload can resume.
+
+The next eligible tick prefers the uniquely most recently attempted source if
+it is due, is not Time Machine, and has either stalled (`no-progress`) with one
+or two failures, or had no more than two consecutive network refusals for that
+source. The private `schedule-network.json` sidecar records those refusals
+separately; its counter saturates at three. A missing or stale hint, a tie, or
+three refusals restores ordinary oldest-attempt-first rotation. A blocked first
+choice yields to other due sources in the same tick; only one attempt starts.
+A link that repeatedly passes admission then drops may restart a run every
+minute. The bound limits priority, not how often a run is attempted.
 
 Repeating the upload is not a byte-offset resume. Restic can reuse
 indexed data; interrupted uploads can leave unused files and require rereading
@@ -111,10 +141,16 @@ On the Pi:
 
 ```sh
 systemctl list-timers --all vanpi-offsite-auto.timer
+systemctl show vanpi-offsite-auto.timer -p TimersMonotonic
 sudo journalctl -u vanpi-offsite-auto.service -n 40 --no-pager
 sudo /home/pi/scripts/backup/offsite_backup.sh dashboard
 sudo cat /var/lib/vanpi-offsite/schedule-progress.json
+sudo cat /run/vanpi-offsite/next-check  # absent after a passing condition
 ```
+
+When nothing is due, expect minute gate skips without Python and a full
+condition about every 15 minutes. During a network wait, expect the next full
+condition around one minute later.
 
 A successful service exit means the tick was handled, not necessarily that a
 backup completed. Check per-source `last_ok` and `receipt` in the progress
@@ -177,5 +213,8 @@ opt-in and use a reviewed guarded predecessor deployment. An older manifest
 may leave the disabled units behind. Before removing them, verify that the
 regular files in `/etc/systemd/system/` named `vanpi-offsite-auto.service` and
 `vanpi-offsite-auto.timer` still match the installed revision and have no other
-owner or drop-ins; remove only those files and reload systemd. Retain progress,
-receipts and repository data. Rolling back cannot undo transfers.
+owner or drop-ins; remove only those files and reload systemd. The preceding
+15-minute timer and condition ignore `/run/vanpi-offsite/next-check` and
+`schedule-network.json`; either can remain. The progress ledger format itself
+is unchanged. Retain progress, receipts and repository data. Rolling back
+cannot undo transfers.

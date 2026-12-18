@@ -23,7 +23,8 @@ STATIC_CODES = frozenset({'schedule-invalid', 'timer-without-opt-in', 'timer-ina
                           'service-failed', 'service-unknown', 'control-invalid',
                           'progress-invalid', Reason.EXHAUSTED.value})
 STATE_ERRORS = (OSError, RuntimeError, ValueError)
-RETRY = (f'The timer checks again {TICK // 60} minutes after its service becomes inactive. '
+RETRY = (f'The timer wakes about a minute after the service becomes inactive. Network waits are checked '
+         f'about once a minute; other skips can defer a full check up to {TICK // 60} minutes. '
          f'Recorded failures back off {", ".join(str(seconds // 60) for seconds in BACKOFF)} minutes in sequence; '
          'a source runs only when its admission checks pass.')
 
@@ -123,7 +124,10 @@ def add_retry_context(problems, progress, now):
         problems['last-reason'] = f"Last recorded schedule reason: {progress['last_reason']}."
     if progress['next_at'] > now:
         minutes = (progress['next_at'] - now + 59) // 60
-        problems['backoff'] = f'At this check, global backoff still had {minutes} minute(s) left.'
+        if progress['last_reason'] == Reason.NETWORK:
+            problems['backoff'] = f'At this check, the network retry floor had {minutes} minute(s) left.'
+        else:
+            problems['backoff'] = f'At this check, global backoff still had {minutes} minute(s) left.'
 
 
 @contextmanager

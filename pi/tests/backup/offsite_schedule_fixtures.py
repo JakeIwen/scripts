@@ -54,6 +54,8 @@ class ScheduledCase(unittest.TestCase):
         self.clock = Clock()
         for module in (schedule, state):
             self.enterContext(patch.object(module, 'time', self.clock))
+        self.stamp = f.root / 'next-check'
+        self.enterContext(patch.object(schedule, 'NEXT_CHECK', self.stamp))
         self.synchronized = f.root / 'synchronized'
         self.synchronized.touch()
         self.enterContext(patch.object(schedule, 'SYNCHRONIZED', self.synchronized))
@@ -112,6 +114,10 @@ class ScheduledCase(unittest.TestCase):
     def ready(self, expected=0):
         with self.idle():
             return self.cli('schedule-ready', expected=expected)
+
+    def condition(self, expected=0):
+        with self.idle():
+            return self.cli('schedule-condition', expected=expected)
 
     def tick(self, expected=0):
         return self.cli('scheduled', '--remote', expected=expected)

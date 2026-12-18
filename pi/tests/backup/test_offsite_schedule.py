@@ -2,23 +2,105 @@
 
 Real command doubles, control, locks and receipt readback; no claim about a real NAS or uplink.
 """
+import ast
+from copy import deepcopy
 from dataclasses import replace
+import inspect
+import json
 import os
 import sys
+import textwrap
 import time
+from types import SimpleNamespace
+import unittest
 from unittest.mock import patch
 
 import backup_locks as locks
 import backup_priority
 import cloud_backup_requests
-from offsite_config import BORG_REPOSITORY_LOCK
+from offsite_config import BORG_REPOSITORY_LOCK, Result
 from offsite_control import save_control
+import offsite_remote as remote
 from offsite_repository import Commands, durable_json
 import offsite_schedule as schedule
 import offsite_schedule_state as state
-from offsite_unlimited import ROUTER_FLAG
+from offsite_unlimited import ProbeReason, ROUTER_FLAG
 from pi.tests.backup.offsite_schedule_fixtures import ScheduledCase
-from pi.tests.backup.test_offsite_unlimited import ACTIVE_MEMBER, CONNECTING, DISCONNECTING, OFFLINE, ROUTER
+from pi.tests.backup.test_offsite_unlimited import ACTIVE_MEMBER, ANTENNA, CONNECTING, DISCONNECTING, OFFLINE, PIN, ROUTER
+
+
+def literal_tokens(function):
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    strings = {node.value.strip(':]') for node in ast.walk(tree) if isinstance(node, ast.Constant)
+               and isinstance(node.value, str)}
+    return {value for value in strings if value.count(':') == 1
+            and all(part.isalpha() for part in value.replace('-', '').split(':'))}
+
+
+class RefusalInventoryTests(unittest.TestCase):
+    def test_all_guard_tokens_have_an_explicit_scheduler_classification(self):
+        guard = remote.RemoteRepository._admission_refusal
+        stages = set(remote.ADMISSION_TIMEOUTS)
+        fixed = literal_tokens(guard) | literal_tokens(remote.metered_refusal) | literal_tokens(remote.route_refusal)
+        fixed |= literal_tokens(remote.RemoteRepository.network_guard) | literal_tokens(
+            remote.RemoteRepository._bounded_admission_refusal)
+        collected = {(raw.split(':')[0], raw.split(':')[1]) for raw in fixed}
+        # Also inventory the guard's two stage/failure assignments and the per-stage exception vocabulary.
+        tree = ast.parse(textwrap.dedent(inspect.getsource(guard)))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign):
+                continue
+            pair = next((target for target in node.targets if isinstance(target, ast.Tuple)
+                         and [name.id for name in target.elts if isinstance(name, ast.Name)] == ['stage', 'failure']), None)
+            if pair and isinstance(node.value, ast.Tuple):
+                stage, reason = ast.literal_eval(node.value)
+                if reason is not None:
+                    collected.add((stage, reason))
+        collected.add(('registration', 'reread-failed'))
+        collected |= {(stage, token) for stage in stages for token in
+                      (*remote.COMMAND_ERRORS.values(), 'invalid-response')
+                      if (stage, token) != ('tailscale-ping', 'exit')}
+        collected |= {('uplink', item.value) for item in ProbeReason}
+        collected |= {('metered', token) for token in (*remote.METERED_DENIAL_REASONS.values(), 'denied')}
+        collected |= {('tailscale-status', token) for token in literal_words(remote.tailscale_status_reason)}
+
+        network = {
+            'uplink': 'timeout stale-evidence clientwan-disconnecting clientwan-offline policy-rejected '
+                      'local-route-failed router-ssh-timeout router-ssh-failed',
+            'metered': 'timeout stale-evidence incomplete-default-policy uplink-offline identity-unknown '
+                       'policy-hold incomplete-evidence router-unreachable',
+            'metered-status': 'timeout',
+            'tailscale-status': 'timeout backend-not-running peer-missing peer-offline self-offline self-and-peer-offline',
+            'tailscale-ping': 'timeout',
+            'route': 'timeout wrong-device',
+            'antenna': 'timeout',
+        }
+        faults = {stage: 'os-error other-command-error invalid-response' for stage in network}
+        for stage in set(network) - {'tailscale-ping'}:
+            faults[stage] += ' exit'
+        faults.update(uplink=faults['uplink'] + ' remote-query-failed',
+                      metered=faults['metered'] + ' denied incomplete-evidence-or-invalid-policy',
+                      **{'tailscale-status': faults['tailscale-status'] + ' peer-duplicate'},
+                      transport='reread-failed changed timeout', registration='reread-failed changed',
+                      password='check-failed', schedule='reread-failed changed', advisory='timeout')
+        attempted = SimpleNamespace(reason=None)
+        classifications = {}
+        for reasons, outcome in ((network, state.Reason.NETWORK), (faults, state.Reason.FAILED)):
+            for stage, tokens in reasons.items():
+                for token in tokens.split():
+                    self.assertNotIn((stage, token), classifications)
+                    classifications[stage, token] = outcome
+                    with self.subTest(stage=stage, token=token), patch('builtins.print'):
+                        cause = f'{remote.ADMISSION_REFUSAL} [after-identity-verification:{stage}:{token}]'
+                        backup = SimpleNamespace(state={'result': Result.INTERRUPTED, 'cause': cause})
+                        self.assertEqual(schedule.Attempt.outcome(attempted, backup, 1), outcome)
+        self.assertEqual(collected, set(classifications))
+
+
+def literal_words(function):
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    return {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+            and isinstance(node.value, str) and '-' in node.value and node.value.replace('-', '').isalpha()}
 
 
 class ScheduleAdmissionTests(ScheduledCase):
@@ -35,10 +117,10 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertFalse(self.named('restic'))
         self.assertFalse(self.named('notify'))
         self.assertEqual(self.status()['result'], 'interrupted')
-        self.assertEqual(self.progress()['next_at'], self.clock.time() + state.BACKOFF[0])
+        self.assertEqual(self.progress()['next_at'], self.clock.time() + state.NETWORK_RETRY)
         self.assertIsNone(self.progress()['sources']['exfat512']['last_ok'])
 
-    def test_classified_offline_refusal_keeps_network_backoff(self):
+    def test_classified_offline_refusal_uses_network_floor(self):
         self.probes.probes.router = OFFLINE
         detail = '[before-identity-verification:uplink:clientwan-offline]'
         self.assertIn(detail, self.ready(os.EX_TEMPFAIL))
@@ -47,7 +129,87 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertIn(detail, result)
         self.assertIn('network-refused', result)
         self.assertFalse(self.named('restic'))
-        self.assertEqual(self.progress()['next_at'], self.clock.time() + state.BACKOFF[0])
+        self.assertEqual(self.progress()['next_at'], self.clock.time() + state.NETWORK_RETRY)
+
+    def test_real_refusal_scenarios_classify_before_attempt_bookkeeping(self):
+        probes = self.probes
+        for stage, token, network, router, antenna, online, policy_override in (
+            ('uplink', 'clientwan-disconnecting', True, DISCONNECTING, ANTENNA, True, False),
+            ('uplink', 'clientwan-offline', True, OFFLINE, ANTENNA, True, False),
+            ('uplink', 'policy-rejected', True, ROUTER.replace('starwan {"up":false}', 'starwan {"up":true}'),
+             ANTENNA, True, False),
+            ('uplink', 'policy-rejected', True, 'malformed router report', ANTENNA, True, False),
+            ('uplink', 'invalid-response', False, ROUTER.replace(PIN, 'other-test-pin'), ANTENNA, True, False),
+            ('metered-status', 'invalid-response', False, ROUTER, ANTENNA, True, True),
+            ('antenna', 'exit', False, ROUTER, ANTENNA.replace('Not-Associated', '02:11:22:33:44:55'), True, False),
+            ('tailscale-status', 'peer-offline', True, ROUTER, ANTENNA, False, False),
+        ):
+            with self.subTest(stage=stage, token=token, router=router[:24]):
+                self.calls.clear()
+                self.ledger.unlink(missing_ok=True)
+                probes.probes.router, probes.probes.antenna = router, antenna
+                probes.peer['Online'] = online
+                good_policy = deepcopy(probes.policy)
+                if policy_override:
+                    probes.policy['policy']['exempt'].append(remote.REMOTE_CONSUMER)
+                try:
+                    with patch.object(remote, '_write_diagnostics') as diagnostics:
+                        log = self.tick()
+                finally:
+                    probes.policy = good_policy
+                self.assertIn(f'scheduled admission refused [before-identity-verification:{stage}:{token}]', log)
+                if 'starwan {"up":true}' in router:
+                    diagnostics.assert_called_once_with(['offsite: router policy check failed: starwan-up'])
+                self.assertFalse(self.named('restic'))
+                progress = self.progress()
+                reason, delay = (state.Reason.NETWORK, state.NETWORK_RETRY) if network else (
+                    state.Reason.FAILED, state.BACKOFF[0])
+                self.assertEqual((progress['last_reason'], progress['failures'], progress['next_at']),
+                                 (reason, 0 if network else 1, self.clock.time() + delay))
+                self.clock.advance(1)
+
+    def test_managed_condition_shortens_only_network_waits_and_clears_on_pass(self):
+        self.probes.peer['Online'] = False
+        self.assertIn('about a minute', self.condition(os.EX_TEMPFAIL))
+        self.assertEqual(json.loads(self.stamp.read_text()), self.clock.time() + state.NETWORK_RETRY)
+        self.clock.advance(state.NETWORK_RETRY)
+        self.probes.peer['Online'] = True
+        self.ready()
+        self.assertTrue(self.stamp.exists(), 'public readiness must not clear the stamp')
+        self.probes.probes.antenna = ANTENNA.replace('Not-Associated', '02:11:22:33:44:55')
+        self.assertIn('about 15 minutes', self.condition(os.EX_TEMPFAIL))
+        self.assertEqual(json.loads(self.stamp.read_text()), self.clock.time() + state.TICK)
+        self.probes.probes.antenna = ANTENNA
+        self.condition()
+        self.assertFalse(self.stamp.exists())
+        self.assertFalse(self.ledger.exists())
+        self.assertFalse(self.named('restic'))
+
+    def test_not_due_stamp_caps_to_floor_or_reverts_to_fifteen_minutes(self):
+        self.only_due(None)
+        progress = self.progress()
+        progress['next_at'] = self.clock.time() + 119
+        state.save_progress(self.cfg, self.opt, progress)
+        self.condition(os.EX_TEMPFAIL)
+        self.assertEqual(json.loads(self.stamp.read_text()), progress['next_at'])
+        self.clock.advance(120)
+        full_checks = 0
+        for _ in range(30):
+            # Model timer ticks using the same not-before threshold as the shell.
+            if self.clock.time() >= json.loads(self.stamp.read_text()):
+                self.condition(os.EX_TEMPFAIL)
+                self.assertEqual(json.loads(self.stamp.read_text()), self.clock.time() + state.TICK)
+                full_checks += 1
+            self.clock.advance(60)
+        self.assertEqual(full_checks, 2)
+        self.assertFalse(self.calls)
+
+    def test_stamp_failure_reports_fixed_token_without_changing_condition_result(self):
+        with patch.object(schedule, 'NEXT_CHECK', self.f.root / 'absent' / 'next-check'):
+            self.probes.peer['Online'] = False
+            self.assertIn('offsite: next-check-write-failed', self.condition(os.EX_TEMPFAIL))
+            self.probes.peer['Online'] = True
+            self.condition()
 
     def test_readiness_only_retries_legacy_transition_shapes(self):
         def recover_on_second_sample(_commands, name, args):
@@ -191,10 +353,11 @@ class ScheduleAdmissionTests(ScheduledCase):
         progress = self.progress()
         now = self.clock.time()
         state.begin(progress, 'borg', now)
-        state.finish(progress, 'borg', now, state.Reason.NETWORK)
+        state.finish(progress, 'borg', now, state.Reason.NETWORK, prior_failures=0)
         state.save_progress(self.cfg, self.opt, progress)
-        self.clock.advance(state.BACKOFF[0])
-        self.assertEqual(state.due_sources(self.progress(), self.clock.time())[0], 'borg')
+        state.save_network(self.cfg, progress, 'borg', None, None)
+        self.clock.advance(state.NETWORK_RETRY)
+        self.assertEqual(state.due_sources(self.progress(), self.clock.time(), state.load_network(self.cfg))[0], 'borg')
 
     def assert_borg_retry_falls_through_to_one_exfat_attempt(self):
         self.ready()
@@ -259,7 +422,7 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertEqual(self.progress()['last_reason'], state.Reason.NETWORK)
         self.assertFalse(self.named('notify'))
         self.assertIsNone(self.progress()['sources']['exfat512']['last_ok'])
-        self.clock.advance(state.BACKOFF[0])
+        self.clock.advance(state.NETWORK_RETRY)
         self.probes.after_probe = None
         self.probes.peer['Online'] = True
         self.tick()

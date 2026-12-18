@@ -42,6 +42,7 @@ def parser(cfg):
     restore.add_argument('--target', required=True, help='absolute path to a separate empty directory')
     shared_folder(sub)
     sub.add_parser('schedule-ready', help='read-only automatic backup preflight')
+    sub.add_parser('schedule-condition', help='systemd-only backup preflight and next-check stamp')
     scheduled = sub.add_parser('scheduled', allow_abbrev=False, help='attempt one eligible scheduled source')
     scheduled.add_argument('--remote', action='store_true', required=True)
     sub.add_parser('status', help='print the current/last run as JSON; does not take the backup lock')
@@ -151,9 +152,9 @@ def main(argv=None, *, config=None):
         if args.command == 'configure-smb':
             from offsite_remote_init import start_configure
             return start_configure(cfg, args)
-        if args.command == 'schedule-ready':
+        if args.command in ('schedule-ready', 'schedule-condition'):
             from offsite_schedule import tick
-            return tick(cfg)
+            return tick(cfg, managed=args.command == 'schedule-condition')
         locks = admit(cfg, prepare=args.command == 'prepare-disk')
         try:
             if args.command == 'scheduled':
@@ -165,7 +166,7 @@ def main(argv=None, *, config=None):
             if cfg.code_root is not None:
                 discard_snapshot(cfg)
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
-        if args and args.command in ('schedule-ready', 'scheduled'):
+        if args and args.command in ('schedule-ready', 'schedule-condition', 'scheduled'):
             print(f'offsite: {args.command} could not record a handled outcome ({type(exc).__name__})',
                   file=sys.stderr, flush=True)
             return 1

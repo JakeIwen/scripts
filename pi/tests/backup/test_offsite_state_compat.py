@@ -6,6 +6,7 @@ running writer leaves, and (for a rollback) the older readers must parse what
 the newer writer leaves. The older side is offsite v2 exactly as released in
 5ed7311, extracted from Git history and run through its own fixture.
 """
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,10 +15,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 
 from backup_locks import LockClass
 import backup_locks
+import offsite_schedule_state as schedule_state
 from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SmbFixture
 from pi.tests.backup.offsite_state_writes import readers, writes
 
@@ -180,6 +183,59 @@ finally:
             self.assertEqual(newest['status']['transport_kind'], 'smb' if args else None)
             old = json.loads(self.v2_python(V2_READER, str(f.cfg.state)))
             self.assertEqual({key: old[key] for key in ('status', 'dashboard', 'rates')}, legacy_sections(newest))
+
+
+class ScheduleLedgerCompatibilityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        path = Path(temporary.name) / 'offsite_schedule_state.py'
+        path.write_bytes(subprocess.run(
+            ['/usr/bin/git', '-C', str(REPO), 'show', '3753a8fa:pi/scripts/backup/offsite_schedule_state.py'],
+            capture_output=True, check=True, timeout=30).stdout)
+        spec = importlib.util.spec_from_file_location('offsite_schedule_state_at_3753a8fa', path)
+        cls.legacy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.legacy)
+
+    def test_both_revisions_read_and_rewrite_each_others_real_ledger(self):
+        for writer, reader in ((self.legacy, schedule_state), (schedule_state, self.legacy)):
+            for failures in (0, 1, 2, 4):
+                for reason in ('NETWORK', 'FAILED', 'STALLED', 'OK'):
+                    with self.subTest(writer=writer.__name__, prior=failures, reason=reason):
+                        self.round_trip(writer, reader, failures, reason)
+
+    def round_trip(self, writer, reader, failures, reason):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = SimpleNamespace(owner=os.geteuid(), state=Path(directory))
+            now = int(time.time())
+            opt = dict(schema=1, label='offsite-3tb', repo_id='e' * 64, ssid='test-pin',
+                       enabled=True, enabled_at=now - 60)
+            progress = writer.load_progress(cfg, opt)
+            progress['failures'] = failures
+            name = 'borg'
+            writer.begin(progress, name, now)
+            writer.save_progress(cfg, opt, progress)
+            self.assertEqual(reader.load_progress(cfg, opt), progress)
+            kwargs = {'prior_failures': failures} if writer is schedule_state and reason == 'NETWORK' else {}
+            writer.finish(progress, name, now, writer.Reason[reason], 'a' * 64, **kwargs)
+            writer.save_progress(cfg, opt, progress)
+            if kwargs:
+                writer.save_network(cfg, progress, name, None, None)
+                self.assertEqual(progress['failures'], failures)
+                self.assertEqual(progress['next_at'], now + writer.NETWORK_RETRY)
+
+            path = cfg.state / writer.PROGRESS
+            before = path.read_bytes()
+            actual = reader.load_progress(cfg, opt)
+            self.assertEqual(actual, progress)
+            reader.save_progress(cfg, opt, actual)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(writer.load_progress(cfg, opt), progress)
+            due = reader.due_sources(actual, actual['next_at'])
+            legacy_sticky = (reader is self.legacy and reason == 'NETWORK' or reason == 'STALLED') and (
+                progress['failures'] in (1, 2))
+            self.assertEqual(due[0], name if legacy_sticky else 'exfat512')
 
 
 if __name__ == '__main__':

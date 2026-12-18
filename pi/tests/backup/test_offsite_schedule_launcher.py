@@ -41,11 +41,13 @@ class ScheduledLauncherTests(unittest.TestCase):
         host = self.host
         self.assertEqual(host.run_launcher('schedule-ready', STUB_EXIT='75').returncode, 75)
         self.assertFalse(host.record('live')['offsite_holders'])
+        self.assertEqual(host.run_launcher('schedule-condition', STUB_EXIT='75').returncode, 75)
+        self.assertFalse(host.record('live')['offsite_holders'])
         self.assertFalse((host.records / 'snapshot.json').exists())
         (host.records / 'live.json').unlink()
         host.deploy_state.mkdir()
         (host.deploy_state / 'pending').write_text('version=1\nid=20261104T000000Z-42\n')
-        for args in (('scheduled', '--remote'), ('schedule-ready',)):
+        for args in (('scheduled', '--remote'), ('schedule-ready',), ('schedule-condition',)):
             result = host.run_launcher(*args)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('did not finish', result.stderr)

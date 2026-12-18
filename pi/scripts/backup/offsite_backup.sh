@@ -11,7 +11,7 @@ umask 077
 refuse() { printf '%s\n' "$1" >&2; exit 1; }
 require_root() { (( EUID == 0 )) || refuse 'Run offsite_backup.sh with sudo.'; }
 case "${1:-}" in
-  dashboard|rates|pause|resume|configure-smb|schedule-ready) require_root ;;
+  dashboard|rates|pause|resume|configure-smb|schedule-ready|schedule-condition) require_root ;;
   scheduled) [[ $# == 2 && $2 == --remote ]] || refuse 'Usage: offsite_backup.sh scheduled --remote' ;;
 esac
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -80,7 +80,7 @@ case "${1:-}" in
     acquire_job_lock || refuse 'Another backup or maintenance job is active.'
     require_parked
     ;;
-  schedule-ready)
+  schedule-ready|schedule-condition)
     backup_deploy_refuse_jobs || exit 1
     unset OFFSITE_CODE_ROOT
     export VANPI_BACKUP_LOCK_DIR="$BACKUP_LOCK_DIR"

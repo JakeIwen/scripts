@@ -13,6 +13,9 @@ from protected_json import MISSING, read_protected_json
 
 SCHEDULE = 'schedule.json'
 PROGRESS = 'schedule-progress.json'
+NETWORK = 'schedule-network.json'
+NETWORK_RETRY = 60
+NETWORK_STICKY_LIMIT = 2
 WEEK = 7 * 86400
 TICK = 15 * 60
 BACKOFF = (1800, 3600, 7200, 14400)
@@ -37,9 +40,6 @@ class Reason(StrEnum):
     EXHAUSTED = 'tm-deadline-exhausted'
     STALLED = 'no-progress'
     OK = 'ok'
-
-
-STICKY_RETRY_REASONS = frozenset({Reason.NETWORK, Reason.STALLED})
 
 
 class Schedule(TypedDict):
@@ -68,7 +68,15 @@ class Progress(TypedDict):
     sources: dict[str, SourceProgress]
 
 
-def private_record(cfg, name):
+class NetworkProgress(TypedDict):
+    schema: int
+    repo_id: str
+    source: str
+    attempt: int
+    count: int
+
+
+def private_record(cfg, name, *, allow_malformed=False):
     """Unlike private_directory, never create the namespace during an advisory read."""
     error = 'Unsafe private offsite schedule state'
     if os.geteuid() != cfg.owner:
@@ -81,7 +89,14 @@ def private_record(cfg, name):
             or stat.S_IMODE(directory.st_mode) != 0o700):
         raise ValueError(error)
     path = cfg.state / name
-    row = read_protected_json(path, error)
+    try:
+        row = read_protected_json(path, error)
+    except (ValueError, RecursionError) as exc:
+        # The protected reader uses our supplied error for metadata failures.
+        # Other ValueErrors include decoding and integers over Python's digit limit.
+        if not allow_malformed or exc.args == (error,):
+            raise
+        row = None
     if row is not MISSING and stat.S_IMODE(path.lstat().st_mode) != 0o600:
         raise ValueError(error)
     return row
@@ -161,7 +176,42 @@ def save_progress(cfg, schedule, progress):
     durable_json(cfg.state / PROGRESS, validate_progress(progress, schedule, now))
 
 
-def due_sources(progress, now):
+def load_network(cfg) -> NetworkProgress | None:
+    row = private_record(cfg, NETWORK, allow_malformed=True)
+    if (shape(row, NetworkProgress) and type(row['schema']) is int and row['schema'] == SCHEMA
+            and valid_id(row['repo_id']) and row['source'] in ORDER and row['source'] != TIME_MACHINE
+            and epoch(row['attempt'], int(time.time()))
+            and type(row['count']) is int and 1 <= row['count'] <= NETWORK_STICKY_LIMIT + 1):
+        return row
+    return None
+
+
+def network_matches(network, progress, source, attempt):
+    return (network is not None and network['repo_id'] == progress['repo_id']
+            and network['source'] == source and network['attempt'] == attempt)
+
+
+def save_network(cfg, progress, name, previous_attempt, network):
+    # Publish after the ledger: a crash in between leaves no matching sticky hint.
+    path = cfg.state / NETWORK
+    if progress['last_reason'] == Reason.NETWORK and name != TIME_MACHINE:
+        prior = network['count'] if network_matches(network, progress, name, previous_attempt) else 0
+        durable_json(path, {'schema': SCHEMA, 'repo_id': progress['repo_id'], 'source': name,
+                            'attempt': progress['sources'][name]['attempt'],
+                            'count': min(prior + 1, NETWORK_STICKY_LIMIT + 1)})
+    elif path.exists():
+        durable_json(path, None)
+
+
+def latest_source(progress):
+    # Do not guess which source ran last when timestamps tie.
+    sources = progress['sources']
+    latest_at = max(row['attempt'] or 0 for row in sources.values())
+    latest = [name for name, row in sources.items() if row['attempt'] == latest_at]
+    return latest[0] if len(latest) == 1 else None
+
+
+def due_sources(progress, now, network=None):
     if now < progress['next_at']:
         return []
     sources = progress['sources']
@@ -169,15 +219,17 @@ def due_sources(progress, now):
            and now >= sources[name]['retry_at']
            and (sources[name]['last_ok'] is None or now >= sources[name]['last_ok'] + WEEK)]
     due.sort(key=lambda name: sources[name]['attempt'] or 0)
-    if progress['failures'] not in (1, 2) or progress['last_reason'] not in STICKY_RETRY_REASONS:
+    reason = progress['last_reason']
+    stalled_retry = reason == Reason.STALLED and progress['failures'] in (1, 2)
+    network_retry = reason == Reason.NETWORK and network is not None and network['count'] <= NETWORK_STICKY_LIMIT
+    if not (stalled_retry or network_retry):
         return due
 
-    # Reuse the ledger without guessing which source failed when timestamps tie.
-    latest_at = max(row['attempt'] or 0 for row in sources.values())
-    latest = [name for name, row in sources.items() if row['attempt'] == latest_at]
-    if len(latest) == 1 and latest[0] != TIME_MACHINE and latest[0] in due:
-        due.remove(latest[0])
-        due.insert(0, latest[0])
+    name = latest_source(progress)
+    if name != TIME_MACHINE and name in due:
+        if stalled_retry or network_matches(network, progress, name, sources[name]['attempt']):
+            due.remove(name)
+            due.insert(0, name)
     return due
 
 
@@ -188,13 +240,17 @@ def begin(progress, name, now):
     progress['sources'][name]['attempt'] = now
 
 
-def finish(progress, name, now, reason, receipt=None):
+def finish(progress, name, now, reason, receipt=None, *, prior_failures=None):
     source = progress['sources'][name]
     if reason == Reason.OK:
         if not valid_id(receipt):
             raise ValueError('Missing verified offsite receipt')
         source.update(last_ok=now, receipt=receipt, tm_deadlines=0)
         progress.update(failures=0, next_at=now + TICK)
+    elif reason == Reason.NETWORK:
+        if type(prior_failures) is not int or not 0 <= prior_failures <= len(BACKOFF):
+            raise ValueError('Missing pre-attempt failure count')
+        progress.update(failures=prior_failures, next_at=now + NETWORK_RETRY)
     else:
         progress['next_at'] = now + BACKOFF[progress['failures'] - 1]
         if reason == Reason.DEADLINE:

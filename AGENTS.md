@@ -1849,7 +1849,9 @@ The active design is represented by:
   `install_restic.sh` pins restic 0.19.1. The optional SMB timer uses
   `offsite_schedule.py` for readiness and one fresh attempt, never automatic
   resume of a held plan. `offsite_schedule_state.py` owns the private opt-in
-  and per-repository progress. `offsite_unlimited.py` adds strict uplink
+  and per-repository progress, with `schedule-network.json` bounding sticky network retries.
+  `offsite_ready.sh` uses `/run/vanpi-offsite/next-check` to skip unnecessary Python preflights.
+  `offsite_unlimited.py` adds strict uplink
   checks for scheduled targets; neither a temporary approval nor Tailscale
   reachability replaces them. `offsite_watchdog.py` checks the timer and
   overdue sources independently. See [scheduling](pi/docs/backup/OFFSITE_SCHEDULE.md).

@@ -1,9 +1,10 @@
 [Unit]
-Description=Check for a due offsite backup 15 minutes after each attempt
+Description=Check for a due offsite backup with a one-minute retry tick
 
 [Timer]
 OnBootSec=5min
-OnUnitInactiveSec=15min
+OnUnitInactiveSec=1min
+AccuracySec=5s
 # A failed startup condition may leave no inactive transition to re-arm on.
 # This wakes the same service; its due check still enforces the retry floor.
 OnCalendar=hourly
