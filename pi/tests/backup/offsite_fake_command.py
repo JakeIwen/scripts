@@ -225,6 +225,10 @@ def restic(state, args):
             print(f"Fatal: create repository at {args[args.index('--repo') + 1]} failed: config file already exists")
             return 1
         print('created restic repository')
+    elif 'unlock' in args:
+        if state.get('unlock_failure'):
+            print(state['unlock_failure'])
+            return 1
     elif 'cat' in args:
         if state.get('cat_config_fails'):
             print('Fatal: wrong password or no key found')

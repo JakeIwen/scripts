@@ -6,9 +6,11 @@ last **scheduled** success. A source needs a completed backup and a verified
 encrypted receipt to advance. A manual command, a locally seeded snapshot,
 `systemctl` success, or a partial upload does not advance the schedule.
 
-The timer does not initialize repositories, prune, unlock, repair indexes,
-change iCloud settings or restart Tailscale. The existing [on-demand commands](OFFSITE.md)
-remain available. The consumer registry's on-demand description predates the
+The timer does not initialize repositories, prune, repair indexes, change iCloud
+settings or restart Tailscale. Repository commands use the same [stale-only
+lock cleanup](OFFSITE_NAS.md#completion-and-recovery) as on-demand operations.
+The existing [on-demand commands](OFFSITE.md) remain available. The consumer
+registry's on-demand description predates the
 optional timer; the timer uses the same `pi.offsite_backup` consumer, never an
 exemption. The native REST receiver is not a scheduled target.
 

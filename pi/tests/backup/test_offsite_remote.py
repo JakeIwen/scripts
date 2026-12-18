@@ -403,7 +403,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
 
         def run_payload(name, *args, **kwargs):
             nonlocal phase, sizes
-            if name == 'restic':
+            if name == 'restic' and args[-1] != 'unlock':
                 phase = 'first'
                 try:
                     return real_run(name, *args, **kwargs)
@@ -562,7 +562,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
 
         def run_payload(name, *args, **kwargs):
             nonlocal active, timed_out
-            if name == 'restic':
+            if name == 'restic' and args[-1] != 'unlock':
                 active = True
                 return real_run(name, *args, **kwargs)
             if active and timed_out and name == 'uplink':

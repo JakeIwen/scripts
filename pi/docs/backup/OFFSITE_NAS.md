@@ -265,9 +265,15 @@ inventory) does the Pi create a tiny encrypted stdin snapshot tagged
 `offsite-receipt-v1`. Its `/offsite-completion.json` contains schema, registered repo
 ID, source, full source snapshot ID, completion time and the two distinct byte
 metrics. The Pi reads that receipt back before reporting success. No tag rewrite,
-forget, delete or prune is attempted remotely. An interrupted/changed source has
-no completion receipt. A failure after a receipt was committed may still leave a
+forget or prune is attempted remotely. An interrupted/changed source has no
+completion receipt. A failure after a receipt was committed may still leave a
 valid per-source receipt; inspect it, not just the last overall run outcome.
+
+An interrupted restic process can leave a repository lock. The next operation reads the encrypted repository ID without taking a lock, then,
+after identity verification and fresh admission, runs plain `restic unlock`
+before each lock-taking command. This removes only stale locks, not live,
+refreshed locks. If unlock fails, the ordinary operation still decides whether
+it can take its lock.
 
 **Pinned upstream caveat:** restic 0.19.1 `tag --remove` against rest-server 0.14.0
 append-only can exit **zero** while warning about HTTP 403 and saying no snapshots

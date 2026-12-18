@@ -566,7 +566,7 @@ class SmbRepositoryTests(unittest.TestCase):
         self.assertEqual(repo.verify()['repo_id'], 'a' * 64)
         self.assertIn('no errors', repo.restic('check'))
         calls = self.restic_calls(before)
-        self.assertEqual([row[-1] for row in calls], ['config', 'check'])
+        self.assertEqual([row[-1] for row in calls], ['config', 'unlock', 'check'])
         self.f.reload()
         self.f.state['repo_id'] = 'f' * 64
         self.f.save()

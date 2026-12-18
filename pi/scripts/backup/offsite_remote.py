@@ -531,15 +531,42 @@ class RemoteRepository(LocalRepository):
             if source_guard:
                 source_guard()
         guard()
-        if (self.transport_kind == TransportKind.SMB and not self.registering and not self.verified
-                and command != VERIFY_COMMAND):
-            raise RuntimeError('Shared-folder repository identity must be verified before any other restic command')
-        result = self.commands.run('restic', '--repo', self.path, '--password-file',
-                                   self.cfg.password, '--no-cache', *self.options, *args,
-                                   rest_auth=self.auth, rclone_env=self.rclone_env, redact=self.secrets,
-                                   guard=guard, **kwargs)
+        if not self.registering and not self.verified and command != VERIFY_COMMAND:
+            raise RuntimeError('Remote repository identity must be verified before any other restic command')
+        if command == VERIFY_COMMAND and not self.registering:
+            # An abandoned exclusive lock must not block the read-only identity check.
+            args = ('--no-lock', *args)
+        elif self.verified and not self.registering:
+            self._unlock_stale(guard)
+            # Even a failed unlock does not waive admission for the actual command.
+            guard()
+        result = self._run_restic(args, guard, **kwargs)
         guard()
         return result
+
+    def _unlock_stale(self, guard):
+        guard_failed = False
+
+        def unlock_guard():
+            nonlocal guard_failed
+            try:
+                guard()
+            except (CommandFailed, CommandTimedOut, OSError):
+                guard_failed = True
+                raise
+
+        try:
+            self._run_restic(('unlock',), unlock_guard)
+        except (CommandFailed, CommandTimedOut, OSError):
+            if guard_failed:
+                raise
+            print('offsite: restic:stale-unlock-failed', file=sys.stderr, flush=True)
+
+    def _run_restic(self, args, guard, **kwargs):
+        return self.commands.run('restic', '--repo', self.path, '--password-file',
+                                 self.cfg.password, '--no-cache', *self.options, *args,
+                                 rest_auth=self.auth, rclone_env=self.rclone_env, redact=self.secrets,
+                                 guard=guard, **kwargs)
 
     def redact(self, text):
         return redacted(text, self.secrets)
