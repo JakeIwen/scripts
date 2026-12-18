@@ -81,6 +81,35 @@ class CaptureAndDeadlineTests(ScheduledCase):
         progress['sources'][TIME_MACHINE]['tm_deadlines'] = 0
         self.assertEqual(self.progress(), progress)
 
+    def test_failed_deferred_disk_release_does_not_mask_tm_deadlines(self):
+        label = self.cfg.sources()[TIME_MACHINE].label
+        mount = str(self.cfg.mount_root / label)
+
+        def expire(_commands, name, args):
+            if name == 'restic' and 'backup' in args:
+                self.clock.advance(schedule.TM_DEADLINE)
+
+        self.on_command = expire
+        for count, reason in enumerate((state.Reason.DEADLINE, state.Reason.EXHAUSTED), 1):
+            with self.subTest(deadline=count):
+                self.only_due(TIME_MACHINE)
+                self.f.reload()
+                # Start each attempt unmounted so it owns the deferred release.
+                self.f.state['mounts'].pop(mount, None)
+                self.f.state['release_failure'] = label
+                self.f.save()
+                self.tick()
+                self.assertEqual(self.f.calls().count(['mounts', 'release', label]), count)
+                status = self.status()
+                self.assertEqual(status['result'], 'interrupted')
+                self.assertTrue(status['cleanup_errors'][0].startswith(f'{label}:'))
+                progress = self.progress()
+                self.assertEqual(progress['last_reason'], reason)
+                self.assertEqual(progress['sources'][TIME_MACHINE]['tm_deadlines'], count)
+                self.clock.advance(progress['sources'][TIME_MACHINE]['retry_at'] - self.clock.time())
+
+        self.assertNotIn(TIME_MACHINE, state.due_sources(self.progress(), self.clock.time()))
+
     def test_successful_tm_receipt_clears_one_deadline_but_keeps_the_week(self):
         self.only_due(TIME_MACHINE)
         progress = self.progress()
