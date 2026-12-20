@@ -54,7 +54,26 @@ def parser(cfg):
         control.add_argument('--remote', action='store_true', required=True)
         control.add_argument('--label', required=True)
         control.add_argument('--revision', required=True)
+    source_control_parser(sub)
     return root
+
+
+def source_control_parser(sub):
+    from offsite_control import INDEFINITE, PAUSE_MINUTES, SourceAction
+    from offsite_schedule_state import ORDER
+    command = sub.add_parser(
+        'source-control', allow_abbrev=False, help='edit scheduled remote source intent (never launches a worker)',
+        description='Pause cancels the source request; resume clears its hold and request. Run Now waits for '
+                    'the next eligible scheduled attempt and verified receipt. Pausing a selected singleton '
+                    'stops it cooperatively; a worker frozen before source controls records the old target '
+                    'pause cause and normal failure backoff.')
+    command.add_argument('--remote', action='store_true', required=True)
+    for flag in ('--label', '--revision', '--source-revision'):
+        command.add_argument(flag, required=True)
+    command.add_argument('--source', required=True, choices=ORDER)
+    command.add_argument('--action', required=True, choices=tuple(SourceAction))
+    command.add_argument('--minutes', choices=(INDEFINITE, *map(str, PAUSE_MINUTES)),
+                         help='required for pause only')
 
 
 def shared_folder(sub):
@@ -146,6 +165,12 @@ def main(argv=None, *, config=None):
                 raise RuntimeError('Run offsite_backup.sh as root')
             value = (rates(cfg, args.source) if args.command == 'rates' else
                      dashboard(cfg) if args.command == 'dashboard' else status(cfg))
+            print(json.dumps(value, sort_keys=True))
+            return 0
+        if args.command == 'source-control':
+            from offsite_control import request_source_control
+            value = request_source_control(cfg, args.label, args.revision, args.source_revision,
+                                           args.source, args.action, args.minutes)
             print(json.dumps(value, sort_keys=True))
             return 0
         if args.command in ('pause', 'resume'):

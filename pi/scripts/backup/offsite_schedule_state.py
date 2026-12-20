@@ -4,7 +4,7 @@ import os
 import re
 import stat
 import time
-from typing import TypedDict
+from typing import TypedDict, cast
 
 from backup_locks import TIME_MACHINE
 from offsite_config import BORG_SOURCE, LABEL_PATTERN, REPO_ID_PATTERN, SCHEMA
@@ -14,6 +14,10 @@ from protected_json import MISSING, read_protected_json
 SCHEDULE = 'schedule.json'
 PROGRESS = 'schedule-progress.json'
 NETWORK = 'schedule-network.json'
+SOURCE_INTENT = 'schedule-controls.json'
+INDEFINITE = 'indefinite'
+NO_RECEIPT = 'none'
+MAX_INTENT_EPOCH = 253402300799
 NETWORK_RETRY = 60
 NETWORK_STICKY_LIMIT = 2
 WEEK = 7 * 86400
@@ -77,7 +81,47 @@ class NetworkProgress(TypedDict):
     count: int
 
 
-def private_record(cfg, name, *, allow_malformed=False):
+class SourceIntent(TypedDict):
+    paused_until: int | str | None
+    requested_after: str | None
+    priority_attempt: int | None
+
+
+class ScheduleIntent(TypedDict):
+    schema: int
+    repo_id: str
+    label: str
+    revision: str
+    sources: dict[str, SourceIntent]
+
+
+def unrequested_source(hold: int | str | None = None) -> SourceIntent:
+    return {'paused_until': hold, 'requested_after': None, 'priority_attempt': None}
+
+
+def valid_source_intent(row):
+    if not shape(row, SourceIntent):
+        return False
+    hold, receipt, attempt = row['paused_until'], row['requested_after'], row['priority_attempt']
+    return ((hold is None or hold == INDEFINITE or epoch(hold, MAX_INTENT_EPOCH))
+            and (receipt is None or receipt == NO_RECEIPT or valid_id(receipt))
+            and (attempt is None or receipt is not None and epoch(attempt, MAX_INTENT_EPOCH)))
+
+
+def active_hold(row: SourceIntent, now: int) -> int | str | None:
+    hold = row['paused_until']
+    return hold if hold == INDEFINITE or (type(hold) is int and hold > now) else None
+
+
+def receipt_baseline(source: SourceProgress) -> str:
+    return source['receipt'] or NO_RECEIPT
+
+
+def queued(row: SourceIntent, source: SourceProgress) -> bool:
+    return row['requested_after'] == receipt_baseline(source)
+
+
+def private_record(cfg, name, *, allow_malformed=False, max_bytes=None):
     """Unlike private_directory, never create the namespace during an advisory read."""
     error = 'Unsafe private offsite schedule state'
     if os.geteuid() != cfg.owner:
@@ -98,8 +142,10 @@ def private_record(cfg, name, *, allow_malformed=False):
         if not allow_malformed or exc.args == (error,):
             raise
         row = None
-    if row is not MISSING and stat.S_IMODE(path.lstat().st_mode) != 0o600:
-        raise ValueError(error)
+    if row is not MISSING:
+        info = path.lstat()
+        if stat.S_IMODE(info.st_mode) != 0o600 or (max_bytes is not None and info.st_size >= max_bytes):
+            raise ValueError(error)
     return row
 
 
@@ -179,11 +225,12 @@ def save_progress(cfg, schedule, progress):
 
 def load_network(cfg) -> NetworkProgress | None:
     row = private_record(cfg, NETWORK, allow_malformed=True)
-    if (shape(row, NetworkProgress) and type(row['schema']) is int and row['schema'] == SCHEMA
+    if (isinstance(row, dict) and shape(row, NetworkProgress)
+            and type(row['schema']) is int and row['schema'] == SCHEMA
             and valid_id(row['repo_id']) and row['source'] in ORDER and row['source'] != TIME_MACHINE
             and epoch(row['attempt'], int(time.time()))
             and type(row['count']) is int and 1 <= row['count'] <= NETWORK_STICKY_LIMIT + 1):
-        return row
+        return cast(NetworkProgress, row)
     return None
 
 
@@ -192,11 +239,12 @@ def network_matches(network, progress, source, attempt):
             and network['source'] == source and network['attempt'] == attempt)
 
 
-def save_network(cfg, progress, name, previous_attempt, network):
+def save_network(cfg, progress: Progress, name, previous_attempt, network: NetworkProgress | None):
     # Publish after the ledger: a crash in between leaves no matching sticky hint.
     path = cfg.state / NETWORK
     if progress['last_reason'] == Reason.NETWORK and name != TIME_MACHINE:
-        prior = network['count'] if network_matches(network, progress, name, previous_attempt) else 0
+        prior = (network['count'] if network is not None and
+                 network_matches(network, progress, name, previous_attempt) else 0)
         durable_json(path, {'schema': SCHEMA, 'repo_id': progress['repo_id'], 'source': name,
                             'attempt': progress['sources'][name]['attempt'],
                             'count': min(prior + 1, NETWORK_STICKY_LIMIT + 1)})
@@ -212,13 +260,29 @@ def latest_source(progress):
     return latest[0] if len(latest) == 1 else None
 
 
-def due_sources(progress, now, network=None):
+def retry_floor(progress: Progress, name: str, *, requested: bool) -> int:
+    row = progress['sources'][name]
+    last_ok, attempt, retry_at = row['last_ok'], row['attempt'], row['retry_at']
+    if (requested and name == TIME_MACHINE and last_ok is not None and attempt is not None
+            and attempt <= last_ok and row['tm_deadlines'] == 0 and retry_at <= last_ok + WEEK):
+        # When the attempt ends in its starting second, require either its recorded
+        # success or a strictly newer attempt; don't guess about a tied crash.
+        if (attempt < last_ok or progress['last_reason'] == Reason.OK and latest_source(progress) == name
+                or any((peer['attempt'] or 0) > attempt for peer in progress['sources'].values())):
+            retry_at = 0
+    weekly = last_ok + WEEK if last_ok is not None and not requested else 0
+    return max(progress['next_at'], retry_at, weekly)
+
+
+def due_sources(progress: Progress, now: int, network: NetworkProgress | None = None, *,
+                intent: dict[str, SourceIntent] | None = None):
     if now < progress['next_at']:
         return []
     sources = progress['sources']
+    requested = {name for name in ORDER if intent and queued(intent[name], sources[name])}
     due = [name for name in ORDER if sources[name]['tm_deadlines'] < TM_LIMIT
-           and now >= sources[name]['retry_at']
-           and (sources[name]['last_ok'] is None or now >= sources[name]['last_ok'] + WEEK)]
+           and (not intent or active_hold(intent[name], now) is None)
+           and now >= retry_floor(progress, name, requested=name in requested)]
     due.sort(key=lambda name: sources[name]['attempt'] or 0)
     reason = progress['last_reason']
     stalled_retry = reason == Reason.STALLED and progress['failures'] in (1, 2)
@@ -229,10 +293,12 @@ def due_sources(progress, now, network=None):
             if stalled_retry or network_matches(network, progress, name, sources[name]['attempt']):
                 due.remove(name)
                 due.insert(0, name)
-    # The Mac backup takes priority even over another source's sticky retry.
-    if TIME_MACHINE in due:
-        due.remove(TIME_MACHINE)
-        due.insert(0, TIME_MACHINE)
+    # A request skips cadence until receipt, but gets only one turn at the front
+    # of the queue. Later attempts compete in the ordinary (including sticky) order.
+    priority = {name for name, row in (intent or {}).items()
+                if name in requested and row['priority_attempt'] == sources[name]['attempt']}
+    # The Mac backup takes priority even over a request or another source's sticky retry.
+    due.sort(key=lambda name: (name != TIME_MACHINE, name not in priority))
     return due
 
 
@@ -243,14 +309,15 @@ def begin(progress, name, now):
     progress['sources'][name]['attempt'] = now
 
 
-def finish(progress, name, now, reason, receipt=None, *, prior_failures=None, made_progress=False):
+def finish(progress, name, now, reason, receipt=None, *, prior_failures=None, made_progress=False,
+           source_paused=False):
     source = progress['sources'][name]
     if reason == Reason.OK:
         if not valid_id(receipt):
             raise ValueError('Missing verified offsite receipt')
         source.update(last_ok=now, receipt=receipt, tm_deadlines=0)
         progress.update(failures=0, next_at=now + TICK)
-    elif reason in (Reason.NETWORK, Reason.IGNITION):
+    elif reason in (Reason.NETWORK, Reason.IGNITION) or (reason == Reason.PAUSE and source_paused):
         if type(prior_failures) is not int or not 0 <= prior_failures <= len(BACKOFF):
             raise ValueError('Missing pre-attempt failure count')
         progress.update(failures=prior_failures, next_at=now + NETWORK_RETRY)

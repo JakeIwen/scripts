@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 
@@ -13,9 +14,10 @@ import backup_settings
 import cloud_backup_requests
 from offsite_config import BORG_REPOSITORY_LOCK, BORG_SOURCE, JOB_KIND, REMOTE_CONFIG, SCHEMA
 from offsite_config import RemoteControlGuard, Result, TransportKind
-from offsite_control import ControlConflict, admit_backup, read_control
+from offsite_control import SOURCE_PAUSE_CAUSE, STATE_ERRORS, ControlConflict, admit_backup, control_lock
+from offsite_control import check_schedule_identity, load_intent, registered_schedule_control, source_context, source_states
 from offsite_remote import ADMISSION_REFUSAL, RemoteRepository, transport_config
-from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json, records
+from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json
 from offsite_run import Backup
 from time_machine_store import atomic_json
 from offsite_samba import PAUSE_MESSAGE, handle_state
@@ -27,6 +29,8 @@ from offsite_schedule_state import save_network, save_progress, valid_id, valida
 SYNCHRONIZED = Path('/run/systemd/timesync/synchronized')
 NEXT_CHECK = Path('/run/vanpi-offsite/next-check')
 NO_PROGRESS = 3600
+# Internal classification only; saved ledgers still use Reason.PAUSE.
+SOURCE_PAUSE = 'source-paused'
 TM_DEADLINE = 18 * 3600
 BORG_LEAD_HOURS = 2
 # Leave room for command termination and the launcher below systemd's 90 s default.
@@ -61,8 +65,15 @@ class AdvisoryLocks:
         return {k: v for k, v in environment.items() if not k.startswith(('VANPI_BACKUP_', 'OFFSITE_ADMISSION'))}
 
 
+def clock_synchronized():
+    try:
+        return stat.S_ISREG(SYNCHRONIZED.lstat().st_mode)
+    except OSError:
+        return False
+
+
 def cloud_blocker():
-    if SYNCHRONIZED.is_symlink() or not SYNCHRONIZED.is_file():
+    if not clock_synchronized():
         return Reason.CLOCK
     if (backup_priority.policy() != backup_priority.PriorityMode.NORMAL or
             any(cloud_backup_requests.pending(job.directory) for job in backup_priority.JOBS.values())):
@@ -77,25 +88,11 @@ def borg_window():
     return (time.localtime().tm_hour - start + BORG_LEAD_HOURS) % 24 < (end - start) % 24 + BORG_LEAD_HOURS
 
 
-def check_identity(cfg, schedule):
-    marker = records(cfg)['repos'].get(schedule['label'])
-    if marker is None or marker['repo_id'] != schedule['repo_id']:
-        raise ValueError('Offsite schedule registration changed')
-
-
 def bind_manual(repo):
     schedule = load_schedule(repo.cfg)
     if schedule and schedule['enabled'] and schedule['label'] == repo.label:
-        check_identity(repo.cfg, schedule)
+        check_schedule_identity(repo.cfg, schedule)
         repo.require_unlimited(schedule)
-
-
-def check_control(cfg, schedule):
-    check_identity(cfg, schedule)
-    control = read_control(cfg, schedule['label'])
-    if not control or control['repo_id'] != schedule['repo_id']:
-        raise ValueError('Missing or mismatched scheduled remote control')
-    return control
 
 
 def handles_busy(commands, source):
@@ -142,6 +139,8 @@ def interruption_detail(cause):
         return Reason.IGNITION
     if cause.startswith('Stopped by'):
         return Reason.SIGNAL
+    if cause == SOURCE_PAUSE_CAUSE:
+        return SOURCE_PAUSE
     if cause.startswith('Remote offsite'):
         return Reason.PAUSE
     return Reason.INTERRUPTED
@@ -163,7 +162,7 @@ def stamp_next_check(epoch=None):
 
 def skip(reason, advisory, managed, *, next_at=0):
     now = int(time.time())
-    if reason == Reason.IGNITION or network_wait(reason):
+    if reason in (Reason.IGNITION, SOURCE_PAUSE) or network_wait(reason):
         delay = NETWORK_RETRY
         when = 'about a minute'
     elif now < next_at < now + TICK:
@@ -194,13 +193,15 @@ def tick(cfg, locks=None, *, managed=False, policy=None):
             if not schedule or not schedule['enabled']:
                 return skip('not enabled', advisory, managed)
             commands.allowed()
-            control = check_control(cfg, schedule)
+            control = registered_schedule_control(cfg, schedule)
             if control['paused']:
                 return skip('paused; explicit resume required', advisory, managed)
             commands.remote_control = RemoteControlGuard(control['label'], control['revision'])
             progress = load_progress(cfg, schedule)
+            intent = load_intent(cfg, schedule)
+            assert intent is not None
             network = load_network(cfg)
-            candidates = due_sources(progress, int(time.time()), network)
+            candidates = due_sources(progress, int(time.time()), network, intent=intent['sources'])
             if not candidates:
                 return skip('not due or in backoff', advisory, managed, next_at=progress['next_at'])
             blocker = cloud_blocker()
@@ -226,7 +227,7 @@ def tick(cfg, locks=None, *, managed=False, policy=None):
             blocker = cloud_blocker()
             if blocker:
                 return skip(blocker, advisory, managed)
-            admit_backup(repo, [name], expected=control)
+            admit_backup(repo, [name], expected=control, expected_source_revision=intent['revision'])
         except (LockBusy, ControlConflict):
             return skip('lock busy or control changed', advisory, managed)
         except CommandTimedOut:
@@ -292,14 +293,14 @@ class Attempt:
         else:
             reason = Reason.OK if rc == 0 and result == Result.OK else Reason.FAILED
         # A failed deferred disk release needs fault backoff, not a quick retry.
-        if reason in (Reason.NETWORK, Reason.IGNITION) and backup.state.get('cleanup_errors'):
+        if reason in (Reason.NETWORK, Reason.IGNITION, SOURCE_PAUSE) and backup.state.get('cleanup_errors'):
             return Reason.FAILED
         return reason
 
     @staticmethod
     def interrupted_outcome(cause):
         detail = interruption_detail(cause)
-        if isinstance(detail, Reason):
+        if isinstance(detail, Reason) or detail == SOURCE_PAUSE:
             return detail
         print(f'offsite: scheduled admission refused {detail}', flush=True)
         return Reason.NETWORK if network_wait(detail) else Reason.FAILED
@@ -318,8 +319,9 @@ def run_attempt(repo, name, schedule, progress, network):
     row = backup.state['sources'][name]
     if reason == Reason.OK and row['result'] != Result.OK:
         raise RuntimeError('Missing completed source')
-    finish(progress, name, int(time.time()), reason, row.get('receipt'),
-           prior_failures=attempt.prior_failures, made_progress=any(attempt.maxima.values()))
+    finish(progress, name, int(time.time()), Reason.PAUSE if reason == SOURCE_PAUSE else reason, row.get('receipt'),
+           prior_failures=attempt.prior_failures, made_progress=any(attempt.maxima.values()),
+           source_paused=reason == SOURCE_PAUSE)
     save_progress(repo.cfg, schedule, progress)
     save_network(repo.cfg, progress, name, attempt.previous_attempt, network)
     print(f"offsite: scheduled {name}: {progress['last_reason']}; next eligible tick at or after "
@@ -339,14 +341,15 @@ def operator_lock(cfg):
 
 def enable(cfg, *, label, repo_id, ssid, receipt, source_sha256, restored_sha256):
     """Operator supplies rollback SSID, registration ID and both file digests, never argv."""
-    with operator_lock(cfg) as existing:
+    with operator_lock(cfg) as existing, control_lock(cfg):
         now = int(time.time())
         schedule = validate_schedule({'schema': SCHEMA, 'label': label, 'repo_id': repo_id, 'ssid': ssid,
                                       'enabled_at': existing['enabled_at'] if existing else now, 'enabled': True}, now)
         if existing and schedule != {**existing, 'enabled': True}:
             raise ValueError('An existing offsite schedule cannot be retargeted')
-        check_control(cfg, schedule)
-        if SYNCHRONIZED.is_symlink() or not SYNCHRONIZED.is_file():
+        registered_schedule_control(cfg, schedule)
+        load_intent(cfg, schedule)
+        if not clock_synchronized():
             raise ValueError('Offsite clock not synchronized')
         if transport_config(cfg.state / REMOTE_CONFIG).get('kind') != TransportKind.SMB:
             raise ValueError('Only a registered SMB target can be scheduled')
@@ -366,8 +369,16 @@ def enable(cfg, *, label, repo_id, ssid, receipt, source_sha256, restored_sha256
 
 
 def disable(cfg):
-    with operator_lock(cfg) as schedule:
+    with operator_lock(cfg) as schedule, control_lock(cfg):
         if schedule and schedule['enabled']:
+            now = int(time.time())
+            try:
+                states = source_states(source_context(cfg, schedule), now)
+            except STATE_ERRORS:
+                # Broken intent must not strand the operator, nor be erased by disabling.
+                states = {}
+            if any(row['paused_until'] is not None or row['queued'] for row in states.values()):
+                raise ControlConflict('Clear scheduled source holds and requests before disabling offsite scheduling')
             durable_json(cfg.state / SCHEDULE, {**schedule, 'enabled': False})
 
 

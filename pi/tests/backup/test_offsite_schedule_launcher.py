@@ -37,6 +37,22 @@ class ScheduledLauncherTests(unittest.TestCase):
             self.assertIn('skip', result.stdout)
         self.assertFalse((host.records / 'snapshot.json').exists())
 
+    def test_source_control_is_root_only_but_takes_no_job_lock_or_snapshot(self):
+        host = self.host
+        host.hold(host.job_lock)
+        host.hold(host.legacy)
+        args = ('source-control', '--help')
+        denied = host.run_launcher(*args, root=False)
+        self.assertEqual((denied.returncode, denied.stderr), (1, 'Run offsite_backup.sh with sudo.\n'))
+        self.assertFalse((host.records / 'live.json').exists())
+        result = host.run_launcher(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        live = host.record('live')
+        self.assertEqual(live['argv'], list(args))
+        self.assertFalse(live['offsite_holders'])
+        self.assertFalse(live['fd9_open'])
+        self.assertFalse((host.records / 'snapshot.json').exists())
+
     def test_preflight_does_not_copy_and_both_paths_refuse_an_interrupted_deployment(self):
         host = self.host
         self.assertEqual(host.run_launcher('schedule-ready', STUB_EXIT='75').returncode, 75)

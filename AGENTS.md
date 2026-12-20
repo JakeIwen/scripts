@@ -49,7 +49,7 @@ compare it with this checkout. Deployed files may differ from the repository.
 | `pi/sync_scripts.sh` | Mac non-backup broad sync | `pi/backup_sync_client.py`, `pi/scripts/update_services.sh`, `pi/scripts/backup/backup_deploy_sync.py` |
 | `pi/scripts/backup/` | backup units, timers, cron and scoped deployers | the feature folder and `pi/backup_local_deploy.sh` |
 | `pi/scripts/backup/offsite_ready.sh` and `offsite_backup.sh scheduled --remote` | `vanpi-offsite-auto.service` from the opt-in timer | `pi/scripts/backup/offsite_schedule.py`; [operations](pi/docs/backup/OFFSITE_SCHEDULE.md) |
-| `pi/scripts/backup/offsite_backup.sh` (`pause` / `resume --remote`) | van-dashboard guarded backup controls and root CLI | `pi/scripts/backup/offsite_control.py`; revisions from `dashboard` |
+| `pi/scripts/backup/offsite_backup.sh` (`pause`, `resume`, `source-control` with `--remote`) | van-dashboard guarded backup controls and root CLI | `pi/scripts/backup/offsite_control.py`; target `controls` and independent scheduled `source_controls` revisions from `dashboard`. The scheduler honors `schedule-controls.json` under the control lock; Run Now waits for a new scheduled receipt, not a manual run. [Operator recovery](pi/docs/backup/OFFSITE_SCHEDULE.md#source-controls) |
 | `/usr/local/lib/vanpi-backup-deploy/recover` | independent root cron `/etc/cron.d/vanpi-backup-deploy` | `pi/backup_deploy_bootstrap.py` and `pi/scripts/backup/backup_bootstrap_*.py`; outside cohort rollback |
 | `pi/scripts/smart_watch.sh` | `vanpi-smart-watch.timer`; alerts on the `NTFY_WARNING_URL` topic | the script; see `pi/docs/monitoring/SMART.md` |
 | `pi/scripts/alias_media.sh` | Pi `am`/`an` functions and qBittorrent's completion command (`alias_media.sh new`) | thin wrapper; `pi/apps/media_organizer/alias_main.py` in the package release |
@@ -1863,6 +1863,10 @@ The active design is represented by:
   failures never abort backups, and malformed history is retained with a status error.
   `offsite_control.py` owns per-label durable remote holds and revision-bound source/repository
   plans (`offsite_backup.sh pause|resume --remote --label LABEL --revision REVISION`).
+  `source-control --remote` writes `schedule-controls.json`, one bounded record
+  of per-source holds and requests, independent of the frozen worker's control
+  schema. `offsite_schedule_state.py` compares the scheduled receipt for completion
+  and the attempt for one-time priority. Both revisions come from `source_controls`.
   Workers poll the hold through their existing cancellation path; saved PIDs are never signalled.
   Resume starts one transient guarded attempt, not a timer, schedule or local seed.
   `offsite_availability.py` reads bounded local Tailscale/route evidence for the dashboard;

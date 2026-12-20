@@ -8,9 +8,10 @@ import time
 
 from backup_locks import TIME_MACHINE
 from offsite_config import Config, SCHEMA
-from offsite_control import read_control
+from offsite_control import load_intent, read_control
 from offsite_repository import durable_json, private_directory
-from offsite_schedule_state import BACKOFF, ORDER, TICK, TM_LIMIT, WEEK, Reason, load_progress, load_schedule
+from offsite_schedule_state import INDEFINITE, BACKOFF, ORDER, TICK, TM_LIMIT, WEEK, Reason, active_hold
+from offsite_schedule_state import load_progress, load_schedule
 from protected_json import MISSING, read_protected_json
 
 UNIT = 'vanpi-offsite-auto'
@@ -21,7 +22,7 @@ NOTIFY_TIMEOUT = 20
 TIMER_PROPERTIES = ('LoadState', 'UnitFileState', 'ActiveState')
 STATIC_CODES = frozenset({'schedule-invalid', 'timer-without-opt-in', 'timer-inactive',
                           'service-failed', 'service-unknown', 'control-invalid',
-                          'progress-invalid', Reason.EXHAUSTED.value})
+                          'progress-invalid', 'source-intent-invalid', Reason.EXHAUSTED.value})
 STATE_ERRORS = (OSError, RuntimeError, ValueError)
 RETRY = (f'The timer wakes about a minute after the service becomes inactive. Network waits are checked '
          f'about once a minute; other skips can defer a full check up to {TICK // 60} minutes. '
@@ -60,14 +61,19 @@ def inspect(cfg, now, unit_properties):
     except STATE_ERRORS:
         return {'schedule-invalid': 'Offsite schedule opt-in is invalid or unreadable; check state and clock before retrying.'}, True
 
+    try:
+        intent = load_intent(cfg, schedule)
+    except STATE_ERRORS:
+        problems['source-intent-invalid'] = 'Offsite source controls are invalid or mismatched; repair them before retrying.'
+        intent = None
     timer = unit_properties(f'{UNIT}.timer', TIMER_PROPERTIES)
     if schedule is None or not schedule['enabled']:
         if timer_armed(timer):
-            return {'timer-without-opt-in': 'Offsite timer is armed without an enabled opt-in; '
-                    'disable the timer or restore the opt-in before retrying.'}, True
+            problems['timer-without-opt-in'] = ('Offsite timer is armed without an enabled opt-in; '
+                                               'disable the timer or restore the opt-in before retrying.')
         # Reconcile a prior mismatch only when the timer was actually observed.
         # The healthy old-host path never creates a ledger or state directory.
-        return {}, bool(timer)
+        return problems, bool(problems or timer)
 
     if (timer.get('LoadState'), timer.get('UnitFileState'), timer.get('ActiveState')) != ('loaded', 'enabled', 'active'):
         problems['timer-inactive'] = 'Cannot confirm the offsite timer is enabled and active; inspect it before retrying.'
@@ -92,7 +98,7 @@ def inspect(cfg, now, unit_properties):
     except STATE_ERRORS:
         problems['progress-invalid'] = 'Offsite schedule progress is invalid, unreadable or ahead of the clock; check state and clock before retrying.'
     else:
-        problems.update(source_problems(schedule, progress, now, paused=paused))
+        problems.update(source_problems(schedule, progress, now, paused=paused, intent=intent))
         if problems and not paused:
             add_retry_context(problems, progress, now)
     if paused and problems:
@@ -100,14 +106,20 @@ def inspect(cfg, now, unit_properties):
     return problems, True
 
 
-def source_problems(schedule, progress, now, *, paused):
+def source_problems(schedule, progress, now, *, paused, intent=None):
     problems = {}
     for name, row in progress['sources'].items():
         if name == TIME_MACHINE and row['tm_deadlines'] == TM_LIMIT:
             problems[Reason.EXHAUSTED.value] = (f'Time Machine reached {TM_LIMIT} scheduled run deadlines; '
                                                 'an explicit admin reset is required before another scheduled attempt.')
         last = row['last_ok'] if row['last_ok'] is not None else schedule['enabled_at']
-        if not paused and now - last > STALE_SECONDS:
+        if now - last <= STALE_SECONDS:
+            continue
+        hold = active_hold(intent['sources'][name], now) if intent else None
+        if hold == INDEFINITE:
+            problems[f'held-{name}'] = (f'Offsite {name} remains paused indefinitely and has no verified '
+                                        'scheduled backup in more than 8 days; resume its schedule when ready.')
+        elif hold is None and not paused:
             message = f'Offsite {name} is overdue: no verified scheduled backup in more than 8 days.'
             if name == TIME_MACHINE:
                 message += (f' The backup image must close naturally; a started attempt reserves this source for '
@@ -164,7 +176,7 @@ def alert(cfg, problems, notify, now):
     path = cfg.state / ALERT_FILE
     if not problems and not (path.exists() or path.is_symlink()):
         return
-    allowed = STATIC_CODES | {f'stale-{name}' for name in ORDER}
+    allowed = STATIC_CODES | {f'{prefix}-{name}' for prefix in ('stale', 'held') for name in ORDER}
     keys = problems.keys() & allowed
     with alert_directory(cfg) as locked:
         if not locked:

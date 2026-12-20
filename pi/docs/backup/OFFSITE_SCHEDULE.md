@@ -12,6 +12,76 @@ remain available. The consumer registry's on-demand description predates the
 optional timer; the timer uses the same `pi.offsite_backup` consumer, never an
 exemption. The native REST receiver is not a scheduled target.
 
+## Source controls
+
+In **Backups → Offsite NAS**, each source has its own controls for the
+registered remote schedule. They do not control a local seed or a restore.
+
+- **Run Now** clears that source's hold and requests a backup at the next
+  eligible opportunity. It skips the weekly wait, including a successful
+  Time Machine capture's weekly reservation, **not** the crash reservation,
+  deadline gap, suspension, global retry floor or any admission check below.
+  It never interrupts a peer or starts a second upload. Eligible Time Machine
+  comes first, then requests awaiting their first attempt, then the normal
+  rotation. Repeated requests coalesce until the scheduled worker saves a new
+  verified receipt. After the first attempt, an unfulfilled request stays due
+  but follows ordinary retry ordering so a broken source can't starve peers.
+  `not_before` is a lower bound; the timer, other jobs or network can add time.
+- **Pause** cancels that source's pending request, holds future remote backups
+  of that source and asks a running single-source upload to stop cooperatively.
+  Use the arrow for a duration (requires a synchronized clock). Otherwise the
+  hold lasts until cleared. A multi-source plan cannot be stopped one source
+  at a time: use the separate target-wide pause for that plan. A clean source
+  pause restores the previous failure count and sets a one-minute retry floor.
+  An older worker already running at upgrade uses its own ordinary pause
+  backoff of 30 minutes to four hours instead.
+- **Resume schedule** or **Cancel request** returns the source to normal timing.
+  Neither clears the target-wide hold. Target Resume cannot launch a selection
+  that contains a held source. It runs the last plan, not the scheduler.
+
+The schedule has one bounded, private `schedule-controls.json` in the offsite
+state directory, not a growing queue. It holds four records and their shared
+revision. A request names the scheduled receipt at request time (or `none`);
+only while it still matches is work pending. The dashboard reads the effective
+state, not this file. The watchdog distinguishes a deliberate indefinite hold
+from a stale backup and flags invalid state.
+
+### Operator recovery
+
+After a dashboard rollback, source holds and requests still apply. On the Pi,
+read `source_controls` from `dashboard` again **before each change**. Check
+`label` and `plan`. To clear one source's hold or request, set `label`,
+`control_revision` and `revision` from that object, and `source` to `exfat512`,
+`borg`, `time-machine` or `movingparts`:
+
+```sh
+backup=/home/pi/scripts/backup/offsite_backup.sh
+sudo "$backup" dashboard | jq .source_controls
+sudo "$backup" source-control --remote --label "$label" \
+  --revision "$control_revision" --source-revision "$revision" \
+  --source "$source" --action resume
+```
+
+For an early backup use `--action run-now` instead. For a hold use `--action
+pause --minutes indefinite` or replace `indefinite` with 15, 30, 60, 240, 720,
+1440 or 10080. Check the export again after any uncertain response; do not
+replay the command automatically.
+
+If the enabled schedule has no `source_controls`, check the watchdog, clock,
+registration, control and progress records before attempting a change. Stop
+automatic starts and wait for both job locks to be idle before recovery. Keep
+a private copy of the affected records. Restore only a known-good matching
+record with its original root ownership and mode 0600, after reconciling holds
+and requests with the operator. If no good copy exists, leave scheduling off
+unless the operator explicitly approves discarding all four source requests
+and holds. For that reset, keep the timer off, quiesce manual starts, verify
+registration and the disabled schedule, and hold `operator_lock(cfg)` then
+`control_lock(cfg)`. Archive the original private record off the SD card,
+then move only the verified regular `schedule-controls.json` out of service.
+An absent file means empty intent. Preserve the target-wide control, history
+and progress ledger. Verify the four empty rows after opt-in, restore any
+required holds and only then restart the timer. Never reset to force admission.
+
 ## What permits a transfer
 
 - Require a synchronized Pi clock, ignition off, no deployment fence or manual
@@ -131,7 +201,7 @@ after a network interruption or ignition stop; harmless cleanup notes do not
 change the result.
 These classifications never decide whether a paused payload can resume.
 
-Time Machine is the priority source and goes first when due. Among the other
+Time Machine goes first when eligible. Within each priority group of other
 sources, the next eligible tick prefers the uniquely most recently attempted
 source if it is due and has either stalled (`no-progress`) with one or two
 failures, or had no more than two consecutive network refusals for that source.
@@ -227,9 +297,13 @@ in memory, not command arguments, transcripts or shell history:
   and the exact SSID of a known unmetered hotspot independently. Do not use the
   current connection as a default. The required `ssid` field is retained for
   rollback; it does not gate current admission. Never print `schedule.json`.
-- `offsite_schedule.disable(cfg)` after stopping the units above disables
-  strict policy for manual backups and preserves progress. An invalid opt-in
-  fails closed; investigate it rather than deleting state to force a run.
+- Before `offsite_schedule.disable(cfg)`, stop the timer, wait for the service
+  to be inactive and [clear each outstanding request and hold](#operator-recovery).
+  Disable refuses outstanding, controllable source intent. If the opt-in itself
+  is valid but its control data can't be read or reconciled, disabling is still
+  possible. It preserves progress and source intent, and removes the schedule's
+  strict network policy for manual backups. It does not bypass source holds or
+  invalid source intent. Resolve broken state before enabling again.
 - `offsite_schedule.reset_tm_deadlines(cfg)` after stopping the units clears
   only the exhausted deadline count. Use it after resolving the cause. It
   does not clear a hold or change the retry floor.
@@ -241,8 +315,12 @@ and the service journal, not just the enable symlink. `offsite_backup.sh
 schedule-ready` checks eligibility without a NAS transfer (0 ready, 75 normal
 skip; unexpected errors are not normal skips).
 
-For rollback, stop both units as above, confirm no writer, disable the private
-opt-in and use a reviewed guarded predecessor deployment. An older manifest
+For rollback, revert the dashboard first. Stop the timer and wait for idle,
+reconcile and clear source controls, then disable the private opt-in as above.
+Never downgrade over unresolved intent: older workers ignore source holds.
+Let the current watchdog reconcile its alert ledger first: an older watchdog
+cannot read `held-<source>` or `source-intent-invalid` alert keys.
+Use a reviewed guarded predecessor deployment. An older manifest
 may leave the disabled units behind. Before removing them, verify that the
 regular files in `/etc/systemd/system/` named `vanpi-offsite-auto.service` and
 `vanpi-offsite-auto.timer` still match the installed revision and have no other

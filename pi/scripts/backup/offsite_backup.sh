@@ -11,7 +11,7 @@ umask 077
 refuse() { printf '%s\n' "$1" >&2; exit 1; }
 require_root() { (( EUID == 0 )) || refuse 'Run offsite_backup.sh with sudo.'; }
 case "${1:-}" in
-  dashboard|rates|pause|resume|configure-smb|schedule-ready|schedule-condition) require_root ;;
+  dashboard|rates|pause|resume|source-control|configure-smb|schedule-ready|schedule-condition) require_root ;;
   scheduled) [[ $# == 2 && $2 == --remote ]] || refuse 'Usage: offsite_backup.sh scheduled --remote' ;;
 esac
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -74,7 +74,7 @@ remote_command() { # 0 when the command reaches a remote target; only such a run
 }
 
 case "${1:-}" in
-  status|dashboard|rates|pause|resume|configure-smb|-h|--help) ;;
+  status|dashboard|rates|pause|resume|source-control|configure-smb|-h|--help) ;;
   prepare-disk)
     require_root
     acquire_job_lock || refuse 'Another backup or maintenance job is active.'
