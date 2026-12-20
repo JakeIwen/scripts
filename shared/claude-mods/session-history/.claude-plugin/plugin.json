@@ -1,0 +1,14 @@
+{
+  "name": "session-history",
+  "version": "0.1.0",
+  "description": "Limit prompt recall to this session and its handoff parents",
+  "author": { "name": "Scripts contributors" },
+  "userConfig": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Session history",
+      "description": "Use session-scoped Up and Down instead of native history",
+      "default": true
+    }
+  }
+}

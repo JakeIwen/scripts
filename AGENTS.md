@@ -1061,6 +1061,11 @@ compare it with this checkout. Deployed files may differ from the repository.
   then the Mac, in `~/.local/share/codexclean/` with a launcher at
   `~/.local/bin/codexclean`. The installed copies don't follow the checkout:
   re-run the deploy after editing any of those modules.
+- `shared/claude-mods/session-history/` limits Claude Code prompt recall (Up,
+  Down, Ctrl+P and Ctrl+N) to this session and its `+ho` parents. Its README
+  covers the draft and paste limits, native search and rollback. Loaded from
+  the Mac checkout and from the Pi copy installed by `zsh
+  shared/claude-mods/deploy_pi.zsh session-history`, as for clean-output.
 - `shared/claude-mods/term-highlight/` is a Claude Code mod that bolds the first
   mention of each term a reply's **Terms** block defines, by rewriting the
   `AssistantMessage` markdown before the engine draws it (the stored reply is
