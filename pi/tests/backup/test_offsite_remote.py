@@ -73,12 +73,28 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         self.enterContext(patch.dict(os.environ, fixture.env))
         self.commands = GuardCommands(fixture)
         self.repo = RemoteRepository(fixture.cfg, self.commands, fixture.label)
-        schedule = dict(schema=1, label=fixture.label, enabled=True, enabled_at=int(time.time()),
+        self.setup_epoch = int(time.time())
+        # This opt-in predates the transfer; a small backwards clock correction
+        # during VM startup should not turn the synthetic record into a future one.
+        schedule = dict(schema=1, label=fixture.label, enabled=True, enabled_at=self.setup_epoch - 60,
                         repo_id=records(fixture.cfg)['repos'][fixture.label]['repo_id'], ssid=PIN)
         durable_json(fixture.cfg.state / SCHEDULE, schedule)
         self.repo.require_unlimited(schedule)
         self.capture = self.enterContext(patch('offsite_remote._write_diagnostics', side_effect=self.capture_diagnostics))
         self.lines = []
+
+    def test_existing_schedule_survives_small_wall_clock_correction_during_verify(self):
+        run = self.commands.run
+        corrected = SimpleNamespace(time=lambda: self.setup_epoch - 1)
+
+        def adjust_clock(name, *args, **kwargs):
+            if name == 'restic':
+                self.enterContext(patch('offsite_schedule_state.time', corrected))
+            return run(name, *args, **kwargs)
+
+        with patch.object(self.commands, 'run', side_effect=adjust_clock):
+            self.repo.verify()
+        self.assertTrue(self.repo.verified)
 
     def time_out(self, *steps, stop=False):
         failures = list(steps)
