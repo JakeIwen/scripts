@@ -188,7 +188,28 @@ class AddAgentTests(DeferredHarness):
         self.assertFalse((self.fake / "claude-calls").exists())
         self.assertEqual(WarningTopic.received, [])
 
+    def test_python_walrus_in_ready_survives_listing_and_both_runs(self):
+        ready = ("/usr/bin/python3 -c 'from pathlib import Path; "
+                 "raise SystemExit(not (ready:=Path(\"go\").exists()))'")
+        job = self.add_agent("--ready", ready)
+        self.assertEqual(self.listed(job)["ready"], ready)
+
+        self.deferred("run-due")
+        record = self.listed(job)
+        self.assertEqual((record["not_ready_checks"], record["attempts"]), (1, 0),
+                         (job / "last.log").read_text())
+        self.assertFalse((self.fake / "claude-calls").exists())
+        self.assertEqual(WarningTopic.received, [])
+
+        (self.work / "go").touch()
+        self.deferred("run-due")
+        self.assertFalse(job.exists())
+        self.assertEqual((self.fake / "claude-calls").read_text().splitlines(), ["x"])
+        self.assertEqual(WarningTopic.paths, ["/agent"])
+
     def test_ready_job_runs_claude_in_cwd_and_reports_with_resume_line(self):
+        self.work = self.work / "queue:=資料"
+        self.work.mkdir()
         job = self.add_agent("--ready", "true", "--model", "sonnet", "--effort", "high")
         self.deferred("run-due")
         self.assertFalse(job.exists())

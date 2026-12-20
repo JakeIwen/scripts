@@ -312,10 +312,11 @@ stage_agent_job() {  # DUE NAME PROMPT [DESCRIPTION], with cmd_add_agent's setti
     /usr/bin/install -m 600 -- $3 $stage/prompt.txt
     files+=(--file $stage/prompt.txt)
   fi
-  print -rl -- "agent_name=${(q)2}" "agent_host=${(q)host}" "agent_cwd=${(q)cwd}" "agent_model=${(q)model}" \
-    "agent_effort=${(q)effort}" "agent_ready=${(q)ready}" "agent_topic_var=${(q)topic_var}" \
-    "agent_notifier=${(q)notifier}" "agent_secrets=${(q)secrets}" "agent_notify=${(q)agent_notify}" \
-    "agent_pi_prompt=${(q)pi_prompt}" "agent_run_timeout=${(q)run_timeout}" > $stage/agent.env
+  # $'...' keeps each setting on one line and prevents zsh's =command lookup after a colon (e.g. Python :=).
+  print -rl -- "agent_name=${(qqqq)2}" "agent_host=${(qqqq)host}" "agent_cwd=${(qqqq)cwd}" "agent_model=${(qqqq)model}" \
+    "agent_effort=${(qqqq)effort}" "agent_ready=${(qqqq)ready}" "agent_topic_var=${(qqqq)topic_var}" \
+    "agent_notifier=${(qqqq)notifier}" "agent_secrets=${(qqqq)secrets}" "agent_notify=${(qqqq)agent_notify}" \
+    "agent_pi_prompt=${(qqqq)pi_prompt}" "agent_run_timeout=${(qqqq)run_timeout}" > $stage/agent.env
   (cmd_add $add_opts $files --file $stage/agent.env $1 $2 $stage/run \
     "${4:-agent follow-up: $2}") || rc=$?
   [[ -n $stage && $stage == */deferred-agent.* ]] && /bin/rm -rf -- $stage
