@@ -207,8 +207,11 @@ from exact label <label>`). The forms:
   fatal message), or in a plain line other than restic's normal restore and init
   headers, which end with a caller-supplied path. Only the ending counts, so a file
   name holding those words elsewhere in the text sets none; with both, the I/O error
-  is named. Lines are split at LF only, as on the wire. Exit 11 on a remote stays
-  `restic:repository-locked`;
+  is named. Lines are split at LF only, as on the wire. The category is a hint read
+  from restic's wording, not proof of the errno: a restore target whose name contains
+  a line break followed by text ending in one of those phrases sets it on an unrelated
+  failure, and so does a diagnostic line whose own path ends in one. Exit 11 on a
+  remote stays `restic:repository-locked`;
 - any other failed command (mount helper, `smbstatus`, ntfy sender): `<name> exited <rc>`;
 - a filesystem error: `<ErrorClass>: <strerror>` (or the errno name), never its file names;
 - admission refusals, stops and pauses: their fixed text, byte for byte, which the
