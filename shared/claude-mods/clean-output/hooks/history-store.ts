@@ -6,6 +6,10 @@ import type { EngineInterface, SessionMessage } from 'claude-code'
 import type { PromptRecord } from '../types'
 import { keptCount, slimRow, type HistoryChunk } from './compaction-history'
 
+const TIME_WIDTH = 15
+export const CHUNK_NAME = new RegExp(`^\\d{${TIME_WIDTH}}\\.json$`)
+export const historyRoot = (configDir: string) => `${configDir}/clean-output/history`
+
 export async function configDirs($: EngineInterface) {
   const home = await $.env.get('HOME')
   const standardDir = home === undefined ? undefined : `${home}/.claude`
@@ -14,7 +18,7 @@ export async function configDirs($: EngineInterface) {
 
 async function historyDir($: EngineInterface, id?: string): Promise<string | undefined> {
   const { configDir } = await configDirs($)
-  return configDir === undefined ? undefined : `${configDir}/clean-output/history/${id ?? await $.session.id()}`
+  return configDir === undefined ? undefined : `${historyRoot(configDir)}/${id ?? await $.session.id()}`
 }
 
 /** Saves the rows the compaction from `before` to `after` ran over. */
@@ -29,7 +33,7 @@ export async function saveCompaction(
   if (dir === undefined || kept === before.length) return
   const chunk: HistoryChunk = { rows: before.map(slimRow), kept, records: [...records] }
   // Zero-padded time, so the names sort in the order the compactions ran.
-  const name = String(await $.clock.now()).padStart(15, '0')
+  const name = String(await $.clock.now()).padStart(TIME_WIDTH, '0')
   await $.fs.write(`${dir}/${name}.json`, JSON.stringify(chunk))
 }
 

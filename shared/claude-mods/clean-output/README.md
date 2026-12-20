@@ -81,7 +81,12 @@ the mod saves the rows it ran over (text and one-line tool inputs, no tool
 output) to `~/.claude/clean-output/history/<session id>/`, one file per
 compaction, and `/clean` shows them before the live transcript, so a resumed
 session keeps them too. Compactions from before the mod saved them, and a
-subagent's own, are not covered.
+subagent's own, are not covered. `CLAUDE_CONFIG_DIR` overrides `~/.claude`.
+At session start, at most once per 24 hours across sessions, the mod removes
+folders whose newest compaction file is over 30 days old. It then removes
+whole sessions, oldest first, until at most 64 MiB of chunks remain. It
+never removes the starting session's folder, so that folder alone can exceed
+the target. Pruning runs in the background and leaves transcripts untouched.
 
 The mod records each prompt's origin as it is submitted, so grouping is exact
 from the time it loaded. Older prompts fall back to text markers (task
@@ -105,8 +110,9 @@ with `/reload-plugins`.
 filter is `{ name, apply(parts, opts) }` over `Part` values
 (`{ kind: 'text' | 'tool' | 'divider', text }`). Append one to the array; the
 pane picks it up on the next `/reload-plugins`. The engine-side files are
-`register.tsx`, `history-store.ts`, `handoff-store.ts` (links and origins) and
-`handoff-parent.ts` (combined views). `codexclean` (below) reuses the pure
+`register.tsx`, `history-store.ts` and `history-prune.ts` (compactions),
+`handoff-store.ts` (links and origins) and `handoff-parent.ts` (combined views).
+`codexclean` (below) reuses the pure
 view modules for Codex sessions:
 
 - `clean.ts`: options, parts and filters.

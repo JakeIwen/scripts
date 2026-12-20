@@ -1054,8 +1054,10 @@ compare it with this checkout. Deployed files may differ from the repository.
   clean-output` installs over `vanpi` in
   `~/.local/share/claude-mods/clean-output/` (both through `settings.json`
   `env.CLAUDE_CODE_PLUGIN_DIRS`), so re-run it after any change to the mod;
-  the mod's own `deploy_pi.zsh` calls it. Its engine-free modules (`hooks/*.ts` except
-  `register.tsx`) also make `codexclean`, the same view of a Codex session:
+  the mod's own `deploy_pi.zsh` calls it. `hooks/history-store.ts` owns the
+  compaction files; `hooks/history-prune.ts` bounds them at session start
+  (30 days, 64 MiB, preserving the current session). Its engine-free view
+  modules (`codex/build.mjs` lists them) also make `codexclean`, the same view of a Codex session:
   `codex/build.mjs` strips their types (Node >= 22.13) into plain modules that
   run on the Pi's Node 20, and `zsh codex/deploy.zsh` installs them on the Pi,
   then the Mac, in `~/.local/share/codexclean/` with a launcher at

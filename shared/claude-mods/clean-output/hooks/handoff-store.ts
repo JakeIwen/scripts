@@ -9,7 +9,7 @@ const MAX_SESSIONS = 25
 const MAX_BYTES = 1024 * 1024
 const STORE_KEY = 'handoff-sessions'
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const sessionId = (value: unknown): string | undefined =>
+export const sessionId = (value: unknown): string | undefined =>
   typeof value === 'string' && ID.test(value) ? value.toLowerCase() : undefined
 
 type Entry = { id: string; from?: string; records: PromptRecord[] }

@@ -9,6 +9,7 @@ import { NO_WINDOW, drawable, lastTurnKey, newestTarget, sectionKey, viewText, w
 import { withHistory } from './compaction-history'
 import { handoffExchanges } from './handoff-parent'
 import { MAX_PROMPTS, handoffPrompt, rememberPrompt } from './handoff-store'
+import { pruneHistory } from './history-prune'
 import { loadHistory, saveCompaction } from './history-store'
 import { TYPED_KINDS, promptHead } from './prompt-kinds'
 import { turnEndings } from './turn-endings'
@@ -154,7 +155,9 @@ function onCommand(on: On): void {
       // Typed mid-turn it opens at once instead of queueing behind the turn.
       immediate: true,
     })
-    return next(e)
+    const started = await next(e)
+    void pruneHistory($).catch(() => undefined)
+    return started
   })
 
   // Remember where each prompt came from, so the views can tell the person's
