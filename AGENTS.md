@@ -1839,8 +1839,9 @@ The active design is represented by:
   `offsite_repository.py` verifies local mounts/IDs and adds cross-uid SMB access
   (directories at least 0777, files 0666) after non-interrupted local writes,
   and its `persisted_cause` is the only builder of stored or sent failure text
-  (a fixed form per error kind, never restic output or file names; OFFSITE.md
-  "Failure causes"); `offsite_prepare.py` guards erasure; `offsite_samba.py` owns the Time Machine
+  (a fixed form per error kind: no raw command output and no file names found
+  during a backup, though configured roots, mount points, labels and registry
+  paths can appear; OFFSITE.md "Failure causes"); `offsite_prepare.py` guards erasure; `offsite_samba.py` owns the Time Machine
   capture gate; `offsite_run.py`
   writes status/processed-versus-packed byte metrics; `offsite_mounts.sh` reuses
   label helpers. `offsite_remote.py` owns known-ID REST auth and fresh

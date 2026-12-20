@@ -192,15 +192,23 @@ and real errors; notification failures also appear in status/journal.
 Every failure text that is stored or sent (`cause`, `last_result`, source outcomes,
 `history.json`, `cleanup_errors`, `cleanup_notes`, `notification_error`,
 `history_error`, check and restore-test evidence, the ntfy body) is a fixed form per
-kind of error, built by `offsite_repository.persisted_cause`. restic's output names
-source files (status `current_files`, error `item` and message) and Python filesystem
-errors name files, so neither is ever stored, and nothing is shortened verbatim:
+kind of error, built by `offsite_repository.persisted_cause`. No command's raw output
+(restic's status `current_files`, error `item` and message, `findmnt`, `smbstatus`)
+and no file name discovered during a backup (a Python filesystem error's file names)
+reaches those texts, and nothing is shortened verbatim. Fixed-form texts can name
+configured operational names: source roots, mount points, labels, registry and
+record paths, and helper binary paths (for example `<mount point> is not mounted
+from exact label <label>`). The forms:
 
 - a failed restic command: `restic exited <rc>`, plus `: input-output-error` or
-  `: no-space` when restic reported that errno (a JSON error event's `error.message`
-  or a plain line ending with `: input/output error` or `: no space left on device`,
-  any letter case; file names holding those words do not count; with both, the I/O
-  error is named). Exit 11 on a remote stays `restic:repository-locked`;
+  `: no-space` when restic reported that errno: a text ending with `: input/output
+  error` or `: no space left on device`, any letter case, in a JSON error event's
+  `error.message`, in a line of a JSON `exit_error` event's `message` (restic's final
+  fatal message), or in a plain line other than restic's normal restore and init
+  headers, which end with a caller-supplied path. Only the ending counts, so a file
+  name holding those words elsewhere in the text sets none; with both, the I/O error
+  is named. Lines are split at LF only, as on the wire. Exit 11 on a remote stays
+  `restic:repository-locked`;
 - any other failed command (mount helper, `smbstatus`, ntfy sender): `<name> exited <rc>`;
 - a filesystem error: `<ErrorClass>: <strerror>` (or the errno name), never its file names;
 - admission refusals, stops and pauses: their fixed text, byte for byte, which the
@@ -210,10 +218,11 @@ errors name files, so neither is ever stored, and nothing is shortened verbatim:
   `<ErrorClass>: detail withheld (too long)`. A label (`bigboi: …`) counts toward the
   limit; a labelled text over it becomes `<label>: detail withheld (too long)`.
 
-Raw restic diagnostics remain only in a manual run's journal: it prints restic's plain
-lines and JSON error events as they arrive, redacted for secrets only. Scheduled runs
-print none. In memory, a streamed restic command keeps a 64 KiB tail of its non-JSON
-lines for diagnostics; restic's JSON messages are never retained.
+Outside that guarantee: a manual run's journal and stderr. It prints restic's plain
+lines and JSON error events as they arrive, redacted for secrets only, and CLI errors
+print their in-memory message. Scheduled runs print no restic lines. In memory, a
+streamed restic command keeps a 64 KiB tail of its non-JSON lines for diagnostics;
+restic's JSON messages are never retained.
 
 ### Dashboard data
 

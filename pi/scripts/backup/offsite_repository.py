@@ -1,4 +1,9 @@
 """Bounded subprocess supervision and local repository trust boundary."""
+# codeshape: allow-size this file is a member of the frozen per-run code closure
+# (offsite_config's closure set, the installer cohort); persisted_cause sits beside
+# the exception classes it dispatches on, and the stream reader needs the failure
+# category helpers, so a split is circular or changes the closure and the installer
+# cohort. Splitting the subprocess supervisor out is a separate refactor.
 from contextlib import contextmanager
 import errno
 from functools import lru_cache, partial
@@ -149,34 +154,65 @@ class CommandFailed(RuntimeError):
 FAILURE_CATEGORIES = (('input-output-error', ': input/output error'),
                       ('no-space', ': no space left on device'))
 WITHHELD = 'detail withheld (too long)'
+# parse_line's value for a line that is not JSON, told apart from JSON `null`.
+NOT_JSON = object()
+# restic 0.19.1's normal (stdout) lines that end with a caller-supplied path, at the
+# default verbosity of the commands run here without --json: restore's headers
+# (cmd/restic/cmd_restore.go:246,262, with data.Snapshot's String) and init's
+# (cmd/restic/cmd_init.go:90). Its diagnostics go to stderr, which shares the pipe,
+# and some have no fixed form (check's bare errors, cmd_check.go:321,325,400; the
+# exit message of a non-fatal error, main.go:213), so every other plain line is
+# examined as a diagnostic. With --json restic prints none of these (verbosity 0).
+NORMAL_OUTPUT = re.compile(r'restoring snapshot [0-9a-f]{8} of \[.*\] at .* to .*'
+                           r'|verifying files in .*'
+                           r'|created restic repository [0-9a-f]{10} at .*')
 
 
 def parse_line(text):
-    """The one parse of a command output line: its JSON value, or None when it is not JSON."""
+    """The one parse of a command output line: its JSON value, or NOT_JSON."""
     try:
         return json.loads(text)
     except ValueError:
-        return None
+        return NOT_JSON
+
+
+def output_lines(text):
+    """A command's lines as they were on the wire: split at LF only.
+
+    str.splitlines would also split at characters such as U+2028 or U+0085, which
+    can occur inside a file name and would cut a JSON message in two.
+    """
+    return text.split('\n')
+
+
+def errno_category(text):
+    text = text.strip().lower()
+    return next((category for category, suffix in FAILURE_CATEGORIES if text.endswith(suffix)), None)
 
 
 def line_category(text, event):
     """The failure category a line reports, examining only error text, never paths or progress.
 
-    A JSON object with a message_type yields one only as an `error` event, from
-    its error.message (never its item); any other JSON value yields none; a
-    non-JSON line is examined whole.
+    A JSON `error` event is examined by its error.message (never its item); a
+    JSON `exit_error` (restic's final fatal message, main.go:136-150) line by line
+    of its message, as restic prints it without --json; any other JSON value
+    yields none. A non-JSON line is examined whole unless it is one of restic's
+    normal output lines (NORMAL_OUTPUT).
     """
-    if event is None:
-        examined = text
-    elif isinstance(event, dict) and event.get('message_type') == 'error':
-        error = event.get('error')
-        examined = error.get('message') if isinstance(error, dict) else None
-        if not isinstance(examined, str):
-            return None
-    else:
+    if event is NOT_JSON:
+        return None if NORMAL_OUTPUT.fullmatch(text) else errno_category(text)
+    if not isinstance(event, dict):
         return None
-    examined = examined.strip().lower()
-    return next((category for category, suffix in FAILURE_CATEGORIES if examined.endswith(suffix)), None)
+    if event.get('message_type') == 'error':
+        error = event.get('error')
+        message = error.get('message') if isinstance(error, dict) else None
+        return errno_category(message) if isinstance(message, str) else None
+    if event.get('message_type') == 'exit_error':
+        message = event.get('message')
+        if not isinstance(message, str):
+            return None
+        return first_category({errno_category(part) for part in output_lines(message)})
+    return None
 
 
 def first_category(categories):
@@ -411,7 +447,7 @@ class Commands:
                                  name=name, returncode=rc)
         if not streamed:
             # A streamed command's lines were classified as they arrived.
-            categories = {line_category(text, parse_line(text)) for text in output.splitlines()}
+            categories = {line_category(text, parse_line(text)) for text in output_lines(output)}
         category = first_category(categories)
         message = f'restic exited {rc}' + (f': {category}' if category else '')
         return CommandFailed(message, output, name=name, returncode=rc, category=category)
@@ -521,12 +557,13 @@ class Commands:
 
     @staticmethod
     def _streamed(text, line, output, categories):
-        """Hand one streamed line to its consumer; keep only path-free diagnostics.
+        """Hand one streamed line to its consumer; never retain a JSON message.
 
         The line is parsed once, here. restic's JSON messages (status lines with
-        current_files, error events with item) are never retained; an error event
-        or a non-JSON line contributes only its category. The retained tail is
-        in-memory diagnostics for CommandFailed.output and is never persisted.
+        current_files, error events with item) are never retained; an error or
+        exit_error event or a non-JSON line contributes only its category. The
+        retained tail of other lines is in-memory diagnostics for
+        CommandFailed.output and is never persisted.
         """
         body = text[:-1] if text.endswith('\n') else text
         event = parse_line(body)
@@ -677,7 +714,8 @@ class LocalRepository:
             raise RuntimeError(f'Ambiguous device for {label}')
         source = self.commands.run('findmnt', '-rn', '-M', target, '-o', 'SOURCE', cleanup=cleanup).strip()
         if source != device:
-            raise RuntimeError(f'{target} is not mounted from exact label {label}: {source}')
+            # findmnt's SOURCE can name a bind-mounted subdirectory or a share: never in the message.
+            raise RuntimeError(f'{target} is not mounted from exact label {label}')
         targets = self.commands.run('findmnt', '-rn', '-S', device, '-o', 'TARGET', cleanup=cleanup).strip()
         if targets != str(target):
             raise RuntimeError(f'{label} has unexpected or duplicate mounts')

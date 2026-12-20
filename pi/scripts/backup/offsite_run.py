@@ -9,7 +9,8 @@ from backup_locks import LockBusy, LockClass
 from offsite_config import BORG_REPOSITORY_LOCK, BORG_SOURCE, HOST, INCOMPLETE_TAG, Result, SCHEMA
 from offsite_config import StatusRecord, TargetKind
 from offsite_dashboard import rate_sampler, record_outcome
-from offsite_repository import Interrupted, RepositoryLocked, durable_json, persisted_cause, private_directory
+from offsite_repository import NOT_JSON, Interrupted, RepositoryLocked, durable_json, persisted_cause
+from offsite_repository import private_directory
 from offsite_samba import quiesced
 
 
@@ -53,7 +54,7 @@ class Backup:
 
     def progress(self, text, event):
         # The reader parsed the raw line (redaction could corrupt JSON); print only redacted text.
-        if event is None:
+        if event is NOT_JSON:
             if self.schedule_guard is None:
                 print(self.repo.redact(text), flush=True)
             return

@@ -259,11 +259,25 @@ class OffsiteTests(unittest.TestCase):
 
     def test_source_mount_mismatch_refuses_copy(self):
         self.ready()
-        self.f.state['mounts'][str(self.f.cfg.mount_root / 'bigboi')] = str(self.f.device)
+        # findmnt names a bind-mounted subdirectory as `<device>[<path>]`; that path is never published.
+        secret = 'zq-private-bind'
+        target = self.f.cfg.mount_root / 'bigboi'
+        self.f.state['mounts'][str(target)] = f'{self.f.root / "bigboi"}[/private/{secret}]'
         self.f.save()
         result = self.f.run('backup', '--label', self.f.label, '--only', 'borg')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('not mounted from exact label', result.stdout)
+        cause = f'{target} is not mounted from exact label bigboi'
+        state = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(state['sources']['borg']['cause'], cause)
+        saved = (self.f.cfg.state / 'status.json').read_text()
+        self.assertEqual(json.loads(saved)['last_result']['cause'], cause)
+        history = (self.f.cfg.state / 'history.json').read_text()
+        self.assertEqual(json.loads(history)[self.f.label]['borg']['latest']['cause'], cause)
+        notifications = [row for row in self.f.calls() if row[0] == 'notify']
+        self.assertTrue(notifications)
+        self.assertIn(cause, notifications[-1][2])
+        for text in (result.stdout, saved, history, json.dumps(notifications)):
+            self.assertNotIn(secret, text)
         self.assertFalse(any(row[0] == 'restic' and 'backup' in row for row in self.f.calls()))
 
     def test_missing_source_does_not_become_an_empty_successful_snapshot(self):

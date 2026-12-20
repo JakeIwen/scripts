@@ -22,8 +22,8 @@ from backup_locks import LockBusy, LockClass
 from offsite_config import MAX_CAUSE
 from offsite_locks import BUSY_CAUSES
 from offsite_remote import ADMISSION_REFUSAL
-from offsite_repository import (CommandFailed, Commands, Interrupted, LocalRepository, RepositoryLocked,
-                                line_category, parse_line, persisted_cause)
+from offsite_repository import (NOT_JSON, CommandFailed, Commands, Interrupted, LocalRepository,
+                                RepositoryLocked, line_category, parse_line, persisted_cause)
 from offsite_run import Backup
 import offsite_schedule as schedule
 import offsite_schedule_state as state
@@ -35,6 +35,7 @@ RESTIC = os.environ.get('OFFSITE_RESTIC')
 # Prints CAUSE_LINES (a JSON list), then CAUSE_TAIL without a newline, then exits CAUSE_EXIT.
 SCRIPTED_CHILD = '''
 import json, os, sys
+sys.stdout.reconfigure(encoding='utf-8')  # cases write raw non-ASCII file names
 out = sys.stdout
 for text in json.loads(os.environ.get('CAUSE_LINES', '[]')):
     out.write(text + '\\n')
@@ -61,6 +62,16 @@ def status_line(name):
 def error_event(name, errno_text):
     return json.dumps({'message_type': 'error', 'error': {'message': f'read {private(name)}: {errno_text}'},
                        'during': 'archival', 'item': private(name)})
+
+
+def exit_error(message, code=1):
+    # restic 0.19.1's final message with --json (cmd/restic/main.go:136-150), on stderr.
+    return json.dumps({'message_type': 'exit_error', 'code': code, 'message': message})
+
+
+def restore_header(target):
+    # restic 0.19.1's restore header (cmd/restic/cmd_restore.go:246) with data.Snapshot's String.
+    return f'restoring snapshot 1a2b3c4d of [/mnt/EXFAT512] at 2026-12-19 22:00:00 +0000 UTC by root@vanpi to {target}'
 
 
 class QuietGuard:
@@ -139,6 +150,62 @@ class CategoryTests(ScriptedCase):
         lines = [f'write {private("d")}: no space left on device', error_event('e', 'input/output error')]
         self.both_modes(lines, 'restic exited 1: input-output-error')
 
+    def test_fatal_exit_error_event_keeps_its_category_in_either_case(self):
+        for errno_text, category in (('input/output error', 'input-output-error'),
+                                     ('no space left on device', 'no-space')):
+            fatal = f'Fatal: unable to save snapshot: write {private("ee")}/data/ab/abcd: {errno_text}'
+            # A non-fatal error's message is `%+v`: the cause's line first, then wrap texts and stack frames.
+            detailed = (f'write {private("ef")}: {errno_text}\nSave\n'
+                        'github.com/restic/restic/internal/backend/local.(*Local).Save\n'
+                        '\t/restic/internal/backend/local/local.go:123')
+            for message in (fatal, detailed):
+                self.both_modes([status_line('ed'), exit_error(message)], 'restic exited 1: ' + category)
+
+    def test_table_order_wins_between_an_error_event_and_an_exit_error_event(self):
+        io_error, no_space = 'input/output error', 'no space left on device'
+        for event_errno, exit_errno in ((no_space, io_error), (io_error, no_space)):
+            lines = [error_event('eg', event_errno),
+                     exit_error(f'Fatal: unable to save snapshot: write {private("eh")}: {exit_errno}')]
+            self.both_modes(lines, 'restic exited 1: input-output-error')
+
+    def test_restic_normal_lines_ending_in_a_path_set_no_category(self):
+        target = f'/srv/{SENTINEL}: no space left on device'
+        lines = [restore_header(target), f'verifying files in {target}',
+                 f'created restic repository 0123456789 at {target}',
+                 f'ignoring error for {private("ei")}: permission denied',
+                 'Fatal: There were 1 errors']
+        self.both_modes(lines, 'restic exited 1')
+        # A diagnostic beside the header still counts.
+        self.both_modes([restore_header(target), f'ignoring error for {private("em")}: write {private("em")}: '
+                         'no space left on device'], 'restic exited 1: no-space')
+
+    def test_line_separators_inside_a_file_name_are_not_record_boundaries(self):
+        for separator in ('\u2028', '\x85'):
+            name = f'{private("ej")}: input/output error{separator}tail'
+            event = json.dumps({'message_type': 'error', 'item': name,
+                                'error': {'message': f'open {name}: permission denied'}}, ensure_ascii=False)
+            with self.subTest(separator=hex(ord(separator))):
+                self.assertIn(separator, event)
+                self.both_modes([event], 'restic exited 1')
+                seen = []
+                self.failure(lines=[event], line=lambda text, parsed: seen.append(parsed))
+                self.assertEqual([parsed['item'] for parsed in seen], [name])
+
+    def test_json_values_that_are_not_objects_set_nothing_and_fail_a_backup_as_before(self):
+        self.assertIsNone(parse_line('null'))
+        self.assertIs(parse_line('not json'), NOT_JSON)
+        values = ['null', '5', json.dumps(f'{private("ek")}: input/output error'),
+                  json.dumps([f'{private("el")}: no space left on device'])]
+        self.both_modes(values, 'restic exited 1')
+        self.commands.schedule_guard = QuietGuard()
+        backup = Backup(LocalRepository(self.cfg, self.commands, self.f.label), ['borg'])
+        for value in values:
+            with self.subTest(value=value):
+                backup.summary, backup.errors = None, 0
+                with self.assertRaisesRegex(ValueError, 'Unexpected restic progress format'):
+                    self.execute(lines=[value], exit_code=0, line=backup.progress)
+                self.assertEqual((backup.summary, backup.errors, backup.state['bytes_done']), (None, 0, 0))
+
     def test_final_unterminated_line_is_classified_and_trimmed(self):
         seen = []
         exc = self.failure(tail='x' * 100_000 + f' {private("f")}: input/output error',
@@ -155,7 +222,7 @@ class CategoryTests(ScriptedCase):
                                   f'plain {private("j")}'],
                            line=lambda text, event: seen.append((text, event)))
         self.assertEqual([event['message_type'] for _, event in seen[:2]], ['status', 'error'])
-        self.assertIsNone(seen[2][1])
+        self.assertIs(seen[2][1], NOT_JSON)
         self.assertEqual(json.loads(seen[0][0]), seen[0][1])
         self.assertNotIn(f'{SENTINEL}-h', exc.output)
         self.assertNotIn(f'{SENTINEL}-i', exc.output)
@@ -206,13 +273,18 @@ class PersistedCauseTests(ScriptedCase):
     def test_filesystem_errors_keep_their_reason_never_their_file_names(self):
         for exc, expected in (
                 (PermissionError(13, 'Permission denied', private('m')), 'PermissionError: Permission denied'),
-                (OSError(18, 'Invalid cross-device link', private('n'), private('o')),
+                (OSError(18, 'Invalid cross-device link', private('n'), None, private('o')),
                  'OSError: Invalid cross-device link'),
                 (FileNotFoundError(2, '', private('p')), 'FileNotFoundError: ENOENT'),
                 (OSError('free text naming ' + private('q')), 'OSError'),
                 (TimeoutError('offsite payload discovery deadline'), 'TimeoutError')):
             with self.subTest(exc=type(exc).__name__, expected=expected):
                 self.assertEqual(persisted_cause(exc), expected)
+
+    def test_two_name_filesystem_error_keeps_neither_name(self):
+        exc = OSError(18, 'Invalid cross-device link', private('n'), None, private('o'))
+        self.assertEqual((exc.filename, exc.filename2), (private('n'), private('o')))
+        self.assertEqual(persisted_cause(exc), 'OSError: Invalid cross-device link')
 
     def test_busy_locks_keep_their_fixed_explanation(self):
         # A LockBusy text is a fixed template naming a registry lock, not a file a source holds.
