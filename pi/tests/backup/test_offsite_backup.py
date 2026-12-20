@@ -190,7 +190,10 @@ class OffsiteTests(unittest.TestCase):
         self.f.save()
         result = self.f.run('backup', '--label', self.f.label, '--only', 'borg')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('Input/output error', result.stdout)
+        # The per-line journal print shows restic's text; the recorded cause carries only its category.
+        state = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(state['sources']['borg']['cause'], 'restic exited 3: input-output-error')
+        self.assertEqual(state['last_result']['cause'], 'restic exited 3: input-output-error')
         self.assertFalse(any(row[0] == 'restic' and 'tag' in row for row in self.f.calls()))
 
     def test_check_subset_and_status_before_first_run(self):

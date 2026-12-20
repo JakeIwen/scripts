@@ -6,7 +6,7 @@ import os
 from unittest.mock import patch
 
 from backup_locks import TIME_MACHINE
-from offsite_repository import Commands, Interrupted
+from offsite_repository import Commands, Interrupted, parse_line
 from offsite_run import Backup
 import offsite_schedule as schedule
 import offsite_schedule_state as state
@@ -279,18 +279,21 @@ class CaptureAndDeadlineTests(ScheduledCase):
         from offsite_remote import RemoteRepository
         backup = Backup(RemoteRepository(self.cfg, commands, self.f.label), ['exfat512'])
         backup.sampler = None
+
+        def feed(text):
+            backup.progress(text, parse_line(text))
         self.clock.advance(3500)
-        backup.progress('{"message_type":"status","bytes_done":2}')
+        feed('{"message_type":"status","bytes_done":2}')
         self.clock.advance(3500)
-        backup.progress('{"message_type":"status","files_done":1}')
+        feed('{"message_type":"status","files_done":1}')
         self.clock.advance(3500)
         for text in ('log noise', '{"message_type":"status"}',
                      '{"message_type":"status","bytes_done":1,"files_done":1}',
                      '{"message_type":"status","bytes_done":2,"files_done":1}'):
-            backup.progress(text)
+            feed(text)
         self.clock.advance(100)
         with self.assertRaises(Interrupted):
-            backup.progress('{"message_type":"status","files_done":3}')
+            feed('{"message_type":"status","files_done":3}')
         self.assertIn('no-progress', commands.stop_cause())
 
     def test_invalid_restic_progress_is_a_failure_not_a_heartbeat(self):

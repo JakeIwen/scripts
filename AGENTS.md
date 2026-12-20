@@ -1837,8 +1837,10 @@ The active design is represented by:
   marker/transport/receipt records (NAS Python 3.9+, Pi runtime 3.11+). Persisted
   state is additive-only (`test_offsite_state_compat.py` checks v2 both ways).
   `offsite_repository.py` verifies local mounts/IDs and adds cross-uid SMB access
-  (directories at least 0777, files 0666) after non-interrupted local writes;
-  `offsite_prepare.py` guards erasure; `offsite_samba.py` owns the Time Machine
+  (directories at least 0777, files 0666) after non-interrupted local writes,
+  and its `persisted_cause` is the only builder of stored or sent failure text
+  (a fixed form per error kind, never restic output or file names; OFFSITE.md
+  "Failure causes"); `offsite_prepare.py` guards erasure; `offsite_samba.py` owns the Time Machine
   capture gate; `offsite_run.py`
   writes status/processed-versus-packed byte metrics; `offsite_mounts.sh` reuses
   label helpers. `offsite_remote.py` owns known-ID REST auth and fresh

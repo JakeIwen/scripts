@@ -1,5 +1,6 @@
 """Bounded subprocess supervision and local repository trust boundary."""
 from contextlib import contextmanager
+import errno
 from functools import lru_cache, partial
 import json
 import os
@@ -15,8 +16,8 @@ import subprocess
 import sys
 import time
 
-from backup_locks import LockClass
-from offsite_config import GUARD_SECONDS, LABEL_PATTERN, MARKER, REPO_ID_PATTERN
+from backup_locks import LockBusy, LockClass
+from offsite_config import GUARD_SECONDS, LABEL_PATTERN, MARKER, MAX_CAUSE, REPO_ID_PATTERN
 from offsite_config import PROXY_VARIABLES, REPO_PATH, SCHEMA, STOP_SECONDS, MarkerRecord, RepositoryRecords
 from offsite_config import validate_marker
 from time_machine_store import atomic_json
@@ -130,13 +131,90 @@ def _spawn_command(name, argv, *, probe_priority, pass_fds, **kwargs):
 class CommandFailed(RuntimeError):
     """A fixed command exited with an unaccepted status.
 
-    The message is redacted; `output` is the command's raw text, for a caller that
-    only classifies it (offsite_remote_init) and never prints it.
+    The message is redacted (for restic it is only the fixed `restic exited <rc>[:
+    <category>]`); `output` is the command's raw text, for callers that only
+    classify it (offsite_remote, offsite_remote_init) and never print or store it.
+    name, returncode and category build the persisted form (persisted_cause).
     """
 
-    def __init__(self, message, output):
+    def __init__(self, message, output, *, name=None, returncode=None, category=None):
         super().__init__(message)
         self.output = output
+        self.name, self.returncode, self.category = name, returncode, category
+
+
+# restic writes a failed operation as `<op> <path>: <errno text>`. Matching only the
+# errno phrase at the end keeps a file name holding the same words from setting one.
+# Table order is the precedence when a run reports both.
+FAILURE_CATEGORIES = (('input-output-error', ': input/output error'),
+                      ('no-space', ': no space left on device'))
+WITHHELD = 'detail withheld (too long)'
+
+
+def parse_line(text):
+    """The one parse of a command output line: its JSON value, or None when it is not JSON."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def line_category(text, event):
+    """The failure category a line reports, examining only error text, never paths or progress.
+
+    A JSON object with a message_type yields one only as an `error` event, from
+    its error.message (never its item); any other JSON value yields none; a
+    non-JSON line is examined whole.
+    """
+    if event is None:
+        examined = text
+    elif isinstance(event, dict) and event.get('message_type') == 'error':
+        error = event.get('error')
+        examined = error.get('message') if isinstance(error, dict) else None
+        if not isinstance(examined, str):
+            return None
+    else:
+        return None
+    examined = examined.strip().lower()
+    return next((category for category, suffix in FAILURE_CATEGORIES if examined.endswith(suffix)), None)
+
+
+def first_category(categories):
+    return next((category for category, _ in FAILURE_CATEGORIES if category in categories), None)
+
+
+def persisted_cause(exc, label=None):
+    """The only text an exception may leave in status, history, evidence or a notification.
+
+    Built from a fixed form per kind, never from command output or a filesystem
+    exception's file names, and never cut short verbatim: a text over MAX_CAUSE
+    (after label) is replaced whole. Interrupted and RepositoryLocked texts are
+    fixed or classified tokens the scheduler and dashboard match exactly, so they
+    pass unchanged (the longest is far below the limit). LockBusy is an OSError
+    without errno or strerror whose text is a fixed template naming a lock-registry
+    entry (offsite_locks.BUSY_CAUSES, backup_locks), so it passes unchanged too.
+    """
+    if isinstance(exc, (Interrupted, RepositoryLocked, LockBusy)):
+        cause = str(exc)
+    elif isinstance(exc, CommandFailed):
+        if exc.name is None or type(exc.returncode) is not int:
+            cause = type(exc).__name__
+        else:
+            cause = f'{exc.name} exited {exc.returncode}' + (f': {exc.category}' if exc.category else '')
+    elif isinstance(exc, OSError):
+        if isinstance(exc.strerror, str) and exc.strerror:
+            cause = f'{type(exc).__name__}: {exc.strerror}'
+        elif type(exc.errno) is int:
+            cause = f'{type(exc).__name__}: {errno.errorcode.get(exc.errno, f"errno {exc.errno}")}'
+        else:
+            # Only free text, which may name a file: the class alone is safe.
+            cause = type(exc).__name__
+    else:
+        cause = str(exc)
+    text = f'{label}: {cause}' if label else cause
+    if len(text) <= MAX_CAUSE:
+        return text
+    return f'{label}: {WITHHELD}' if label else f'{type(exc).__name__}: {WITHHELD}'
 
 
 class CommandTimedOut(RuntimeError):
@@ -270,7 +348,9 @@ class Commands:
         """Run one fixed command; returns (exit code, output).
 
         The output and every `line` are the command's raw text, so parsed JSON is
-        never altered; only this method's error text is redacted. rest_auth's
+        never altered; only this method's error text is redacted. `line` gets each
+        streamed line with its JSON value (parse_line), and a streamed output keeps
+        only a tail of the lines that are not JSON messages (_streamed). rest_auth's
         secret and every string in redact are replaced there, and callers that
         print output use the repository's redact() (plan review R3).
         rclone_env (restic only, never with rest_auth) carries the shared-folder
@@ -302,7 +382,7 @@ class Commands:
                         child.stdin.close()
                     else:
                         input_data = memoryview(input_text.encode())
-                output = self._read(child, timeout, line, guard, cleanup, on_stop, input_data)
+                output, categories = self._read(child, timeout, line, guard, cleanup, on_stop, input_data)
                 try:
                     rc = child.wait(timeout=self.bounded_timeout(STOP_SECONDS))
                 except subprocess.TimeoutExpired as exc:
@@ -312,11 +392,29 @@ class Commands:
                 if rc not in accept:
                     if name == 'restic' and rc == RESTIC_LOCK_EXIT and (rest_auth is not None or rclone_env is not None):
                         raise RepositoryLocked()
-                    raise CommandFailed(f'{name} exited {rc}: {redacted(output, hidden)[-3000:].strip()}', output)
+                    raise self._failure(name, rc, output, hidden, categories, streamed=line is not None)
                 return rc, output
             finally:
                 self._payload, self._paused_seconds = previous_payload, previous_pause
                 self._finish_child(child, payload, self.cfg.commands['rclone'] if rclone_env is not None else None)
+
+    @staticmethod
+    def _failure(name, rc, output, hidden, categories, *, streamed):
+        """The CommandFailed for an unaccepted exit; restic's names only its exit and category.
+
+        restic's output can name any source file (progress, errors), so none of it
+        enters the message. Other commands are fixed tools whose redacted tail
+        stays in the message; it is still never persisted (persisted_cause).
+        """
+        if name != 'restic':
+            return CommandFailed(f'{name} exited {rc}: {redacted(output, hidden)[-3000:].strip()}', output,
+                                 name=name, returncode=rc)
+        if not streamed:
+            # A streamed command's lines were classified as they arrived.
+            categories = {line_category(text, parse_line(text)) for text in output.splitlines()}
+        category = first_category(categories)
+        message = f'restic exited {rc}' + (f': {category}' if category else '')
+        return CommandFailed(message, output, name=name, returncode=rc, category=category)
 
     def _finish_child(self, child, payload, rclone):
         stopped = payload is not None and payload.has_stopped_members
@@ -374,7 +472,7 @@ class Commands:
     def _read(self, child, timeout, line, guard, cleanup, on_stop, input_data=None):
         started = time.monotonic()
         next_guard = started
-        buffer, output = b'', ''
+        buffer, output, categories = b'', '', set()
         with selectors.DefaultSelector() as selector:
             selector.register(child.stdout, selectors.EVENT_READ)
             if input_data is not None:
@@ -408,18 +506,37 @@ class Commands:
                         raw, buffer = buffer.split(b'\n', 1)
                         text = raw.decode('utf-8', errors='replace')
                         if line:
-                            line(text)
+                            output = self._streamed(text + '\n', line, output, categories)
+                            continue
                         output += text + '\n'
-                        if line:
-                            output = output[-65536:]
-                        elif len(output) > 16 * 1024 * 1024:
+                        if len(output) > 16 * 1024 * 1024:
                             raise RuntimeError('command output exceeded discovery limit')
         if buffer:
             text = buffer.decode('utf-8', errors='replace')
             if line:
-                line(text)
-            output += text
-        return output
+                output = self._streamed(text, line, output, categories)
+            else:
+                output += text
+        return output, categories
+
+    @staticmethod
+    def _streamed(text, line, output, categories):
+        """Hand one streamed line to its consumer; keep only path-free diagnostics.
+
+        The line is parsed once, here. restic's JSON messages (status lines with
+        current_files, error events with item) are never retained; an error event
+        or a non-JSON line contributes only its category. The retained tail is
+        in-memory diagnostics for CommandFailed.output and is never persisted.
+        """
+        body = text[:-1] if text.endswith('\n') else text
+        event = parse_line(body)
+        line(body, event)
+        category = line_category(body, event)
+        if category:
+            categories.add(category)
+        if isinstance(event, dict) and 'message_type' in event:
+            return output
+        return (output + text)[-65536:]
 
     @staticmethod
     def _feed_input(selector, stream, data):

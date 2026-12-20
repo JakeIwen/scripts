@@ -101,6 +101,9 @@ REPO_ID_PATTERN = r'[0-9a-f]{64}'
 PRIORITY_EXAMPLES = {'5tb': 10, '14tb': 20}
 GUARD_SECONDS = 5
 STOP_SECONDS = 15
+# Longest failure text kept in status, history, evidence or ntfy: the dashboard
+# rejects longer ones, and the longest valid admission cause is 221 characters.
+MAX_CAUSE = 500
 # Restic patterns are absolute, unlike rsync's source-root-anchored patterns.
 EXFAT_EXCLUDES = ('van-tv', 'System Volume Information', 'vanpi-network')
 

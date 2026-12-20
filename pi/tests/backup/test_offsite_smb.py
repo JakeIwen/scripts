@@ -22,7 +22,7 @@ from unittest.mock import Mock, patch
 
 from offsite_config import RCLONE_VERSION, TRANSPORT_KINDS, validate_transport
 from offsite_remote import RemoteRepository, _write_diagnostics
-from offsite_repository import Commands, Interrupted, IOPRIO_SET_SYSCALL
+from offsite_repository import CommandFailed, Commands, Interrupted, IOPRIO_SET_SYSCALL
 import offsite_smb
 from pi.tests.backup import offsite_fake_command
 from pi.tests.backup.offsite_fixtures import FAKE_SHEBANG, REPO_SCRIPTS
@@ -322,18 +322,23 @@ class ExecuteTests(unittest.TestCase):
             hidden = (secret, self.obscured)
             lines = []
             with self.subTest(secret=secret):
-                _, output = self.execute('secrets', env={'SMB_TEST_VALUE': 'x' + secret + 'y'},
-                                         rclone_env=self.rclone_env, redact=hidden, line=lines.append)
-                event = json.loads(output.splitlines()[0])
+                self.execute('secrets', env={'SMB_TEST_VALUE': 'x' + secret + 'y'},
+                             rclone_env=self.rclone_env, redact=hidden,
+                             line=lambda text, event: lines.append((text, event)))
+                text, event = lines[0]
                 self.assertEqual(event['id'], 'x' + secret + 'y')
-                self.assertEqual(json.loads(lines[0]), event)
-                with self.assertRaises(RuntimeError) as caught:
+                self.assertEqual(json.loads(text), event)
+                _, output = self.execute('secrets', env={'SMB_TEST_VALUE': 'x' + secret + 'y'},
+                                         rclone_env=self.rclone_env, redact=hidden)
+                self.assertEqual(json.loads(output.splitlines()[0])['id'], 'x' + secret + 'y')
+                with self.assertRaises(CommandFailed) as caught:
                     self.execute('secrets', env={'SMB_TEST_VALUE': secret, 'SMB_TEST_EXIT': '3'},
                                  rclone_env=self.rclone_env, redact=hidden)
-                message = str(caught.exception)
-                self.assertIn('[redacted]', message)
+                # restic's message carries none of its output; the raw text stays for classifiers.
+                self.assertEqual(str(caught.exception), 'restic exited 3')
+                self.assertIn(secret, caught.exception.output)
                 for form in (*secret_forms(secret), self.obscured):
-                    self.assertNotIn(form, message)
+                    self.assertNotIn(form, str(caught.exception))
 
     @unittest.skipUnless(HAS_LINUX_IOPRIO, 'ioprio syscall requires supported Linux CPU ABI')
     def test_guard_probe_priority_is_inherited_but_restic_and_setup_are_unchanged(self):

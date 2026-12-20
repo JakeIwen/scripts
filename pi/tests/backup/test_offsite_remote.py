@@ -250,7 +250,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
             self.assertEqual(self.commands.deadline, deadline)
 
         with patch('offsite_smb.PayloadPause', return_value=payload):
-            output = run('restic', '-c', program, marker, timeout=60, guard=guard, line=lambda _: marker.touch())
+            output = run('restic', '-c', program, marker, timeout=60, guard=guard, line=lambda *_: marker.touch())
         self.assertEqual(output, 'metadata\n')
         payload.resume.assert_called_once_with()
         self.assertEqual(self.commands.deadline, deadline)

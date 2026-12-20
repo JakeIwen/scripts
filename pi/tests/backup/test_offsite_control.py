@@ -72,7 +72,7 @@ class RemoteControlsTests(unittest.TestCase):
         script.write_text('#!/bin/sh\nprintf "started\\n"\nexec /bin/sleep 60\n')
         script.chmod(0o700)
         self.f.cfg.commands['waiting'] = str(script)
-        def pause_on_output(line):
+        def pause_on_output(line, event):
             self.assertEqual(self.control('pause').returncode, 0)
         with patch.dict(os.environ, self.f.env):
             started = time.monotonic()

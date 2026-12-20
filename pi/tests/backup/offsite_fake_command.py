@@ -269,6 +269,8 @@ def restic(state, args):
         if state.get('backup_failure'):
             print('unable to read source: Input/output error')
             return 3
+        if state.get('fail_restic') == 'backup':
+            return scripted_failure(state)
         print(json.dumps({'message_type': 'summary', 'snapshot_id': 'b' * 64,
                           'total_bytes_processed': 100}))
     elif 'tag' in args:
@@ -276,12 +278,23 @@ def restic(state, args):
                           'new_snapshot_id': 'c' * 64}))
         print(json.dumps({'message_type': 'summary', 'changed_snapshots': 1}))
     elif 'check' in args:
+        if state.get('fail_restic') == 'check':
+            return scripted_failure(state)
         print('no errors were found')
     elif 'restore' in args:
+        if state.get('fail_restic') == 'restore':
+            return scripted_failure(state)
         restored = Path(args[args.index('--target') + 1] + args[args.index('--include') + 1])
         restored.parent.mkdir(parents=True, exist_ok=True)
         restored.write_text('content')
         print('restored 1 file')
+
+
+def scripted_failure(state):
+    """fail_restic names the subcommand: print failure_output (raw lines, JSON or not), exit failure_exit (default 3)."""
+    for text in state.get('failure_output', ()):
+        print(text, flush=True)
+    return state.get('failure_exit', 3)
 
 
 def spawn_orphan(record):

@@ -67,7 +67,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(rows['borg']['last_ok'], first['borg']['last_ok'])
         latest = rows['borg']['latest']
         self.assertEqual(latest['result'], 'failed')
-        self.assertIn('Input/output error', latest['cause'])
+        # The category survives; restic's own text (which can name files) does not.
+        self.assertEqual(latest['cause'], 'restic exited 3: input-output-error')
         self.assertEqual(latest['target_kind'], 'local')
         self.assertGreater(latest['finished'], rows['borg']['last_ok']['finished'])
         self.assertGreater(latest['duration_seconds'], 0)
@@ -158,7 +159,8 @@ class DashboardTests(unittest.TestCase):
         self.f.save()
         result = self.backup('borg')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout)['history_error'], 'fixture history write failed')
+        self.assertEqual(json.loads(result.stdout)['history_error'], 'OSError: fixture history write failed')
+        self.assertNotIn('history-name', result.stdout.splitlines()[-1])
         self.assertEqual((self.f.cfg.state / 'history.json').read_bytes(), before)
 
     def test_read_only_exports_preserve_status_and_all_evidence_without_lock_or_ignition(self):

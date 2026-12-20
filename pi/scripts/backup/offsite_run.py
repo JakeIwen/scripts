@@ -9,7 +9,7 @@ from backup_locks import LockBusy, LockClass
 from offsite_config import BORG_REPOSITORY_LOCK, BORG_SOURCE, HOST, INCOMPLETE_TAG, Result, SCHEMA
 from offsite_config import StatusRecord, TargetKind
 from offsite_dashboard import rate_sampler, record_outcome
-from offsite_repository import Interrupted, RepositoryLocked, durable_json, private_directory
+from offsite_repository import Interrupted, RepositoryLocked, durable_json, persisted_cause, private_directory
 from offsite_samba import quiesced
 
 
@@ -49,13 +49,11 @@ class Backup:
             record_outcome(self.cfg, self.repo.label, name, outcome,
                            TargetKind.REMOTE if self.remote else TargetKind.LOCAL)
         except (OSError, ValueError, RuntimeError) as exc:
-            self.state['history_error'] = str(exc)
+            self.state['history_error'] = persisted_cause(exc)
 
-    def progress(self, text):
-        # Parse the raw line (redaction could corrupt JSON); print only redacted text.
-        try:
-            event = json.loads(text)
-        except ValueError:
+    def progress(self, text, event):
+        # The reader parsed the raw line (redaction could corrupt JSON); print only redacted text.
+        if event is None:
             if self.schedule_guard is None:
                 print(self.repo.redact(text), flush=True)
             return
@@ -78,7 +76,8 @@ class Backup:
                 self.sampler.observe(self.cfg.state, done)
             self.save()
         elif kind == 'error':
-            self.errors.append(event)
+            # Only whether restic reported one matters; the reader keeps its category.
+            self.errors += 1
             if self.schedule_guard is None:
                 print(self.repo.redact(text), flush=True)
 
@@ -92,7 +91,7 @@ class Backup:
         which first closes every descriptor, the target's included: a drain
         waits only briefly for the target, and an unmount can stall.
         """
-        self.summary, self.errors = None, []
+        self.summary, self.errors = None, 0
         self.sampler = rate_sampler(self.cfg, name)
         self.state.update(source=name, bytes_done=0, bytes_total=None, percent=None, rate=None, eta=None)
         self.save()
@@ -140,7 +139,7 @@ class Backup:
         try:
             note = release() if release else self.repo.release(label)
         except (OSError, RuntimeError) as exc:
-            self.state.setdefault('cleanup_errors', []).append(f'{label}: {exc}')
+            self.state.setdefault('cleanup_errors', []).append(persisted_cause(exc, label))
             return
         if note:
             self.state.setdefault('cleanup_notes', []).append(note)
@@ -203,12 +202,12 @@ class Backup:
             return False
         except (Interrupted, RepositoryLocked) as exc:
             result = Result.INTERRUPTED if isinstance(exc, Interrupted) else Result.FAILED
-            self.state['sources'][name] = {'result': result, 'cause': str(exc),
+            self.state['sources'][name] = {'result': result, 'cause': persisted_cause(exc),
                                            'duration_seconds': time.monotonic() - started}
             self.record_history(name, self.state['sources'][name])
             raise
         except (OSError, ValueError, RuntimeError) as exc:
-            outcome = {'result': Result.FAILED, 'cause': str(exc)}
+            outcome = {'result': Result.FAILED, 'cause': persisted_cause(exc)}
         outcome['duration_seconds'] = time.monotonic() - started
         self.state['sources'][name] = outcome
         self.state['last_result'] = outcome
@@ -236,12 +235,13 @@ class Backup:
                     self.repo.share_for_smb()
             except Interrupted as exc:
                 if self.state['result'] == Result.OK:
-                    self.state.update(result=Result.INTERRUPTED, cause=str(exc))
+                    self.state.update(result=Result.INTERRUPTED, cause=persisted_cause(exc))
                 else:
-                    self.state.setdefault('cleanup_notes', []).append(f'Repository SMB sharing skipped: {exc}')
+                    self.state.setdefault('cleanup_notes', []).append(
+                        persisted_cause(exc, 'Repository SMB sharing skipped'))
             except Exception as exc:
                 # Even an unexpected walk failure must release descriptors and publish status.
-                self.state.setdefault('cleanup_errors', []).append(f'Repository SMB sharing: {exc}')
+                self.state.setdefault('cleanup_errors', []).append(persisted_cause(exc, 'Repository SMB sharing'))
         # Every disk, data and slot descriptor closes before any release helper,
         # ntfy or other network call: the ordinary drain waits only briefly for
         # disk locks, and an unmount or a notification without uplink can stall.
@@ -264,9 +264,9 @@ class Backup:
             self.commands.run('notify', 'vanpi offsite ' + self.state['result'], '\n'.join(lines),
                               'default' if self.state['result'] == Result.OK else 'high', cleanup=True)
         except (OSError, RuntimeError) as exc:
-            self.state['notification_error'] = str(exc)
+            self.state['notification_error'] = persisted_cause(exc)
             if self.schedule_guard is None:
-                print('Notification failed: ' + str(exc), flush=True)
+                print('Notification failed: ' + self.state['notification_error'], flush=True)
             else:
                 print('Scheduled success recorded; notification failed', flush=True)
 
@@ -288,8 +288,9 @@ class Backup:
             self.commands.allowed()
         except (OSError, ValueError, RuntimeError) as exc:
             result = Result.INTERRUPTED if isinstance(exc, Interrupted) else Result.FAILED
-            outcome = {'result': result, 'cause': str(exc)}
-            self.state.update(result=result, cause=str(exc), last_result=outcome)
+            cause = persisted_cause(exc)
+            outcome = {'result': result, 'cause': cause}
+            self.state.update(result=result, cause=cause, last_result=outcome)
             source = self.state['source']
             # An exclusive lock can refuse identity verification before a source is selected.
             blocked = self.sources if source is None and isinstance(exc, RepositoryLocked) else (source,)

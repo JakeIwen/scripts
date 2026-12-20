@@ -6,7 +6,7 @@ from pathlib import Path
 
 from backup_locks import DISK_LABELS, LockClass
 from offsite_config import CompletionReceipt, HOST, INCOMPLETE_TAG, RECEIPT_FILE, RECEIPT_TAG, REPO_ID_PATTERN, SCHEMA
-from offsite_repository import durable_json, private_directory
+from offsite_repository import durable_json, persisted_cause, private_directory
 
 
 def full_snapshot(repo, snapshot):
@@ -72,7 +72,7 @@ def evidence_operation(repo, operation, callback, **details):
         record['result'] = 'ok'
         return result
     except (OSError, ValueError, RuntimeError) as exc:
-        record.update(result='failed', cause=str(exc))
+        record.update(result='failed', cause=persisted_cause(exc))
         raise
     finally:
         record['repo_id'] = repo.marker['repo_id'] if repo.marker else None

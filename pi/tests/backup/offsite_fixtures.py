@@ -79,7 +79,8 @@ clock=nullcontext()
 if 'sample_times' in fixture:
     ticks=iter(fixture['sample_times'])
     clock=patch('upload_speed_log.time', SimpleNamespace(time=lambda: next(ticks)))
-history_write=(patch('offsite_dashboard.durable_json', side_effect=OSError('fixture history write failed'))
+# A real OSError shape: errno, strerror and a file name that must never be recorded.
+history_write=(patch('offsite_dashboard.durable_json', side_effect=OSError(5, 'fixture history write failed', '/private/history-name'))
                if fixture.get('history_write_failure') else nullcontext())
 # The OOM fallback policy is a constant; tests flip it here rather than in the source.
 excluded=(patch('offsite_locks.EXCLUDED_LOCAL_JOBS', tuple(fixture['excluded_local_jobs']))

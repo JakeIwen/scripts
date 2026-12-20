@@ -187,6 +187,34 @@ snapshot confirmation. A stopped/killed process does not make old progress live:
 check `updated`, `finished` and the unit state. One final ntfy reports each source
 and real errors; notification failures also appear in status/journal.
 
+### Failure causes
+
+Every failure text that is stored or sent (`cause`, `last_result`, source outcomes,
+`history.json`, `cleanup_errors`, `cleanup_notes`, `notification_error`,
+`history_error`, check and restore-test evidence, the ntfy body) is a fixed form per
+kind of error, built by `offsite_repository.persisted_cause`. restic's output names
+source files (status `current_files`, error `item` and message) and Python filesystem
+errors name files, so neither is ever stored, and nothing is shortened verbatim:
+
+- a failed restic command: `restic exited <rc>`, plus `: input-output-error` or
+  `: no-space` when restic reported that errno (a JSON error event's `error.message`
+  or a plain line ending with `: input/output error` or `: no space left on device`,
+  any letter case; file names holding those words do not count; with both, the I/O
+  error is named). Exit 11 on a remote stays `restic:repository-locked`;
+- any other failed command (mount helper, `smbstatus`, ntfy sender): `<name> exited <rc>`;
+- a filesystem error: `<ErrorClass>: <strerror>` (or the errno name), never its file names;
+- admission refusals, stops and pauses: their fixed text, byte for byte, which the
+  scheduler and the dashboard match exactly; busy-lock refusals keep their fixed
+  explanation (it names a lock, not a file);
+- anything else: its message when at most 500 characters (`MAX_CAUSE`), otherwise
+  `<ErrorClass>: detail withheld (too long)`. A label (`bigboi: …`) counts toward the
+  limit; a labelled text over it becomes `<label>: detail withheld (too long)`.
+
+Raw restic diagnostics remain only in a manual run's journal: it prints restic's plain
+lines and JSON error events as they arrive, redacted for secrets only. Scheduled runs
+print none. In memory, a streamed restic command keeps a 64 KiB tail of its non-JSON
+lines for diagnostics; restic's JSON messages are never retained.
+
 ### Dashboard data
 
 ```sh
