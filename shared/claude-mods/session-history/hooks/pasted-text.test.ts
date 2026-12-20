@@ -50,6 +50,18 @@ test('paste-created commands are omitted, typed slash and bang commands stay lit
   expect(await c.press()).toBe('/typed')
 })
 
+// protects: command safety after fill; fails_when: a hidden prefix exposes slash or bang; no_claim: command edits after recall.
+test('engine-stripped prefixes exclude both paste-created and typed commands', async () => {
+  const c = new Composer(row('safe') + row('​/typed') + row('\u0001!typed') +
+    paste(chip) + paste(chip, 'f'.repeat(16)))
+  c.cache.set(path(), { text: '​/clear' })
+  c.cache.set(path('f'.repeat(16)), { text: '​!echo HELLO' })
+  await c.start()
+  expect(await c.press()).toBe('safe')
+  expect(await c.press()).toBe('safe')
+  expect(c.fills).toEqual([{ text: 'safe' }])
+})
+
 // protects: preallocation byte caps; fails_when: oversized reads happen or a repetition exceeds 256 KiB; no_claim: engine heap size.
 test('UTF-8 text, cache stat size and repeated-chip expansion all count before substitution', async () => {
   const c = new Composer(row('safe') + row('字'.repeat(90_000)) + paste(chip + chip) + paste(chip, 'f'.repeat(16)))

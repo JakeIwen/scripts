@@ -71,20 +71,46 @@ async function entriesFor($: EngineInterface, root: string, groups: Map<string, 
   return entries
 }
 
+async function historyStat($: EngineInterface, path: string) {
+  const stat = await $.fs.stat(path)
+  if (stat.kind !== 'file' || !Number.isSafeInteger(stat.size) || stat.size < 0) throw new Error('Unreadable history')
+  return stat
+}
+
 export async function snapshot($: EngineInterface, scope: Scope, previous?: Revision) {
   const path = `${scope.root}/history.jsonl`
-  const { kind, size, mtimeMs } = await $.fs.stat(path)
-  if (kind !== 'file' || !Number.isSafeInteger(size) || size < 0) throw new Error('Unreadable history')
-  // Even a same-size replacement can inherit the mtime on a coarse clock.
-  // Every changed revision (including shrink or growth) gets a full rebuild.
-  if (previous && previous.size === size && previous.mtimeMs === mtimeMs) {
-    if (!size) return undefined
-    const end = await readRange($, path, size - previous.end.length, previous.end.length)
-    if (end.every((b, i) => b === previous.end[i])) return undefined
+  let stat = await historyStat($, path)
+  let remaining = SCAN
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { size, mtimeMs } = stat
+    let result
+    try {
+      // Even a same-size replacement can inherit the mtime on a coarse clock.
+      if (previous && previous.size === size && previous.mtimeMs === mtimeMs) {
+        if (!size) return undefined
+        const end = await readRange($, path, size - previous.end.length, previous.end.length)
+        if (end.every((b, i) => b === previous.end[i])) return undefined
+      }
+      // A retry shares this refresh's 16 MiB cap. Never publish a partial
+      // window just to fit it: the next scheduled refresh gets a fresh budget.
+      const bytes = Math.min(size, SCAN)
+      if (bytes > remaining) return undefined
+      remaining -= bytes
+      result = await scan($, path, size, scope.ids)
+    } catch (error) {
+      // A rotation can shorten a range between stat and read. Only suppress
+      // the error if we can establish the revision actually changed.
+      stat = await historyStat($, path)
+      if (stat.size === size && stat.mtimeMs === mtimeMs) throw error
+      continue
+    }
+    stat = await historyStat($, path)
+    if (stat.size !== size || stat.mtimeMs !== mtimeMs) continue
+    // Only a stable scan spends the paste budget. Later appends don't affect
+    // these already-captured bytes and will be picked up on the next tick.
+    const entries = await entriesFor($, scope.root, result.groups)
+    return { entries, revision: { size, mtimeMs, end: result.end } }
   }
-  const { groups, end } = await scan($, path, size, scope.ids)
-  const entries = await entriesFor($, scope.root, groups)
-  const after = await $.fs.stat(path)
-  if (after.size !== size || after.mtimeMs !== mtimeMs) throw new Error('History changed during read')
-  return { entries, revision: { size, mtimeMs, end } }
+  // Continuous revision churn, not a read failure: keep the last good list.
+  return undefined
 }

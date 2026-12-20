@@ -1,5 +1,5 @@
 import type { EngineInterface, PromptBox, UiKeyInput, UiKeyResult } from 'claude-code'
-import { hasChip } from './pasted-text'
+import { hasChip, losesTextOnFill } from './pasted-text'
 
 type Run = { snapshot: readonly string[]; index: number; savedDraft: PromptBox; expected: string }
 export type Browser = { generation: number; run?: Run; entries: readonly string[] }
@@ -13,7 +13,7 @@ export function leave(browser: Browser) {
 const MAX_DRAFT = 1_000
 function restorable(text: string) {
   return text.length <= MAX_DRAFT && !hasChip(text) && text === text.normalize('NFC') &&
-    !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text.replace(/[\n\t]/g, ''))
+    !losesTextOnFill(text)
 }
 
 export async function navigate(

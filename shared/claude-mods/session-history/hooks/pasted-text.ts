@@ -5,6 +5,11 @@ const ENTRY_BYTES = MiB / 4
 const PLACEHOLDER = /\[Pasted text #(\d+)(?: \+\d+ lines?)?\]/g
 export const hasChip = (text: string) => /\[(?:(?:Pasted text|Image) #|[^\[\]\n]* #\d+)/.test(text)
 
+// Fill drops invisible code points: checking only the raw command prefix
+// could promote a pasted or typed prompt to a slash or shell command.
+export const losesTextOnFill = (text: string) =>
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(text.replace(/[\n\t]/g, ''))
+
 export type HistoryRow = { display: string; pastedContents?: unknown; inlinePastes?: unknown }
 export type Budget = { reads: number; remaining: number }
 
@@ -61,5 +66,6 @@ export async function rebuild($: EngineInterface, root: string, row: HistoryRow,
   if (inline != null && (typeof inline !== 'object' || Object.keys(inline).length)) return undefined
   const cap = Math.min(ENTRY_BYTES, budget.remaining)
   // A missing or denied cache file costs this entry only, not the whole history.
-  return expand($, root, row, budget, cap).catch(() => undefined)
+  const entry = await expand($, root, row, budget, cap).catch(() => undefined)
+  return entry && !losesTextOnFill(entry.text) ? entry : undefined
 }

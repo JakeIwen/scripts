@@ -104,7 +104,7 @@ test('a changed box is a fresh draft even before prompt.change', async () => {
   expect(c.draft).toEqual(box('fresh edit', 2))
 })
 
-// protects: key generation before and after I/O; fails_when: an older read fills or a late result commits; no_claim: missed 50 ms keys.
+// protects: stale-result rejection; fails_when: old reads fill or late results commit; no_claim: a landed but unacknowledged fill or timeout.
 test('rapid keys invalidate a pending read and a late Up completion', async () => {
   const c = new Composer(rows)
   await c.start()

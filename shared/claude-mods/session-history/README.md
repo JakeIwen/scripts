@@ -22,7 +22,8 @@ nothing. A read failure gives one warning per session.
   1,000 UTF-16 units. Editing a recalled entry makes it the new draft.
 - The mod scans the last 16 MiB, skips malformed, incomplete and over-1-MiB
   lines, and keeps at most 500 entries. It omits images, inline pastes, missing
-  or unsafe cache entries, pasted command prefixes and oversized prompts. The
+  or unsafe cache entries, pasted command prefixes, text with invisible code
+  points that fill may strip, and oversized prompts. The
   budgets are 256 KiB per reconstruction, 4 MiB retained and 4 MiB of paste
   reads per refresh. Claude Code 2.1.348 also collapses fills above 10,000
   UTF-16 units *after* reporting success; those entries are omitted so the

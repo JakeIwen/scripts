@@ -35,6 +35,27 @@ test('a delayed submit refresh publishes only for the next run', async () => {
   expect(await c.press()).toBe('pending')
 })
 
+// protects: same-scope publication during churn; fails_when: appends blank recall or warn; no_claim: eventual stability of a busy file.
+test('an append retries once, retains the published list through further churn and recovers on the next tick', async () => {
+  const c = new Composer(row('prior'))
+  await c.start()
+  let history = row('prior') + row('new')
+  c.set(history)
+  let reads = 0
+  c.beforeFile = () => {
+    reads++
+    if (reads <= 2) c.set(history += row('another session', parent))
+  }
+  await c.poll!()
+  expect(reads).toBe(2)
+  expect(await c.press()).toBe('prior')
+  expect(c.warnings).toEqual([])
+  await c.press('down')
+  await c.poll!()
+  expect(await c.press()).toBe('new')
+  expect(c.warnings).toEqual([])
+})
+
 // protects: synchronous invalidation on resume; fails_when: a previous scope publishes while the new scan waits; no_claim: cross-process events.
 test('refresh A completes before blocked B; no A entry remains visible after the swap', async () => {
   const c = new Composer(row('A') + row('B', parent))
