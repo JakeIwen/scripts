@@ -239,8 +239,11 @@ unmetered association can resume on a different uplink; `schedule.json` retains
 its required SSID for rollback only. See [admission and retries](OFFSITE_SCHEDULE.md).
 Outside the all-zero-BSSID shape, which accepts an empty SSID as offline, an
 empty or malformed SSID field is a hard `uplink:policy-rejected` refusal, as
-are a non-`Client` mode, a malformed row, and a disabled tracker while netifd
-still reports the interface up. The journal adds one
+are a non-`Client` mode and a malformed row. An up selected station cannot
+have a disabled tracker. An up non-member station needs the same verified,
+unmetered association as a member, regardless of its tracker state. A
+non-member `wan` can have a disabled tracker only while down; while up it
+needs an offline tracker and a proven unassociated antenna. The journal adds one
 `offsite: clientwan evidence: link=... tracker=... radio=...` line naming the
 interface, tracker and station shape (or the station field that failed), never
 an SSID or address. `lifiwan evidence` and `wan evidence` carry the same safe

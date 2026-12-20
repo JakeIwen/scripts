@@ -392,8 +392,7 @@ class RemoteRepository(LocalRepository):
                 return 'registration:changed'
             stage, failure = 'password', 'check-failed'
             password(self.cfg)
-            schedule = self.schedule
-            unlimited = schedule is not None
+            unlimited = self.schedule is not None
             decode = strict.strict_json if unlimited else json.loads
             stage, failure = 'schedule', 'reread-failed'
             if unlimited and not self._schedule_matches():
@@ -404,17 +403,23 @@ class RemoteRepository(LocalRepository):
             stage, failure = 'uplink', None
             flags = (strict.ROUTER_FLAG,) if unlimited else ()
             raw = self._run_probe(stages, stage, timeouts, 'uplink', *flags)
-            evidence = None
             if unlimited:
-                raw, evidence, reason = self._strict_uplink(raw, started, stages, diagnostics, timeouts)
+                evidence, policy, reason = self._strict_uplink(raw, started, stages, diagnostics, timeouts)
                 if reason is not None:
                     return reason
+                raw = json.dumps(evidence)
             stage, failure = 'metered', None
             response = self._run_probe(stages, stage, timeouts, 'metered', 'admit', REMOTE_CONSUMER, input_text=raw)
             failure = 'invalid-response'
             reason = metered_refusal(decode(response), unlimited)
             if reason:
                 return reason
+            if unlimited:
+                stage, failure = 'metered-status', None
+                response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
+                failure = 'invalid-response'
+                if not self._strict_policy_unchanged(response, evidence, policy):
+                    return 'metered-status:changed'
             stage, failure = 'tailscale-status', None
             response = self._run_probe(stages, stage, timeouts, 'tailscale', 'status', '--json')
             failure = 'invalid-response'
@@ -461,14 +466,14 @@ class RemoteRepository(LocalRepository):
             names = strict.check_evidence(evidence)
             stage, failure = 'uplink', 'stale-evidence'
             strict.check_fresh(evidence, started)
+            strict.reject_starwan(evidence, names)
             stage, failure = 'metered-status', None
-            try:
-                response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
-            except CommandTimedOut:
-                strict.reject_starwan(evidence, names)  # This interface deny needs no SSID list.
-                raise
+            response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
             failure = 'invalid-response'
-            metered = strict.check_policy(strict.strict_json(response), evidence)
+            policy = strict.strict_json(response)
+            metered = strict.check_policy(policy, evidence)
+            # A later probe can fail or age out; neither can undo a known denial.
+            strict.reject_metered(evidence, names, metered, {})
             standby = {}
             if evidence['offsite']['wan_up']:
                 stage, failure = 'uplink', 'stale-evidence'
@@ -476,13 +481,7 @@ class RemoteRepository(LocalRepository):
                 stage, failure = 'antenna', None
                 selected = 'wan' in names
                 flag = strict.ANTENNA_MEMBER_FLAG if selected else strict.ANTENNA_FLAG
-                try:
-                    response = self._run_probe(stages, stage, timeouts, 'uplink', flag)
-                except CommandTimedOut:
-                    # Only fresh evidence can turn a retryable timeout into a known denial.
-                    if time.monotonic() - started <= strict.MAX_AGE:
-                        strict.reject_metered(evidence, names, metered, standby)
-                    raise
+                response = self._run_probe(stages, stage, timeouts, 'uplink', flag)
                 failure = 'invalid-response'
                 antenna = strict.strict_json(response)
                 if selected:
@@ -495,7 +494,7 @@ class RemoteRepository(LocalRepository):
             strict.check_fresh(evidence, started)
             if not strict.check_links(evidence, names, metered, standby):
                 return None, None, 'antenna:exit'
-            return json.dumps(evidence), evidence, None
+            return evidence, policy, None
         except Interrupted:
             raise
         except strict.ProbeRefused as exc:
@@ -509,6 +508,14 @@ class RemoteRepository(LocalRepository):
                 failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
                                'invalid-response')
             return None, None, f'{stage}:{failure}'
+
+    @staticmethod
+    def _strict_policy_unchanged(response, evidence, previous):
+        # Shared admission checks selected members only. A standby may have
+        # become metered since our first read; do not compare cached verdicts.
+        current = strict.strict_json(response)
+        strict.check_policy(current, evidence)
+        return all(current[key] == previous[key] for key in ('config', 'policy'))
 
     def _peer_ping_refusal(self, stages, timeouts, address, reason):
         # A tunnel loss can clear before the control flags recover. Keep the original
@@ -524,7 +531,7 @@ class RemoteRepository(LocalRepository):
         try:
             return self.commands.run(name, *args, timeout=timeouts[stage], probe_priority=True, **kwargs)
         finally:
-            stages[stage] = time.monotonic() - started
+            stages[stage] = stages.get(stage, 0) + (time.monotonic() - started)
 
     def exact_mount(self, label=None, *, cleanup=False):
         if label is not None:

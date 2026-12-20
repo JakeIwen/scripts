@@ -81,7 +81,8 @@ class RefusalInventoryTests(unittest.TestCase):
             faults[stage] += ' exit'
         faults.update(uplink=faults['uplink'] + ' remote-query-failed',
                       metered=faults['metered'] + ' denied incomplete-evidence-or-invalid-policy',
-                      **{'tailscale-status': faults['tailscale-status'] + ' peer-duplicate'},
+                      **{'metered-status': faults['metered-status'] + ' changed',
+                         'tailscale-status': faults['tailscale-status'] + ' peer-duplicate'},
                       transport='reread-failed changed timeout', registration='reread-failed changed',
                       password='check-failed', schedule='reread-failed changed', advisory='timeout')
         attempted = schedule.Attempt('borg', {}, {'failures': 0, 'sources': {'borg': {'attempt': None}}})

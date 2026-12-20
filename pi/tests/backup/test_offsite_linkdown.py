@@ -298,7 +298,7 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
         with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:metered-uplink\]$'):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
-        self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS * 2)
+        self.assertEqual(self.commands.calls, [*base.STRICT_LINK_CALLS, *base.STRICT_POLICY_CALLS])
         self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
         self.assertNotIn(base.METERED, self.diagnostics_text)
 
@@ -309,7 +309,7 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
         with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:metered-uplink\]$'):
             self.repo.network_guard()
         self.assertEqual(clock.events, [])
-        self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS)
+        self.assertEqual(self.commands.calls, base.STRICT_POLICY_CALLS)
 
     def test_mixed_metered_and_offline_stops_at_first_paused_pass_in_both_member_orders(self):
         for report in base.mixed_metered_rows():
@@ -322,7 +322,7 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
                 with self.assertRaisesRegex(Interrupted, r'uplink:metered-uplink\]$'):
                     self.repo.network_guard()
                 self.assertEqual(clock.events, ['paused'])
-                self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS * 2)
+                self.assertEqual(self.commands.calls, [*base.STRICT_LINK_CALLS, *base.STRICT_POLICY_CALLS])
                 self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
                 self.assertIn('offsite: lifiwan evidence: link=up tracker=online radio=associated', self.diagnostics_text)
                 self.assertNotIn(base.METERED, self.diagnostics_text)

@@ -133,7 +133,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         with self.time_out(('metered', 'status', '--json')) as run:
             self.repo.network_guard()
         status_reads = [call for call in run.call_args_list if call.args == ('metered', 'status', '--json')]
-        self.assertEqual([call.kwargs['timeout'] for call in status_reads], [6, 6])
+        self.assertEqual([call.kwargs['timeout'] for call in status_reads], [6, 6, 6])
         admit_reads = [call for call in run.call_args_list if call.args[:2] == ('metered', 'admit')]
         self.assertEqual([call.kwargs['timeout'] for call in admit_reads], [6])
         self.assertTrue(all(call.kwargs['probe_priority'] for call in run.call_args_list))
@@ -156,7 +156,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(sum(clock.sleeps), 15)
         timeout_rows = [call.kwargs['timeout'] for call in run.call_args_list]
-        self.assertEqual(timeout_rows, [35, 6, 12] + [35, 15, 15] + [35, 15, 15, 15, 10, 10])
+        self.assertEqual(timeout_rows, [35, 6, 12] + [35, 15, 15] + [35, 15, 15, 15, 15, 10, 10])
         lines = self.lines
         self.assertEqual(lines[1], 'offsite: payload pause confirmed elapsed=0.000s')
         self.assertIn('attempt=1 settle=5.000s paused=5.000s result=before-identity-verification:antenna:timeout',

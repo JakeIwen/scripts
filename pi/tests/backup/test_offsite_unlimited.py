@@ -82,7 +82,9 @@ WAN_SSID = 'other-network'
 WAN_TRACKED = 'wan is online and tracking is active (online 07h:37m:37s, uptime 11h:02m:34s)'
 STATUS_CALL = ('metered', ('status', '--json'))
 ADMIT_CALL = ('metered', ('admit', REMOTE_CONSUMER))
-STRICT_LINK_CALLS = [('uplink', (ROUTER_FLAG,)), STATUS_CALL, ('uplink', (ANTENNA_FLAG,))]
+STRICT_ROUTER_CALL = ('uplink', (ROUTER_FLAG,))
+STRICT_POLICY_CALLS = [STRICT_ROUTER_CALL, STATUS_CALL]
+STRICT_LINK_CALLS = [*STRICT_POLICY_CALLS, ('uplink', (ANTENNA_FLAG,))]
 
 
 def selected_wan(report=ROUTER, *, rows=' wan (100%)\n'):
@@ -433,7 +435,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual([name for name, _, _ in self.commands.probes.calls],
                          ['ipv4', 'ipv6', 'router', 'antenna'] * 3)
         self.assertEqual(self.commands.calls.count(('metered', ('admit', REMOTE_CONSUMER))), 3)
-        self.assertEqual(self.commands.calls.count(('metered', ('status', '--json'))), 3)
+        self.assertEqual(self.commands.calls.count(STATUS_CALL), 6)
         self.commands.probes.router = ROUTER.replace('wan {"up":true}', 'wan {"up":false}')
         self.repo.network_guard()
         self.assertEqual(self.commands.probes.calls[-1][0], 'router')
@@ -522,7 +524,7 @@ class GuardTests(unittest.TestCase):
         c.route[0]['dst'] = '100.64.0.99'
         self.assert_refused()
 
-    def test_staleness_is_checked_after_the_last_probe_even_if_wall_clock_is_corrected(self):
+    def test_staleness_is_checked_after_antenna_even_if_wall_clock_is_corrected(self):
         clock = [1.0]
         def slow_antenna(result):
             if 'unassociated' in result:
@@ -601,7 +603,7 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(self.commands.calls, [
-            *STRICT_LINK_CALLS, *STRICT_LINK_CALLS, ADMIT_CALL, ('tailscale', ('status', '--json')),
+            *STRICT_LINK_CALLS, *STRICT_LINK_CALLS, ADMIT_CALL, STATUS_CALL, ('tailscale', ('status', '--json')),
             ('route', ('-j', '-4', 'route', 'get', self.commands.address)),
         ])
         self.assertIn('[after-identity-verification:uplink:clientwan-offline]', self.diagnostics_text)
@@ -619,6 +621,87 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(sum(clock.sleeps), 5)
         self.assertEqual(self.commands.calls[-1][0], 'route')
+
+    def assert_early_metered_denial(self, report, at_antenna, *, router_only=False):
+        self.start_transition(report)
+        c = self.commands
+        c.policy['config']['metered_ssids'] = [METERED]
+        clock = self.fake_clock(after_pause=lambda _: setattr(c.probes, 'router', report))
+        original = c.probes.command
+        expected = [STRICT_ROUTER_CALL] if router_only else STRICT_POLICY_CALLS
+
+        def probe(args, timeout):
+            if c.probes.router == report and args[-1] == '/sbin/iwconfig ath0':
+                at_antenna(clock, args, timeout)
+            return original(args, timeout)
+
+        with patch.object(c.probes, 'command', side_effect=probe):
+            with self.assertRaisesRegex(Interrupted, r'uplink:metered-uplink\]$'):
+                self.repo.network_guard()
+            self.assertEqual(clock.events, [])
+            self.assertEqual(c.calls, expected)
+            c.calls.clear()
+            c.probes.router = DISCONNECTING
+            with self.assertRaisesRegex(Interrupted, r'uplink:metered-uplink\]$'):
+                self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(c.calls, [*STRICT_LINK_CALLS, *expected])
+        self.assertEqual(sum(clock.sleeps), 5)
+        self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
+        self.assertNotIn(METERED, self.diagnostics_text)
+
+    def test_known_starwan_beats_inner_antenna_ssh_timeout(self):
+        def ssh_timeout(_clock, args, timeout):
+            raise subprocess.TimeoutExpired(args, timeout, output=SENSITIVE)
+
+        report = OFFLINE.replace('starwan {"up":false}', 'starwan {"up":true}')
+        self.assert_early_metered_denial(report, ssh_timeout, router_only=True)
+
+    def test_known_metered_standby_beats_antenna_freshness_expiry(self):
+        def stall(clock, _args, _timeout):
+            clock.now += 31
+
+        report = with_lifiwan(OFFLINE, METERED, tracker='offline')
+        self.assert_early_metered_denial(report, stall)
+
+    def test_policy_reread_refuses_standby_listed_during_antenna_probe(self):
+        self.start_transition()
+        c = self.commands
+        standby = with_lifiwan(ROUTER, METERED)
+
+        def list_standby(result):
+            if 'unassociated' in result:
+                c.policy['config']['metered_ssids'] = [METERED]
+
+        def recover(_clock):
+            c.probes.router = standby
+            c.after_probe = list_standby
+
+        clock = self.fake_clock(after_pause=recover)
+        with self.assertRaisesRegex(Interrupted, r'metered-status:changed\]$'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(c.calls, [*STRICT_LINK_CALLS, *STRICT_LINK_CALLS, ADMIT_CALL, STATUS_CALL])
+        self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
+        self.assertNotIn(METERED, self.diagnostics_text)
+
+    def test_monotonic_jump_during_last_route_probe_cannot_admit(self):
+        self.start_transition(ROUTER)
+        clock = self.fake_clock(paused=False)
+        original = self.commands.run
+
+        def slow_route(name, *args, **kwargs):
+            result = original(name, *args, **kwargs)
+            if name == 'route':
+                clock.now += 31
+            return result
+
+        with (patch.object(self.commands, 'run', side_effect=slow_route),
+              self.assertRaisesRegex(Interrupted, r'uplink:stale-evidence\]$')):
+            self.repo.network_guard()
+        self.assertEqual(self.commands.calls[-1][0], 'route')
+        self.assertEqual(clock.events, ['pause-failed'])
+        self.assertEqual(clock.sleeps, [])
 
     def test_online_tracker_cannot_resume_while_a_later_tunnel_check_refuses(self):
         self.start_transition()
@@ -663,8 +746,8 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
                 self.repo.network_guard()
                 self.assertEqual(clock.events, ['paused', 'resumed'])
                 self.assertEqual(self.commands.calls.count(uplink), 3)
-                self.assertEqual(self.commands.calls[-6:], [
-                    *STRICT_LINK_CALLS, ADMIT_CALL, ('tailscale', ('status', '--json')),
+                self.assertEqual(self.commands.calls[-7:], [
+                    *STRICT_LINK_CALLS, ADMIT_CALL, STATUS_CALL, ('tailscale', ('status', '--json')),
                     ('route', ('-j', '-4', 'route', 'get', self.commands.address)),
                 ])
                 self.assertIn(f'result=after-identity-verification:{reason}', self.diagnostics_text)
@@ -776,7 +859,7 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         with self.assertRaisesRegex(Interrupted, r'uplink:metered-uplink\]$'):
             self.repo.network_guard()
         self.assertEqual(clock.events, [])
-        self.assertEqual(self.commands.calls, STRICT_LINK_CALLS)
+        self.assertEqual(self.commands.calls, [STRICT_ROUTER_CALL])
         self.assertEqual(self.diagnostics_text, f'{POLICY_DIAGNOSTIC}starwan-up\n')
 
     def test_unrecognized_failure_does_not_pause_or_relay_command_output(self):
