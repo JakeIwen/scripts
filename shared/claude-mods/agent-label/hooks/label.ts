@@ -5,7 +5,7 @@ export type Choice = { model: string; effort?: string | number }
 export type AgentCall = { subagent_type?: string; model?: string; effort?: string }
 
 /** A leading `[...] ` tag, ours or one a parent copied from an earlier label. */
-const TAG = /^\[[^\]]*\]\s*/
+export const TAG = /^\[[^\]]*\]\s*/
 
 /** Strips a context-size suffix such as `[1m]`. */
 function bare(model: string): string {

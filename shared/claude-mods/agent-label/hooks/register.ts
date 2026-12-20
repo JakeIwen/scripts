@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { type Choice, frontmatter, isAlias, labelFor, mismatch, resolveChoice, sameModel, withLabel } from './label'
+import { rowBody } from './row'
 
 /** What a new agent was labelled: `asked` is the model the call or file named, `shown` what the label says. */
 type Labelled = { description: string; asked: string; shown: Choice }
@@ -47,6 +48,13 @@ async function check($: EngineInterface, label: Labelled, observed: Choice) {
 }
 
 export const register: Register = on => {
+  // Only a body replaces the name column; changing `label` leaves it in place.
+  on('ui.render', { component: 'AgentRow' }, async ($, e, next) => {
+    const agents = e.props.parentId ? await $.agent.list() : []
+    const body = rowBody(e.props, await $.clock.now(), agents)
+    return body === undefined ? next(e) : next({ ...e, props: { ...e.props, body } })
+  }).catch(($, e, next) => next(e))
+
   on('turn.step', async function* ($, e, next) {
     const key = e.agentId ?? MAIN
     const isFirst = e.agentId !== undefined && !latest.has(key)
