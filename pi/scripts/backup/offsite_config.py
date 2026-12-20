@@ -352,6 +352,10 @@ class Source:
     paths: tuple[Path, ...]
     excludes: tuple[str, ...] = ()
     compression: str = 'auto'
+    # Linux's exFAT driver does not keep inode numbers stable, the likely reason
+    # restic's default change test (mtime, ctime, size, inode) re-read every file.
+    # On marks the source --ignore-inode: unchanged size and mtime mean unchanged.
+    ignore_inode: bool = False
 
 
 @dataclass(frozen=True)
@@ -389,7 +393,8 @@ class Config:
         return {
             'time-machine': Source('mbp2tbkup', (tm,), (str(tm / 'lock'),), 'off'),
             'exfat512': Source('EXFAT512', (exfat,),
-                              tuple(str(exfat / name) for name in EXFAT_EXCLUDES)),
+                              tuple(str(exfat / name) for name in EXFAT_EXCLUDES),
+                              ignore_inode=True),
             'movingparts': Source('movingparts', tuple(media / name for name in
                                   ('Jake', 'music', 'guitar_tab_archive'))),
             'borg': Source('bigboi', (self.borg,)),

@@ -157,6 +157,8 @@ class Backup:
                 '--one-file-system', '--compression', source.compression]
         for exclude in source.excludes:
             args.extend(('--exclude', exclude))
+        if source.ignore_inode:
+            args.append('--ignore-inode')
         if name == 'time-machine' and self.schedule_guard is not None:
             self.schedule_guard.reserve_capture(self.commands, source.paths[0])
         context = quiesced(self.repo, source.paths[0]) if name == 'time-machine' else nullcontext(None)

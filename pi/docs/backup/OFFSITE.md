@@ -522,7 +522,7 @@ or `check` with `--remote`) while `remote.json` is kind `smb`; local seeds never
 | Tag | Paths | Treatment |
 | --- | --- | --- |
 | `time-machine` | `/mnt/mbp2tbkup/m4mac0.sparsebundle` | Compression off; owned nonempty Samba drain blocks new connections, zero handles required before closing idle trees; gate/handles/mount monitored; source inventory rechecked at end; transient `lock` excluded. |
-| `exfat512` | `/mnt/EXFAT512` | Excludes `van-tv/` like the existing EXFAT snapshot, plus `System Volume Information/` and all `vanpi-network/`. |
+| `exfat512` | `/mnt/EXFAT512` | Excludes `van-tv/` like the existing EXFAT snapshot, plus `System Volume Information/` and all `vanpi-network/`. Backed up with `--ignore-inode` (below). |
 | `movingparts` | `/mnt/movingparts/Jake`, `music`, `guitar_tab_archive` | One snapshot containing those three directories, not the movie/torrent tree. |
 | `borg` | `BORG_REPO` from `backup_conf.sh` (currently `/mnt/bigboi/borg/vanpi-encrypted`) | Holds `data-borg-repo` exclusively, so Borg jobs never write it mid-copy; a busy repository moves this source to the end of the run ([Locks](#locks)). Mounts bigboi through the exact-label helper and releases a mount it created. |
 
@@ -532,6 +532,17 @@ snapshot staging are attempted. The existing `exfat_snapshot.sh` is unchanged.
 Other EXFAT/media files can change while copied; these are file backups, not a
 cross-filesystem application transaction. Stop editing important source files
 while seeding. Restic's unreadable/changed-file errors are failures, not success.
+
+**`exfat512` alone is backed up with restic's `--ignore-inode`** (`Source.ignore_inode`
+in `offsite_config.py`). On 2026-12-19 restic re-read the whole drive each run (about
+3.5 hours for 429 GiB) while uploading almost nothing. The likely cause, not confirmed
+on the Pi, is that Linux's exFAT driver does not keep inode numbers stable, so restic's
+default change test (modification time, ctime, size and inode) sees every file as
+changed. With the flag, a file whose size and
+modification time match the parent snapshot is taken as unchanged. The trade-off: a
+file on EXFAT512 whose content changes while its size and modification time stay the
+same is not re-read, so that change is not backed up until its size or modification
+time changes. The ext4 sources and the Time Machine sparsebundle keep the default test.
 
 Every source gets its own snapshot with `--host vanpi`, its source tag,
 `--one-file-system` and `--no-cache`. Restic starts it with `offsite-incomplete`.

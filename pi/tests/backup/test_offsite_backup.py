@@ -153,6 +153,8 @@ class OffsiteTests(unittest.TestCase):
             self.assertEqual(row[row.index('--compression') + 1], source.compression)
             for exclude in source.excludes:
                 self.assertIn(exclude, row)
+            # Named, not read from Source: exFAT alone has unstable inode numbers.
+            self.assertEqual('--ignore-inode' in row, name == 'exfat512', name)
         self.assertTrue(any('vanpi-network' in arg for arg in by_name['exfat512']))
         self.assertFalse(self.f.cfg.drain.exists())
         status = self.f.run('status')
