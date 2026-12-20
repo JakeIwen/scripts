@@ -223,17 +223,25 @@ well-formed link-down shape: mwan3 tracks `clientwan` offline while it is still
 up and associated; netifd reports the `clientwan` interface down (with
 its mwan3 tracker online, offline, connecting, disconnecting, or disabled with
 tracking paused, as mwan3track leaves it after a lost DHCP lease); the station
-reports an all-zero BSSID (older iwinfo); or the station reports no SSID while
-netifd's device record says carrier off. The router's current iwinfo reports the
-station's own address as its BSSID, so a missing SSID is the only association
-signal there, and it counts only with that carrier record. Each of these still
+reports an all-zero BSSID (older iwinfo); or the station reports no SSID at all,
+whatever netifd's carrier says (off, on, or an unreadable device record). The
+router's current iwinfo reports the station's own address as its BSSID, so a
+missing SSID is the only association signal there. Carrier off is link-down
+evidence; carrier on or unknown means a reassociating station whose identity is
+not established yet (seen mid-flap with carrier on). Neither can ever admit: with
+no SSID there is nothing to match against the pin. Each of these still
 requires `wan`, `lifiwan` and `starwan` to pass their usual checks and the IPv4
 `balanced` policy to hold nothing but `clientwan` (or no route), so no other
 uplink can carry traffic while the transfer waits, and each paused pass repeats
-the full admission, including the SSID pin. A missing SSID with carrier on or an
-unreadable device record, a non-`Client` mode, a malformed row, and a disabled
-tracker while netifd still reports the interface up stay hard
-`uplink:policy-rejected` refusals. The journal adds one
+the full admission, including the SSID pin. On a report that is otherwise
+eligible (tracker online, nonzero BSSID), an SSID that is present but not the
+pin (for example a metered network) stops at once with `uplink:invalid-response`;
+while the report is itself an offline or transitional shape the transfer stays
+paused, and the pin is compared only once the link reports eligible again.
+Outside the all-zero-BSSID shape, which accepts an empty SSID as offline, an
+empty or malformed SSID field is a hard `uplink:policy-rejected` refusal, as
+are a non-`Client` mode, a malformed row, and a disabled tracker while netifd
+still reports the interface up. The journal adds one
 `offsite: clientwan evidence: link=... tracker=... radio=...` line naming the
 interface, tracker and station shape (or the station field that failed), never
 an SSID or address. These refusals

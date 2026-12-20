@@ -1,10 +1,12 @@
 """Which clientwan link-down shapes may pause a verified transfer, and which stay hard refusals.
 
 The router's iwinfo reports the station's own address as its BSSID, so a
-disassociated station shows only a missing SSID; netifd's carrier must confirm
-it. After a lost DHCP lease mwan3track reports the tracker disabled; only an
-interface netifd also reports down makes that link-down evidence. Every shape
-here is a refusal: none can admit a transfer, it can only keep one paused.
+disassociated station shows only a missing SSID; with netifd's carrier off that
+is link-down evidence, and with carrier on or unreadable the station is
+reassociating with no identity yet. After a lost DHCP lease mwan3track reports
+the tracker disabled; only an interface netifd also reports down makes that
+link-down evidence. Every shape here is a refusal: none can admit a transfer,
+it can only keep one paused.
 """
 import unittest
 from unittest.mock import patch
@@ -22,6 +24,18 @@ SSID_FIELD = f'"ssid":"{PIN}",'
 CARRIER_UP = '"carrier":true'
 # Disassociated: no SSID, BSSID still the station's own (nonzero) address, carrier off.
 NO_SSID_DOWN = ROUTER.replace(SSID_FIELD, '').replace(CARRIER_UP, '"carrier":false')
+DEVICE_ROW = 'DEVICE sta0 {"present":true,"carrier":false}'
+# Reassociating: still no SSID, but netifd's carrier on or its record unusable.
+NO_SSID_UP = NO_SSID_DOWN.replace('"carrier":false', CARRIER_UP)
+NO_IDENTITY = {
+    'no-ssid-carrier-up': (NO_SSID_UP,),
+    'no-ssid-carrier-unknown': (NO_SSID_DOWN.replace(DEVICE_ROW, 'DEVICE sta0 null'),
+                                NO_SSID_DOWN.replace('"present":true', '"present":false'),
+                                NO_SSID_DOWN.replace('"carrier":false', '"carrier":0'),
+                                NO_SSID_DOWN.replace('"carrier":false', '"carrier":"false"')),
+}
+# Present but not the pinned SSID: a real network that is not the approved one.
+OTHER_SSID = ROUTER.replace(f'"ssid":"{PIN}"', '"ssid":"denlink"')
 DISABLED = 'clientwan is disabled and tracking is paused (31)'
 DISABLED_DOWN = LINK_DOWN.replace(ONLINE_TRACKER, DISABLED)
 TRACKERS = {
@@ -52,6 +66,31 @@ class LinkDownShapeTests(unittest.TestCase):
                     report = NO_SSID_DOWN.replace(ONLINE_TRACKER, line).replace(ACTIVE_MEMBER, member)
                     self.probe(report, 'clientwan-offline',
                                expected_detail=detail('up', tracker, 'no-ssid-carrier-down'))
+
+    def test_missing_ssid_with_carrier_on_or_unknown_is_offline_in_every_tracker_state(self):
+        for radio, reports in NO_IDENTITY.items():
+            for report in reports:
+                for tracker, line in TRACKERS.items():
+                    for member in DEGRADED_MEMBERS:
+                        with self.subTest(radio=radio, report=report, tracker=tracker, member=member):
+                            self.probe(report.replace(ONLINE_TRACKER, line).replace(ACTIVE_MEMBER, member),
+                                       'clientwan-offline', expected_detail=detail('up', tracker, radio))
+
+    def test_missing_ssid_with_carrier_on_never_lets_another_uplink_carry_traffic(self):
+        for old, new, check in (
+            (ACTIVE_MEMBER, ' wan (100%)\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ' clientwan (50%)\n wan (50%)\n', 'ipv4-policy'),
+            (ACTIVE_MEMBER, ' unreachable\n lifiwan (100%)\n', 'ipv4-policy'),
+        ):
+            with self.subTest(new=new):
+                self.probe(NO_SSID_UP.replace(old, new), 'policy-rejected', check,
+                           expected_detail=detail('up', 'online', 'no-ssid-carrier-up'))
+        self.probe(NO_SSID_UP.replace(ONLINE_TRACKER, DISABLED), 'policy-rejected', 'trackers',
+                   expected_detail=detail('up', 'disabled', 'no-ssid-carrier-up'))
+        for old, new, check in (('lifiwan {"up":false}', 'lifiwan {"up":true}', 'lifiwan-up'),
+                                ('starwan {"up":false}', 'starwan {"up":true}', 'starwan-up')):
+            with self.subTest(new=new):
+                self.probe(NO_SSID_UP.replace(old, new, 1), 'policy-rejected', check)
 
     def test_existing_zero_bssid_and_link_down_shapes_name_their_evidence(self):
         self.probe(base.ZERO_BSSID, 'clientwan-offline', expected_detail=detail('up', 'online', 'zero-bssid'))
@@ -92,19 +131,17 @@ class LinkDownShapeTests(unittest.TestCase):
                 self.probe(LINK_DOWN.replace(ONLINE_TRACKER, line), 'policy-rejected', 'trackers')
 
     def test_ambiguous_or_malformed_station_rows_stay_hard_refusals_naming_the_field(self):
-        device_row = 'DEVICE sta0 {"present":true,"carrier":false}'
+        device_row = DEVICE_ROW
         for report, radio in (
-            (NO_SSID_DOWN.replace('"carrier":false', CARRIER_UP), 'no-ssid-carrier-up'),
-            (NO_SSID_DOWN.replace(device_row, 'DEVICE sta0 null'), 'no-ssid-carrier-unknown'),
-            (NO_SSID_DOWN.replace('"present":true', '"present":false'), 'no-ssid-carrier-unknown'),
-            (NO_SSID_DOWN.replace('"carrier":false', '"carrier":0'), 'no-ssid-carrier-unknown'),
-            (NO_SSID_DOWN.replace('"carrier":false', '"carrier":"false"'), 'no-ssid-carrier-unknown'),
             (NO_SSID_DOWN.replace('"mode":"Client"', '"mode":"Master"'), 'bad-mode'),
+            (NO_SSID_UP.replace('"mode":"Client"', '"mode":"Master"'), 'bad-mode'),
             (NO_SSID_DOWN.replace('"mode":"Client",', ''), 'bad-mode'),
             (NO_SSID_DOWN.replace('02:00:00:00:00:01', 'ff:ff:ff:ff:ff:ff'), 'bad-bssid'),
             (NO_SSID_DOWN.replace(',"bssid":"02:00:00:00:00:01"', ''), 'bad-bssid'),
             (NO_SSID_DOWN.replace('{"mode"', '{"ssid":"","mode"'), 'bad-ssid'),
             (NO_SSID_DOWN.replace('{"mode"', '{"ssid":null,"mode"'), 'bad-ssid'),
+            (NO_SSID_UP.replace('{"mode"', '{"ssid":"","mode"'), 'bad-ssid'),
+            (NO_SSID_UP.replace('02:00:00:00:00:01', 'ff:ff:ff:ff:ff:ff'), 'bad-bssid'),
             (NO_SSID_DOWN.replace('RADIO sta0 {', 'RADIO sta0 ['), 'bad-json'),
             (NO_SSID_DOWN.replace('{"mode"', '{"mode":"Client","mode"'), 'bad-json'),
             (NO_SSID_DOWN.replace(device_row, 'DEVICE sta0 {"carrier":false,"carrier":false}'), 'bad-json'),
@@ -149,8 +186,10 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(self.relay(f'{EVIDENCE_DETAIL_PREFIX}{bad}\n{offline}'), ('uplink:exit', []))
         rejected = '{"error":"uplink inspection failed","reason":"policy-rejected"}'
         policy = f'{base.POLICY_DIAGNOSTIC}radio-identity'
-        line = EVIDENCE_DETAIL_PREFIX + detail('up', 'online', 'no-ssid-carrier-up')
+        line = EVIDENCE_DETAIL_PREFIX + detail('up', 'online', 'bad-ssid')
         self.assertEqual(self.relay(f'{policy}\n{line}\n{rejected}'), ('uplink:policy-rejected', [policy, line]))
+        line = EVIDENCE_DETAIL_PREFIX + detail('up', 'online', 'no-ssid-carrier-up')
+        self.assertEqual(self.relay(f'{line}\n{offline}'), (PausedRetryOnly('uplink:clientwan-offline'), [line]))
         # The detail never precedes the policy line, and a hard check never pauses.
         self.assertEqual(self.relay(f'{line}\n{policy}\n{rejected}'), ('uplink:exit', []))
         self.assertEqual(self.relay(f'{policy}\n{line}\n{offline}'), ('uplink:exit', []))
@@ -207,13 +246,94 @@ class LinkDownRetryTests(RetryClock, unittest.TestCase):
                 self.assertFalse(self.commands.restic)
 
     def test_a_hard_station_refusal_logs_its_field_and_never_pauses(self):
-        self.start(NO_SSID_DOWN.replace('"carrier":false', CARRIER_UP))
+        self.start(NO_SSID_UP.replace('{"mode"', '{"ssid":"","mode"'))
         clock = self.fake_clock()
         with self.assertRaisesRegex(Interrupted, r'uplink:policy-rejected\]$'):
             self.repo.network_guard()
         self.assertEqual(clock.events, [])
         self.assertEqual(self.lines, [f'{base.POLICY_DIAGNOSTIC}radio-identity',
-                                      EVIDENCE_DETAIL_PREFIX + detail('up', 'online', 'no-ssid-carrier-up')])
+                                      EVIDENCE_DETAIL_PREFIX + detail('up', 'online', 'bad-ssid')])
+
+
+class NoIdentityRetryTests(RetryClock, unittest.TestCase):
+    """A station reporting no SSID with carrier on is reassociating: wait while paused, never admit."""
+    setUp = base.GuardTests.setUp
+    start = LinkDownRetryTests.start
+
+    def test_verified_transfer_pauses_through_no_identity_and_resumes_on_the_pinned_ssid(self):
+        # One report per collector run: the refusal that starts the pause, two
+        # paused passes still without an SSID, then the pinned SSID back.
+        reports = iter([NO_SSID_UP.replace(ONLINE_TRACKER, TRACKERS['disconnecting']), NO_SSID_UP,
+                        NO_SSID_UP.replace(ONLINE_TRACKER, TRACKERS['connecting']), ROUTER])
+        self.start(None)
+        run = self.commands.run
+
+        def collector_run(name, *args, **kwargs):
+            if (name, args) == ('uplink', (ROUTER_FLAG,)):
+                self.commands.probes.router = next(reports)
+            return run(name, *args, **kwargs)
+
+        self.enterContext(patch.object(self.commands, 'run', collector_run))
+        clock = self.fake_clock()
+        self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused', 'resumed'])
+        self.assertEqual(next(reports, 'done'), 'done')
+        self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 4)
+        self.assertEqual(self.commands.calls[-1], ('uplink', (base.ANTENNA_FLAG,)))
+        self.assertEqual(self.lines[:2], [
+            EVIDENCE_DETAIL_PREFIX + detail('up', 'disconnecting', 'no-ssid-carrier-up'),
+            'offsite: admission retry starting [after-identity-verification:uplink:clientwan-offline]'
+            + self.lines[1].partition(']')[2]])
+        self.assertIn(EVIDENCE_DETAIL_PREFIX + detail('up', 'connecting', 'no-ssid-carrier-up'), self.lines)
+        self.assertIn('attempt=3 ', self.diagnostics_text)
+        self.assertIn('admission check retried after [after-identity-verification:uplink:clientwan-offline]'
+                      ' (attempt 3)', self.diagnostics_text)
+        self.assertNotIn('policy-rejected', self.diagnostics_text)
+        self.assertNotIn(PIN, self.diagnostics_text)
+
+    def test_no_identity_past_the_window_gives_up_without_resuming(self):
+        self.start(NO_SSID_UP)
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:clientwan-offline\]$'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(sum(clock.sleeps), 225)
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 17)
+        self.assertIn('admission retry gave up attempts=16', self.diagnostics_text)
+
+    def test_an_ssid_that_is_not_the_pin_gives_up_on_the_first_paused_pass(self):
+        self.start(NO_SSID_UP)
+        clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', OTHER_SSID))
+        with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:invalid-response\]$'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 2)
+        self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
+        self.assertNotIn('denlink', self.diagnostics_text)
+
+    def test_an_ssid_that_is_not_the_pin_stops_a_verified_transfer_without_pausing(self):
+        self.start(OTHER_SSID)
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:invalid-response\]$'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, [])
+        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+
+    def test_no_identity_before_verification_refuses_without_retrying(self):
+        for reports in NO_IDENTITY.values():
+            for report in reports:
+                with self.subTest(report=report):
+                    self.commands.probes.router = report
+                    self.commands.calls.clear()
+                    self.repo = RemoteRepository(self.f.cfg, self.commands, self.f.label)
+                    self.repo.require_unlimited(self.schedule)
+                    clock = self.fake_clock()
+                    with self.assertRaisesRegex(Interrupted,
+                                                r'\[before-identity-verification:uplink:clientwan-offline\]$'):
+                        self.repo.network_guard()
+                    self.assertEqual(clock.events, [])
+                    self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+                    self.assertFalse(self.commands.restic)
 
 
 if __name__ == '__main__':

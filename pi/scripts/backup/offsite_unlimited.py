@@ -66,6 +66,9 @@ class Radio(str, Enum):
     LINK_DOWN = 'link-down'  # netifd reports the interface down; there is no radio row
     ZERO_BSSID = 'zero-bssid'
     NO_SSID_CARRIER_DOWN = 'no-ssid-carrier-down'
+    # No SSID while netifd's carrier is on or unreadable: identity not established.
+    NO_SSID_CARRIER_UP = 'no-ssid-carrier-up'
+    NO_SSID_CARRIER_UNKNOWN = 'no-ssid-carrier-unknown'
     # Rejected rows, named by the field that failed:
     BAD_ROWS = 'bad-rows'
     BAD_DEVICE = 'bad-device'
@@ -73,11 +76,15 @@ class Radio(str, Enum):
     BAD_MODE = 'bad-mode'
     BAD_BSSID = 'bad-bssid'
     BAD_SSID = 'bad-ssid'
-    NO_SSID_CARRIER_UP = 'no-ssid-carrier-up'
-    NO_SSID_CARRIER_UNKNOWN = 'no-ssid-carrier-unknown'
 
 
 LINK_DOWN_RADIOS = frozenset({Radio.LINK_DOWN, Radio.ZERO_BSSID, Radio.NO_SSID_CARRIER_DOWN})
+# A reassociating station can report no SSID while netifd's carrier is still (or
+# already) on. With no SSID there is nothing to approve, so these refuse like the
+# link-down shapes (clientwan-offline, retried only while a verified payload is
+# paused) and never admit; an SSID that is present but not the pin stays final.
+NO_IDENTITY_RADIOS = frozenset({Radio.NO_SSID_CARRIER_UP, Radio.NO_SSID_CARRIER_UNKNOWN})
+OFFLINE_RADIOS = LINK_DOWN_RADIOS | NO_IDENTITY_RADIOS
 _TRANSITIONAL = ('connecting', 'disconnecting')
 TRACKER_STATES = ('online', 'offline', 'disabled', *_TRANSITIONAL)
 
@@ -296,10 +303,11 @@ def clientwan_radio(rows, link, mac_address):
         if 'ssid' not in radio:
             # Current iwinfo reports the station's own address as its BSSID, so only
             # the SSID shows association: rpcd omits it when no BSS is associated.
-            # A missing SSID is link-down evidence only with netifd's carrier off.
+            # A missing SSID is link-down evidence only with netifd's carrier off;
+            # otherwise the identity is simply not established (NO_IDENTITY_RADIOS).
             if carrier is False:
                 return None, Radio.NO_SSID_CARRIER_DOWN
-            raise RadioRejected(Radio.NO_SSID_CARRIER_UNKNOWN if carrier is None else Radio.NO_SSID_CARRIER_UP)
+            return None, Radio.NO_SSID_CARRIER_UNKNOWN if carrier is None else Radio.NO_SSID_CARRIER_UP
         field = Radio.BAD_SSID
         require(isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32 and ssid.isprintable())
         return ssid, Radio.ASSOCIATED
@@ -355,7 +363,7 @@ def router_evidence(output, mac_address):
         # mwan3track writes disabled after an ifdown, or when it finds the interface
         # down at start; with the link still up that state is not evidence of either.
         require(clientwan_state != 'disabled' or not link_up)
-    offline = radio in LINK_DOWN_RADIOS or clientwan_state in ('offline', 'disabled')
+    offline = radio in OFFLINE_RADIOS or clientwan_state in ('offline', 'disabled')
     transitional = clientwan_state in _TRANSITIONAL
     degraded = offline or transitional
     with policy_check(PolicyCheck.IPV4_POLICY, lambda _: describe(radio)):
