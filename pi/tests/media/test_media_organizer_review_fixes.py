@@ -1,7 +1,6 @@
 """Regressions from the Oct 31 review of the organizer's apply, mirror and progress paths."""
 import fcntl
 import os
-import threading
 import unittest
 from unittest.mock import patch
 from pi.apps.media_organizer import busy, config, hook, locking, mirror_sync, plans, records, runs
@@ -43,13 +42,19 @@ class BackupSyncExclusionTests(Fixture, unittest.TestCase):
         self.show()
         self.payload('The.Example.S01')  # auto-eligible: confident, existing show
         fd = self.hold_backup_lock()
+        self.addCleanup(os.close, fd)
         seen = []
         real_note = busy.note
+
         def note(**fields):
             real_note(**fields)
             seen.append(busy.current())
-        threading.Timer(0.3, os.close, (fd,)).start()
-        with patch.object(locking, 'BACKUP_POLL_SECONDS', 0.05), \
+            # A timed release can expire during planning, before apply sees the busy lock.
+            if len(seen) == 1:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+
+        with patch.object(config, 'MIRROR_LOCK_WAIT_SECONDS', 2), \
+                patch.object(locking, 'BACKUP_POLL_SECONDS', 0.05), \
                 patch('pi.apps.media_organizer.apply.note', side_effect=note):
             result = hook.post_download(self.preferences())
         self.assertIsNone(result['error'])
