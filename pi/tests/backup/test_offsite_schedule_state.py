@@ -14,12 +14,18 @@ from pi.tests.backup.offsite_schedule_fixtures import ScheduledCase
 
 
 class ScheduleStateTests(ScheduledCase):
-    def test_network_retries_restore_failures_keep_a_minute_floor_and_rotate(self):
+    def record_recent_time_machine_success(self):
         progress = self.progress()
+        progress['sources'][TIME_MACHINE].update(last_ok=self.clock.time(), receipt='e' * 64)
+        state.save_progress(self.cfg, self.opt, progress)
+        return progress
+
+    def test_network_retries_restore_failures_keep_a_minute_floor_and_rotate(self):
+        progress = self.record_recent_time_machine_success()
         progress['failures'] = 4
         state.save_progress(self.cfg, self.opt, progress)
         self.probes.peer['Online'] = False
-        attempts = ('exfat512', 'exfat512', 'exfat512', 'borg', 'borg', 'borg', TIME_MACHINE)
+        attempts = ('exfat512', 'exfat512', 'exfat512', 'borg', 'borg', 'borg')
         for index, name in enumerate(attempts):
             self.tick()
             progress = self.progress()
@@ -30,10 +36,7 @@ class ScheduleStateTests(ScheduledCase):
             self.assertEqual(progress['next_at'], self.clock.time() + state.NETWORK_RETRY)
             self.assertEqual(progress['sources'][TIME_MACHINE]['retry_at'], 0)
             network = state.load_network(self.cfg)
-            if name == TIME_MACHINE:
-                self.assertIsNone(network)
-            else:
-                self.assertEqual((network['source'], network['count']), (name, index % 3 + 1))
+            self.assertEqual((network['source'], network['count']), (name, index % 3 + 1))
             self.clock.advance(state.NETWORK_RETRY - 1)
             self.ready(os.EX_TEMPFAIL)
             self.assertEqual(progress, self.progress())
@@ -50,14 +53,14 @@ class ScheduleStateTests(ScheduledCase):
         now = self.clock.time()
         progress['sources']['borg']['attempt'] = now - 1
         network = dict(schema=1, repo_id=progress['repo_id'], source='borg', attempt=now-1, count=2)
-        ordinary = ['exfat512', TIME_MACHINE, 'movingparts', 'borg']
+        ordinary = [TIME_MACHINE, 'exfat512', 'movingparts', 'borg']
         for failures in range(5):
             for reason in state.Reason:
                 with self.subTest(failures=failures, reason=reason):
                     progress.update(failures=failures, last_reason=reason)
                     sticky = reason == state.Reason.NETWORK or (failures in (1, 2) and reason == state.Reason.STALLED)
                     self.assertEqual(state.due_sources(progress, now, network),
-                                     ['borg', *ordinary[:-1]] if sticky else ordinary)
+                                     [TIME_MACHINE, 'borg', *ordinary[1:-1]] if sticky else ordinary)
         progress['last_reason'] = state.Reason.NETWORK
         for bad in (None, {**network, 'count': 3}, {**network, 'repo_id': 'f' * 64},
                     {**network, 'attempt': now - 2}, {**network, 'source': 'exfat512'}):
@@ -66,21 +69,21 @@ class ScheduleStateTests(ScheduledCase):
         state.save_network(self.cfg, progress, 'borg', now - 1, {**network, 'count': 3})
         self.assertEqual(state.load_network(self.cfg)['count'], 3)
 
-    def test_sticky_retry_does_not_guess_across_ties_or_promote_time_machine_or_non_due_sources(self):
+    def test_sticky_retry_does_not_guess_across_ties_or_promote_non_due_sources(self):
         progress = self.progress()
         now = self.clock.time()
         progress.update(failures=1, next_at=now, last_reason=state.Reason.NETWORK)
         progress['sources']['borg']['attempt'] = now - 1
         progress['sources'][TIME_MACHINE]['attempt'] = now - 1
         network = dict(schema=1, repo_id=progress['repo_id'], source='borg', attempt=now-1, count=1)
-        ordinary = ['exfat512', 'movingparts', 'borg', TIME_MACHINE]
+        ordinary = [TIME_MACHINE, 'exfat512', 'movingparts', 'borg']
         self.assertEqual(state.due_sources(progress, now, network), ordinary)
         progress['sources'][TIME_MACHINE]['attempt'] = now
         self.assertEqual(state.due_sources(progress, now, {**network, 'source': TIME_MACHINE, 'attempt': now}),
                          ordinary)
         progress['sources'][TIME_MACHINE]['attempt'] = None
         progress['sources']['borg'].update(last_ok=now, receipt='d' * 64)
-        self.assertEqual(state.due_sources(progress, now, network), ['exfat512', TIME_MACHINE, 'movingparts'])
+        self.assertEqual(state.due_sources(progress, now, network), [TIME_MACHINE, 'exfat512', 'movingparts'])
 
     def test_network_hint_ignores_malformed_content_but_not_unsafe_metadata(self):
         path = self.cfg.state / state.NETWORK
@@ -96,6 +99,7 @@ class ScheduleStateTests(ScheduledCase):
             state.load_network(self.cfg)
 
     def test_a_crash_between_ledger_and_hint_saves_does_not_promote_the_source(self):
+        self.record_recent_time_machine_success()
         self.probes.peer['Online'] = False
         self.tick()
         hint = state.load_network(self.cfg)
@@ -108,6 +112,7 @@ class ScheduleStateTests(ScheduledCase):
         self.assertEqual(due[0], 'borg')
 
     def test_stale_hint_is_not_counted_after_an_intervening_attempt(self):
+        self.record_recent_time_machine_success()
         self.probes.peer['Online'] = False
         self.tick()
         self.clock.advance(state.NETWORK_RETRY)
@@ -129,7 +134,8 @@ class ScheduleStateTests(ScheduledCase):
         state.begin(progress, 'exfat512', now)
         state.save_progress(self.cfg, self.opt, progress)
         self.assertFalse(state.due_sources(self.progress(), now + 1799))
-        self.assertEqual(state.due_sources(self.progress(), now + 1800)[0], 'borg')
+        self.assertEqual(state.due_sources(self.progress(), now + 1800),
+                         [TIME_MACHINE, 'borg', 'movingparts', 'exfat512'])
         with self.assertRaises(ValueError):
             state.finish(progress, 'exfat512', now, state.Reason.OK, 'short receipt')
         self.assertIsNone(progress['sources']['exfat512']['last_ok'])

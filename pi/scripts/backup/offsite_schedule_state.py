@@ -20,6 +20,7 @@ WEEK = 7 * 86400
 TICK = 15 * 60
 BACKOFF = (1800, 3600, 7200, 14400)
 TM_LIMIT = 2
+TM_DEADLINE_GAP = 2 * 3600
 ORDER = ('exfat512', BORG_SOURCE, TIME_MACHINE, 'movingparts')
 
 
@@ -222,14 +223,16 @@ def due_sources(progress, now, network=None):
     reason = progress['last_reason']
     stalled_retry = reason == Reason.STALLED and progress['failures'] in (1, 2)
     network_retry = reason == Reason.NETWORK and network is not None and network['count'] <= NETWORK_STICKY_LIMIT
-    if not (stalled_retry or network_retry):
-        return due
-
-    name = latest_source(progress)
-    if name != TIME_MACHINE and name in due:
-        if stalled_retry or network_matches(network, progress, name, sources[name]['attempt']):
-            due.remove(name)
-            due.insert(0, name)
+    if stalled_retry or network_retry:
+        name = latest_source(progress)
+        if name != TIME_MACHINE and name in due:
+            if stalled_retry or network_matches(network, progress, name, sources[name]['attempt']):
+                due.remove(name)
+                due.insert(0, name)
+    # The Mac backup takes priority even over another source's sticky retry.
+    if TIME_MACHINE in due:
+        due.remove(TIME_MACHINE)
+        due.insert(0, TIME_MACHINE)
     return due
 
 
@@ -240,21 +243,27 @@ def begin(progress, name, now):
     progress['sources'][name]['attempt'] = now
 
 
-def finish(progress, name, now, reason, receipt=None, *, prior_failures=None):
+def finish(progress, name, now, reason, receipt=None, *, prior_failures=None, made_progress=False):
     source = progress['sources'][name]
     if reason == Reason.OK:
         if not valid_id(receipt):
             raise ValueError('Missing verified offsite receipt')
         source.update(last_ok=now, receipt=receipt, tm_deadlines=0)
         progress.update(failures=0, next_at=now + TICK)
-    elif reason == Reason.NETWORK:
+    elif reason in (Reason.NETWORK, Reason.IGNITION):
         if type(prior_failures) is not int or not 0 <= prior_failures <= len(BACKOFF):
             raise ValueError('Missing pre-attempt failure count')
         progress.update(failures=prior_failures, next_at=now + NETWORK_RETRY)
     else:
         progress['next_at'] = now + BACKOFF[progress['failures'] - 1]
+    if name == TIME_MACHINE:
         if reason == Reason.DEADLINE:
-            source['tm_deadlines'] += 1
-            if source['tm_deadlines'] == TM_LIMIT:
-                reason = Reason.EXHAUSTED
+            # Give the Mac a chance to use its reopened share before another capture.
+            source['retry_at'] = now + TM_DEADLINE_GAP
+            if not made_progress:
+                source['tm_deadlines'] += 1
+                if source['tm_deadlines'] == TM_LIMIT:
+                    reason = Reason.EXHAUSTED
+        elif reason not in (Reason.OK, Reason.EXHAUSTED):
+            source['retry_at'] = 0
     progress['last_reason'] = reason

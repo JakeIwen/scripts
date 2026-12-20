@@ -59,7 +59,10 @@ class CaptureAndDeadlineTests(ScheduledCase):
         self.tick()
         self.assertEqual(self.progress()['last_reason'], state.Reason.DEADLINE)
         self.assertFalse(self.cfg.drain.exists())
-        self.clock.advance(state.WEEK - schedule.TM_DEADLINE - 1)
+        progress = self.progress()
+        self.assertEqual(progress['sources'][TIME_MACHINE]['tm_deadlines'], 1)
+        self.assertEqual(progress['sources'][TIME_MACHINE]['retry_at'], self.clock.time() + 2 * 3600)
+        self.clock.advance(state.TM_DEADLINE_GAP - 1)
         self.ready(os.EX_TEMPFAIL)
         self.clock.advance(1)
         self.only_due(TIME_MACHINE)
@@ -80,6 +83,99 @@ class CaptureAndDeadlineTests(ScheduledCase):
             schedule.reset_tm_deadlines(self.cfg)
         progress['sources'][TIME_MACHINE]['tm_deadlines'] = 0
         self.assertEqual(self.progress(), progress)
+
+    def test_progressing_deadline_keeps_count_and_gives_mac_a_two_hour_gap(self):
+        self.only_due(TIME_MACHINE)
+        progress = self.progress()
+        progress['sources'][TIME_MACHINE]['tm_deadlines'] = 1
+        state.save_progress(self.cfg, self.opt, progress)
+
+        def expire_after_transfer(_commands, name, args):
+            if name == 'restic' and 'snapshots' in args:
+                self.clock.advance(schedule.TM_DEADLINE)
+
+        self.on_command = expire_after_transfer
+        self.tick()
+        now = self.clock.time()
+        progress = self.progress()
+        self.assertEqual(progress['last_reason'], state.Reason.DEADLINE)
+        self.assertEqual(progress['sources'][TIME_MACHINE]['tm_deadlines'], 1)
+        self.assertEqual(progress['next_at'], now + state.BACKOFF[0])
+        self.assertEqual(progress['sources'][TIME_MACHINE]['retry_at'], now + 2 * 3600)
+        self.assertEqual(state.due_sources(progress, now + 2 * 3600 - 1), [])
+        self.assertEqual(state.due_sources(progress, now + 2 * 3600), [TIME_MACHINE])
+
+    def test_network_stop_after_capture_releases_the_week_and_retries_after_one_minute(self):
+        self.only_due(TIME_MACHINE)
+        progress = self.progress()
+        progress['failures'] = 2
+        state.save_progress(self.cfg, self.opt, progress)
+
+        def drop_peer(_commands, name, args):
+            if name == 'restic' and 'backup' in args:
+                self.assertTrue(self.cfg.drain.is_file())
+                self.assertEqual(self.progress()['sources'][TIME_MACHINE]['retry_at'],
+                                 self.clock.time() + state.WEEK)
+                self.probes.peer['Online'] = False
+
+        self.on_command = drop_peer
+        self.tick()
+        progress = self.progress()
+        self.assertEqual((progress['last_reason'], progress['failures']), (state.Reason.NETWORK, 2))
+        self.assertEqual(progress['next_at'], self.clock.time() + state.NETWORK_RETRY)
+        self.assertEqual(progress['sources'][TIME_MACHINE]['retry_at'], 0)
+        self.on_command = None
+        self.probes.peer['Online'] = True
+        self.clock.advance(state.NETWORK_RETRY - 1)
+        self.ready(os.EX_TEMPFAIL)
+        self.clock.advance(1)
+        self.ready()
+        self.tick()
+        self.assertEqual(self.progress()['last_reason'], state.Reason.OK)
+
+    def test_ignition_after_capture_releases_the_week_without_bumping_failures_or_network_stickiness(self):
+        self.only_due(TIME_MACHINE)
+        now = self.clock.time()
+        progress = self.progress()
+        state.begin(progress, 'borg', now)
+        state.finish(progress, 'borg', now, state.Reason.NETWORK, prior_failures=3)
+        state.save_progress(self.cfg, self.opt, progress)
+        state.save_network(self.cfg, progress, 'borg', None, None)
+        self.assertIsNotNone(state.load_network(self.cfg))
+        self.clock.advance(state.NETWORK_RETRY)
+
+        def turn_on_ignition(_commands, name, args):
+            if name == 'restic' and 'backup' in args:
+                self.assertTrue(self.cfg.drain.is_file())
+                self.assertEqual(self.progress()['sources'][TIME_MACHINE]['retry_at'],
+                                 self.clock.time() + state.WEEK)
+                self.cfg.ignition.touch()
+
+        self.on_command = turn_on_ignition
+        self.tick()
+        progress = self.progress()
+        self.assertEqual((progress['last_reason'], progress['failures']), (state.Reason.IGNITION, 3))
+        self.assertEqual(progress['next_at'], self.clock.time() + state.NETWORK_RETRY)
+        self.assertEqual(progress['sources'][TIME_MACHINE]['retry_at'], 0)
+        self.assertIsNone(state.load_network(self.cfg))
+        self.assertFalse(self.cfg.drain.exists())
+        self.on_command = None
+        self.clock.advance(state.NETWORK_RETRY)
+        self.ready(os.EX_TEMPFAIL)
+        self.cfg.ignition.unlink()
+        self.ready()
+
+    def test_failed_transfer_after_capture_releases_the_week_but_keeps_backoff(self):
+        self.only_due(TIME_MACHINE)
+        self.f.state['backup_failure'] = True
+        self.f.save()
+        self.tick()
+        progress = self.progress()
+        self.assertEqual(progress['last_reason'], state.Reason.FAILED)
+        self.assertEqual(progress['sources'][TIME_MACHINE]['retry_at'], 0)
+        self.assertEqual(progress['next_at'], self.clock.time() + state.BACKOFF[0])
+        self.assertEqual(state.due_sources(progress, progress['next_at'] - 1), [])
+        self.assertEqual(state.due_sources(progress, progress['next_at']), [TIME_MACHINE])
 
     def test_failed_deferred_disk_release_does_not_mask_tm_deadlines(self):
         label = self.cfg.sources()[TIME_MACHINE].label
@@ -136,6 +232,10 @@ class CaptureAndDeadlineTests(ScheduledCase):
         self.assertFalse(self.cfg.drain.exists())
         progress = self.progress()
         self.assertEqual(progress['last_reason'], state.Reason.STALLED)
+        self.assertEqual(progress['sources'][TIME_MACHINE]['retry_at'], 0)
+        self.assertEqual(progress['next_at'], self.clock.time() + state.BACKOFF[0])
+        self.assertEqual(state.due_sources(progress, progress['next_at'] - 1), [])
+        self.assertEqual(state.due_sources(progress, progress['next_at']), [TIME_MACHINE])
         self.assertEqual(progress['sources'][TIME_MACHINE]['tm_deadlines'], 0)
         self.assertIsNone(progress['sources'][TIME_MACHINE]['receipt'])
         self.assertFalse((self.f.root / 'receipt.json').exists())

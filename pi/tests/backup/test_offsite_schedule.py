@@ -118,7 +118,7 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertFalse(self.named('notify'))
         self.assertEqual(self.status()['result'], 'interrupted')
         self.assertEqual(self.progress()['next_at'], self.clock.time() + state.NETWORK_RETRY)
-        self.assertIsNone(self.progress()['sources']['exfat512']['last_ok'])
+        self.assertIsNone(self.progress()['sources'][locks.TIME_MACHINE]['last_ok'])
 
     def test_classified_offline_refusal_uses_network_floor(self):
         self.probes.probes.router = OFFLINE
@@ -208,6 +208,19 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.condition()
         self.assertFalse(self.stamp.exists())
         self.assertFalse(self.ledger.exists())
+        self.assertFalse(self.named('restic'))
+
+    def test_managed_condition_rechecks_ignition_in_one_minute_without_admitting(self):
+        self.cfg.ignition.touch()
+        self.assertIn('scheduled skip (ignition); next full check: about a minute',
+                      self.condition(os.EX_TEMPFAIL))
+        self.assertEqual(json.loads(self.stamp.read_text()), self.clock.time() + state.NETWORK_RETRY)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.ledger.exists())
+        self.cfg.ignition.unlink()
+        self.clock.advance(state.NETWORK_RETRY)
+        self.condition()
+        self.assertFalse(self.stamp.exists())
         self.assertFalse(self.named('restic'))
 
     def test_not_due_stamp_caps_to_floor_or_reverts_to_fifteen_minutes(self):
@@ -377,6 +390,7 @@ class ScheduleAdmissionTests(ScheduledCase):
     def queue_borg_retry(self):
         progress = self.progress()
         now = self.clock.time()
+        progress['sources'][locks.TIME_MACHINE].update(last_ok=now, receipt='e' * 64)
         state.begin(progress, 'borg', now)
         state.finish(progress, 'borg', now, state.Reason.NETWORK, prior_failures=0)
         state.save_progress(self.cfg, self.opt, progress)
@@ -408,7 +422,7 @@ class ScheduleAdmissionTests(ScheduledCase):
                 cloud_backup_requests.request(self.jobs[backup_priority.PriorityMode.PI].directory)
         self.on_command = change
         self.assertIn('cloud-priority', self.tick())
-        self.assertIsNone(self.progress()['sources']['exfat512']['last_ok'])
+        self.assertIsNone(self.progress()['sources'][locks.TIME_MACHINE]['last_ok'])
         self.assertFalse(self.named('notify'))
         with locks.held(locks.LockClass.CLOUD, locks.CLOUD_SLOT):
             self.assertEqual(self.status()['result'], 'interrupted')
@@ -419,7 +433,7 @@ class ScheduleAdmissionTests(ScheduledCase):
                 self.pause()
         self.on_command = change
         self.assertIn('paused', self.tick())
-        self.assertIsNone(self.progress()['sources']['exfat512']['receipt'])
+        self.assertIsNone(self.progress()['sources'][locks.TIME_MACHINE]['receipt'])
         self.assertTrue((self.f.root / 'receipt.json').exists())
         self.assertTrue(self.control()['paused'])
         self.clock.advance(state.WEEK)
@@ -438,9 +452,10 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertTrue(self.control()['paused'])
         self.assertEqual(self.control()['sources'], list(self.cfg.sources()))
         self.assertFalse(self.ledger.exists())
-        self.assertFalse(self.calls)
+        self.assertEqual(self.calls, [('smbstatus', ('--json',))])
 
     def test_interrupted_upload_backs_off_only_if_deferred_release_records_error(self):
+        self.only_due('exfat512')
         def drop_peer(_commands, name, args):
             if name == 'restic' and 'backup' in args:
                 self.probes.peer['Online'] = False
@@ -476,6 +491,7 @@ class ScheduleAdmissionTests(ScheduledCase):
                 self.clock.advance(delay)
 
     def test_readback_failure_retries_the_same_source_and_verified_success_resets_backoff(self):
+        self.only_due('exfat512')
         self.probes.after_probe = lambda row: self.probes.peer.update(Online=False) if (
             (self.f.root / 'receipt.json').exists()) else None
         self.tick()
@@ -504,13 +520,16 @@ class ScheduleAdmissionTests(ScheduledCase):
         writes = []
         def fail_final(path, value):
             writes.append(path)
-            if len(writes) > 1:
+            if len(writes) > 2:
                 raise OSError('no space left')
             durable_json(path, value)
         with patch.object(state, 'durable_json', fail_final):
             self.tick(1)
-        self.assertEqual(self.progress()['last_reason'], state.Reason.STARTED)
-        self.assertIsNone(self.progress()['sources']['exfat512']['last_ok'])
+        progress = self.progress()
+        self.assertEqual(progress['last_reason'], state.Reason.STARTED)
+        tm = progress['sources'][locks.TIME_MACHINE]
+        self.assertIsNone(tm['last_ok'])
+        self.assertEqual(tm['retry_at'], self.clock.time() + state.WEEK)
         self.assertFalse(self.named('notify'))
         self.ready(os.EX_TEMPFAIL)
 

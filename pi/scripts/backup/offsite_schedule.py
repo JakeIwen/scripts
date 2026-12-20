@@ -161,7 +161,7 @@ def stamp_next_check(epoch=None):
 
 def skip(reason, advisory, managed, *, next_at=0):
     now = int(time.time())
-    if network_wait(reason):
+    if reason == Reason.IGNITION or network_wait(reason):
         delay = NETWORK_RETRY
         when = 'about a minute'
     elif now < next_at < now + TICK:
@@ -314,7 +314,8 @@ def run_attempt(repo, name, schedule, progress, network):
     row = backup.state['sources'][name]
     if reason == Reason.OK and row['result'] != Result.OK:
         raise RuntimeError('Missing completed source')
-    finish(progress, name, int(time.time()), reason, row.get('receipt'), prior_failures=attempt.prior_failures)
+    finish(progress, name, int(time.time()), reason, row.get('receipt'),
+           prior_failures=attempt.prior_failures, made_progress=any(attempt.maxima.values()))
     save_progress(repo.cfg, schedule, progress)
     save_network(repo.cfg, progress, name, attempt.previous_attempt, network)
     print(f"offsite: scheduled {name}: {progress['last_reason']}; next eligible tick at or after "
@@ -367,7 +368,7 @@ def disable(cfg):
 
 
 def reset_tm_deadlines(cfg):
-    """Do not undo the weekly reservation or reset any global/source retry evidence."""
+    """Clear the suspension without changing the retry floor or other retry evidence."""
     with operator_lock(cfg) as schedule:
         if not schedule:
             raise ValueError('No offsite schedule exists')

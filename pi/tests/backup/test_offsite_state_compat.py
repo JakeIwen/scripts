@@ -271,7 +271,31 @@ class ScheduleLedgerCompatibilityTests(ScheduledCase):
             due = reader.due_sources(actual, actual['next_at'])
             legacy_sticky = (reader is self.legacy and reason == 'NETWORK' or reason == 'STALLED') and (
                 progress['failures'] in (1, 2))
-            self.assertEqual(due[0], name if legacy_sticky else 'exfat512')
+            if reader is schedule_state:
+                self.assertEqual(due[0], backup_locks.TIME_MACHINE)
+            else:
+                self.assertEqual(due[0], name if legacy_sticky else 'exfat512')
+
+    def test_time_machine_ledger_accepts_legacy_reservation_and_new_retry_floors(self):
+        now = self.clock.time()
+        name = backup_locks.TIME_MACHINE
+        progress = self.legacy.load_progress(self.cfg, self.opt)
+        self.legacy.begin(progress, name, now)
+        progress['sources'][name]['retry_at'] = now + self.legacy.WEEK
+        self.legacy.finish(progress, name, now, self.legacy.Reason.FAILED)
+        self.legacy.save_progress(self.cfg, self.opt, progress)
+        self.assertEqual(self.progress(), progress)
+        self.assertNotIn(name, schedule_state.due_sources(self.progress(), now + self.legacy.WEEK - 1))
+
+        for reason, delay in ((schedule_state.Reason.NETWORK, 0),
+                              (schedule_state.Reason.IGNITION, 0),
+                              (schedule_state.Reason.DEADLINE, schedule_state.TM_DEADLINE_GAP)):
+            with self.subTest(reason=reason):
+                schedule_state.begin(progress, name, now)
+                schedule_state.finish(progress, name, now, reason, prior_failures=1, made_progress=True)
+                self.assertEqual(progress['sources'][name]['retry_at'], now + delay if delay else 0)
+                schedule_state.save_progress(self.cfg, self.opt, progress)
+                self.assertEqual(self.legacy.load_progress(self.cfg, self.opt), progress)
 
 
 if __name__ == '__main__':

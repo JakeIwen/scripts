@@ -48,10 +48,11 @@ service exits (five-second timer accuracy). The hourly fallback wakes the same
 service if a startup condition leaves no inactive transition. The managed Bash
 condition skips without launching Python while the root-owned
 `/run/vanpi-offsite/next-check` stamp is valid and in the future. A network wait
-sets it one minute ahead; other skips set it 15 minutes ahead, or at an earlier
-future ledger floor when not due or in backoff. A passing condition clears it so
-the first tick after the worker exits checks again. A missing or invalid stamp
-runs the full check; it never bypasses admission. `schedule-ready` is read-only.
+or ignition skip sets it one minute ahead; other skips set it 15 minutes ahead,
+or at an earlier future ledger floor when not due or in backoff. A passing
+condition clears it so the first tick after the worker exits checks again. A
+missing or invalid stamp runs the full check; it never bypasses admission.
+`schedule-ready` is read-only.
 
 When no payload is active, the worker repeats the full admission check once immediately
 with fresh evidence and normal probe timeouts after a probe timeout or the strict
@@ -85,9 +86,11 @@ recover. The job does not reset unrelated connections to speed this up.
 
 A crash retains the backoff recorded when the attempt began. Faults back off
 for 30 minutes, one hour, two hours and then four hours. A verified success
-resets the failure count and keeps the 15-minute floor. A network refusal
-(`network-refused`) restores the pre-attempt failure count and is eligible again
-in one minute. Only the following stage/reason pairs are network waits:
+resets the failure count and keeps the 15-minute floor. An ignition stop or
+network refusal (`network-refused`) restores the pre-attempt failure count and
+sets a one-minute retry floor. An ignition stop does not earn sticky retry
+priority, and no attempt can start while ignition is on. Only the following
+stage/reason pairs are network waits:
 
 | Stage | Reasons |
 |---|---|
@@ -114,12 +117,13 @@ none permits a transfer. A recorded cleanup error uses fault backoff even
 after a network interruption; harmless cleanup notes do not change the result.
 These classifications never decide whether a paused payload can resume.
 
-The next eligible tick prefers the uniquely most recently attempted source if
-it is due, is not Time Machine, and has either stalled (`no-progress`) with one
-or two failures, or had no more than two consecutive network refusals for that
-source. The private `schedule-network.json` sidecar records those refusals
-separately; its counter saturates at three. A missing or stale hint, a tie, or
-three refusals restores ordinary oldest-attempt-first rotation. A blocked first
+Time Machine is the priority source and goes first when due. Among the other
+sources, the next eligible tick prefers the uniquely most recently attempted
+source if it is due and has either stalled (`no-progress`) with one or two
+failures, or had no more than two consecutive network refusals for that source.
+The private `schedule-network.json` sidecar records those refusals separately;
+its counter saturates at three. A missing or stale hint, a tie, or three
+refusals restores ordinary oldest-attempt-first rotation. A blocked first
 choice yields to other due sources in the same tick; only one attempt starts.
 A link that repeatedly passes admission then drops may restart a run every
 minute. The bound limits priority, not how often a run is attempted.
@@ -137,9 +141,15 @@ A scheduled transfer stops after an hour without increasing processed bytes
 or files. The service has a 48-hour outer limit. Time Machine has tighter
 limits: the Mac must release its image naturally. The Pi never forces a detach
 or disables the Mac's hourly backups. Once capture starts, the existing Samba
-gate keeps the share unavailable during the copy. An attempt reserves the week
-and has an 18-hour limit; two deadline failures suspend **only Time Machine**.
-If handles never close or the upload is too slow, this source may not catch up.
+gate keeps the share unavailable during the copy. Capture reserves the week
+in case the worker crashes without recording an outcome. A verified success
+keeps the weekly cadence; a recorded early stop releases the reservation and
+uses the one-minute network or ignition floor, or the ordinary fault backoff.
+An attempt that reaches the 18-hour deadline waits at least two hours so the
+Mac can run its own hourly backups. Only deadlines without increasing processed bytes or files count
+toward suspension. Two such deadlines suspend **only Time Machine** until an
+operator resets the count; a verified Time Machine success also clears it.
+If handles never close, this source cannot start.
 After an unclean shutdown, follow [the gate recovery procedure](OFFSITE.md)
 before attempting another capture. Never delete a gate just because it is old.
 
@@ -207,7 +217,7 @@ in memory, not command arguments, transcripts or shell history:
   fails closed; investigate it rather than deleting state to force a run.
 - `offsite_schedule.reset_tm_deadlines(cfg)` after stopping the units clears
   only the exhausted deadline count. Use it after resolving the cause. It
-  does not clear a hold or cancel the weekly reservation.
+  does not clear a hold or change the retry floor.
 
 These operations require an idle offsite job lock. Do not race an installer.
 After opt-in, or after a reset with the opt-in still enabled, run
