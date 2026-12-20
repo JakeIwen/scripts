@@ -287,8 +287,8 @@ class Attempt:
             reason = self.reason or self.interrupted_outcome(backup.state.get('cause', ''))
         else:
             reason = Reason.OK if rc == 0 and result == Result.OK else Reason.FAILED
-        # A failed deferred disk release still needs backoff after a network stop.
-        if reason == Reason.NETWORK and backup.state.get('cleanup_errors'):
+        # A failed deferred disk release needs fault backoff, not a quick retry.
+        if reason in (Reason.NETWORK, Reason.IGNITION) and backup.state.get('cleanup_errors'):
             return Reason.FAILED
         return reason
 

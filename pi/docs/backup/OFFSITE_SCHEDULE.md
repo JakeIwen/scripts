@@ -114,7 +114,8 @@ router report; the journal prints `offsite: router policy check failed: <token>`
 `tailscale-status:peer-missing`, and `route:wrong-device` can persist after a
 configuration change. They are still rechecked each minute as network waits;
 none permits a transfer. A recorded cleanup error uses fault backoff even
-after a network interruption; harmless cleanup notes do not change the result.
+after a network interruption or ignition stop; harmless cleanup notes do not
+change the result.
 These classifications never decide whether a paused payload can resume.
 
 Time Machine is the priority source and goes first when due. Among the other

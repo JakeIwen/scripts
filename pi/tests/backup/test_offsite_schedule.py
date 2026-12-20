@@ -456,39 +456,56 @@ class ScheduleAdmissionTests(ScheduledCase):
 
     def test_interrupted_upload_backs_off_only_if_deferred_release_records_error(self):
         self.only_due('exfat512')
-        def drop_peer(_commands, name, args):
+        def interrupt(_commands, name, args):
             if name == 'restic' and 'backup' in args:
-                self.probes.peer['Online'] = False
-
-        self.on_command = drop_peer
-        for fixture_flag, cleanup_field, reason, failures, delay in (
-            ('drained_before_release', 'cleanup_notes', state.Reason.NETWORK, 0, state.NETWORK_RETRY),
-            ('release_failure', 'cleanup_errors', state.Reason.FAILED, 1, state.BACKOFF[0]),
-        ):
-            with self.subTest(release=fixture_flag):
-                self.calls.clear()
-                self.probes.peer['Online'] = True
-                self.f.reload()
-                self.f.state['mounts'].pop(str(self.cfg.mount_root / 'EXFAT512'), None)
-                self.f.state.pop('drained_before_release', None)
-                self.f.state[fixture_flag] = 'EXFAT512'
-                self.f.save()
-                log = self.tick()
-                self.assertIn('scheduled admission refused [after-identity-verification:tailscale-status:peer-offline]',
-                              log)
-                self.assertIn(['mounts', 'release', 'EXFAT512'], self.f.calls())
-                status = self.status()
-                self.assertEqual(status['result'], 'interrupted')
-                self.assertTrue(status[cleanup_field][0].startswith('EXFAT512:'))
-                if reason == state.Reason.NETWORK:
-                    self.assertNotIn('cleanup_errors', status)
-                    self.assertEqual(state.load_network(self.cfg)['count'], 1)
+                if stop == state.Reason.IGNITION:
+                    self.cfg.ignition.touch()
                 else:
-                    self.assertIsNone(state.load_network(self.cfg))
-                progress = self.progress()
-                self.assertEqual((progress['last_reason'], progress['failures'], progress['next_at']),
-                                 (reason, failures, self.clock.time() + delay))
-                self.clock.advance(delay)
+                    self.probes.peer['Online'] = False
+
+        self.on_command = interrupt
+        for stop in (state.Reason.NETWORK, state.Reason.IGNITION):
+            for fixture_flag, cleanup_field, prior in (
+                ('drained_before_release', 'cleanup_notes', 3 if stop == state.Reason.IGNITION else 0),
+                ('release_failure', 'cleanup_errors', 0),
+            ):
+                with self.subTest(stop=stop, release=fixture_flag):
+                    self.calls.clear()
+                    self.probes.peer['Online'] = True
+                    self.cfg.ignition.unlink(missing_ok=True)
+                    progress = self.progress()
+                    progress['failures'] = prior
+                    state.save_progress(self.cfg, self.opt, progress)
+                    self.f.reload()
+                    self.f.state['mounts'].pop(str(self.cfg.mount_root / 'EXFAT512'), None)
+                    self.f.state.pop('drained_before_release', None)
+                    self.f.state.pop('release_failure', None)
+                    self.f.state[fixture_flag] = 'EXFAT512'
+                    self.f.save()
+                    before = len(self.f.calls())
+                    log = self.tick()
+                    if stop == state.Reason.NETWORK:
+                        self.assertIn('scheduled admission refused [after-identity-verification:tailscale-status:peer-offline]',
+                                      log)
+                    self.assertIn(['mounts', 'release', 'EXFAT512'], self.f.calls()[before:])
+                    status = self.status()
+                    self.assertEqual(status['result'], 'interrupted')
+                    if stop == state.Reason.IGNITION:
+                        self.assertTrue(status['cause'].startswith('Ignition is on'))
+                    self.assertTrue(status[cleanup_field][0].startswith('EXFAT512:'))
+                    reason, failures, delay = stop, prior, state.NETWORK_RETRY
+                    if cleanup_field == 'cleanup_errors':
+                        reason, failures, delay = state.Reason.FAILED, 1, state.BACKOFF[0]
+                    else:
+                        self.assertNotIn('cleanup_errors', status)
+                    if reason == state.Reason.NETWORK:
+                        self.assertEqual(state.load_network(self.cfg)['count'], 1)
+                    else:
+                        self.assertIsNone(state.load_network(self.cfg))
+                    progress = self.progress()
+                    self.assertEqual((progress['last_reason'], progress['failures'], progress['next_at']),
+                                     (reason, failures, self.clock.time() + delay))
+                    self.clock.advance(delay)
 
     def test_readback_failure_retries_the_same_source_and_verified_success_resets_backoff(self):
         self.only_due('exfat512')
