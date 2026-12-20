@@ -16,8 +16,9 @@ import time
 
 # Snapshot helper paths installed over a fixture live tree by the isolation test.
 ALIASES = {'offsite_mounts.sh': 'mounts', 'samba_share_control.sh': 'samba', 'ntfy_send.sh': 'notify'}
-LOGGED_ENVIRONMENT = ('OFFSITE_ADMISSION', 'VANPI_BACKUP_JOB_LOCK_FD', 'VANPI_BACKUP_DISK_LOCK_FDS',
-                      'VANPI_BACKUP_CLOUD_SLOT_FD', 'RCLONE_CONFIG', 'RCLONE_SMB_HOST', 'RCLONE_SMB_PORT',
+LOGGED_ENVIRONMENT = ('OFFSITE_ADMISSION', 'VANPI_BACKUP_JOB_KIND', 'VANPI_BACKUP_JOB_LOCK_FD',
+                      'VANPI_BACKUP_DISK_LOCK_FDS', 'VANPI_BACKUP_CLOUD_SLOT_FD',
+                      'VANPI_BACKUP_CLOUD_DOWNLOAD_FD', 'RCLONE_CONFIG', 'RCLONE_SMB_HOST', 'RCLONE_SMB_PORT',
                       'RCLONE_SMB_USER', 'RCLONE_SMB_PASS')
 # What the rclone double reports; offsite_config.RCLONE_VERSION must match it (the
 # double runs with rclone's minimal environment, so it cannot import that module).
@@ -102,7 +103,9 @@ def admitted(args):
     mode, registry = os.environ.get('OFFSITE_ADMISSION'), Path(os.environ['VANPI_BACKUP_LOCK_DIR'])
     if mode == 'prepare':
         return holds(9, Path(os.environ['VANPI_BACKUP_JOB_LOCK']), True)
-    if mode != 'job' or not holds(int(os.environ['VANPI_BACKUP_JOB_LOCK_FD']), registry / 'job-offsite.lock', True):
+    if mode != 'job' or os.environ.get('VANPI_BACKUP_JOB_KIND') != 'offsite':
+        return False
+    if not holds(int(os.environ['VANPI_BACKUP_JOB_LOCK_FD']), registry / 'job-offsite.lock', True):
         return False
     if args[0] != 'mount':
         return True
@@ -213,7 +216,22 @@ def rclone_backend_ready(args):
             and all(os.environ.get('RCLONE_SMB_' + key) for key in ('HOST', 'PORT', 'USER', 'PASS')))
 
 
+def transfer_admitted(args):
+    direction = 'download' if 'restore' in args else 'upload' if 'backup' in args else None
+    if direction is None:
+        return True
+    kind = 'offsite-read' if direction == 'download' else 'offsite'
+    slot = 'VANPI_BACKUP_CLOUD_DOWNLOAD_FD' if direction == 'download' else 'VANPI_BACKUP_CLOUD_SLOT_FD'
+    registry = Path(os.environ['VANPI_BACKUP_LOCK_DIR'])
+    return (os.environ.get('VANPI_BACKUP_JOB_KIND') == kind
+            and holds(int(os.environ['VANPI_BACKUP_JOB_LOCK_FD']), registry / f'job-{kind}.lock', True)
+            and holds(int(os.environ[slot]), registry / f'cloud-{direction}.lock', True))
+
+
 def restic(state, args):
+    if state.get('verify_transfer_admission') and not transfer_admitted(args):
+        print('Fatal: fixture restic did not inherit its job and direction holds')
+        return 1
     if not rclone_backend_ready(args):
         print('Fatal: fixture restic cannot start its rclone backend')
         return 1
@@ -280,6 +298,8 @@ def restic(state, args):
             return scripted_failure(state)
         print('no errors were found')
     elif 'restore' in args:
+        if state.get('restore_stall'):
+            stall(state['restore_stall'])
         if state.get('fail_restic') == 'restore':
             return scripted_failure(state)
         restored = Path(args[args.index('--target') + 1] + args[args.index('--include') + 1])

@@ -7,7 +7,7 @@ mode=${1:---run}
 case "$mode" in --run|--staging-gc-plan|--staging-gc-apply) ;; *) exit 2;; esac
 if [[ "$mode" == --run ]]; then
   acquire_backup_job time-machine mbp2tbkup || exit 0
-  acquire_backup_lock cloud upload || exit 0
+  acquire_cloud_slots || exit 0
 else
   acquire_backup_job time-machine mbp2tbkup || exit 1
 fi

@@ -211,14 +211,16 @@ def pause_deadline(directory):
 
 def queued_backup_message(lock_file=Path('/run/lock/vanpi_backup.lock'), process_root=Path('/proc')):
     jobs = backup_locks.active_jobs(process_root)
-    # Every offsite command but prepare-disk holds the upload slot too (offsite_config.HOLD_CLOUD_SLOT).
-    for kind in ('pi-cloud', 'time-machine', 'offsite'):
+    for kind in (backup_locks.PI_CLOUD, backup_locks.TIME_MACHINE):
         if kind in jobs:
             return (f'Resume queued: waiting for {backup_locks.JOB_LABELS[kind]} to finish. '
                     'Checks every minute.')
     if backup_locks.legacy_exclusive_holder(process_root, lock_file) is not None:
         return ('Resume queued: waiting for a restore or maintenance job to finish. '
                 'Checks every minute.')
+    # An offsite job can be active without holding either cloud slot.
+    if 'offsite' in jobs or backup_locks.OFFSITE_READ in jobs:
+        return 'Resume queued: waiting for available backup bandwidth. Checks every minute.'
     return 'Resume queued: another backup may be using the disks. Checks every minute.'
 
 

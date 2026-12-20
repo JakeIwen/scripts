@@ -7,7 +7,7 @@
 # BACKUP_LOCK_DIR. Acquisition never creates files and fails closed on missing
 # or unsafe metadata. Descriptors: fd 9 holds the legacy lock in shared mode,
 # fd 10 holds this job's exclusive identity lock with its PID record, and
-# disks, data sets and the cloud slot use dynamically allocated descriptors
+# disks, data sets and cloud slots use dynamically allocated descriptors
 # that children inherit.
 
 # Lifecycle callers source this library without the full backup configuration.
@@ -45,7 +45,7 @@ backup_lock_path() { # <job|disk|data|cloud> <name> -> prints the lock path
     job) backup_lock_known "$name" "${BACKUP_JOB_KINDS[@]}" || return 1 ;;
     disk) backup_lock_known "$name" "${BACKUP_DISK_LABELS[@]}" || return 1 ;;
     data) backup_lock_known "$name" "${BACKUP_DATA_NAMES[@]}" || return 1 ;;
-    cloud) [[ "$name" == "$BACKUP_CLOUD_SLOT" ]] || return 1 ;;
+    cloud) backup_lock_known "$name" "${BACKUP_CLOUD_SLOTS[@]}" || return 1 ;;
     *) return 1 ;;
   esac
   printf '%s/%s-%s.lock\n' "$BACKUP_LOCK_DIR" "$class" "$name"
@@ -199,7 +199,10 @@ acquire_backup_lock() { # <job|data|cloud> <name> [wait-seconds]: exclusive; non
     return 1
   }
   BACKUP_EXCLUSIVE_LOCK_FD[$key]=$fd
-  [[ "$class" == cloud ]] && export VANPI_BACKUP_CLOUD_SLOT_FD="$fd"
+  case "$key" in
+    cloud-upload) export VANPI_BACKUP_CLOUD_SLOT_FD="$fd" ;;
+    cloud-download) export VANPI_BACKUP_CLOUD_DOWNLOAD_FD="$fd" ;;
+  esac
   return 0
 }
 
@@ -209,33 +212,54 @@ release_backup_lock() { # <job|data|cloud> <name>
   [[ -n "$fd" ]] || return 0
   exec {fd}>&-
   unset "BACKUP_EXCLUSIVE_LOCK_FD[$key]"
-  [[ "$1" == cloud ]] && unset VANPI_BACKUP_CLOUD_SLOT_FD
+  case "$key" in
+    cloud-upload) unset VANPI_BACKUP_CLOUD_SLOT_FD ;;
+    cloud-download) unset VANPI_BACKUP_CLOUD_DOWNLOAD_FD ;;
+  esac
   return 0
 }
 
+acquire_cloud_slots() { # cloud workers hold both directions for the whole run
+  local name
+  local -a acquired=()
+  for name in "${BACKUP_CLOUD_SLOTS[@]}"; do
+    [[ -z ${BACKUP_EXCLUSIVE_LOCK_FD[cloud-$name]:-} ]] || continue
+    if ! acquire_backup_lock cloud "$name"; then
+      for name in "${acquired[@]}"; do release_backup_lock cloud "$name"; done
+      return 1
+    fi
+    acquired+=("$name")
+  done
+}
+
 hold_offsite_exclusion() { # exclusive legacy holders also exclude offsite runs
-  # Offsite runs hold job-offsite and resource locks, never the legacy lock,
-  # so restore, hotspare initialization and prepare-disk take the offsite
-  # identity too (no PID record) for the caller's lifetime. A missing registry
-  # or inode cannot have admitted an offsite run, whose launcher requires the
-  # pre-created inode; unsafe metadata fails closed.
-  local path fd
-  path=$(backup_lock_path job offsite) || return 1
+  # Neither offsite lane retains the legacy hold during transfers. Maintenance
+  # excludes both through PID-less job locks. A missing inode cannot have
+  # admitted a run; unsafe metadata still fails closed.
+  local kind path fd
   [[ -e "$BACKUP_LOCK_DIR" || -L "$BACKUP_LOCK_DIR" ]] || return 0
   if [[ -L "$BACKUP_LOCK_DIR" || ! -d "$BACKUP_LOCK_DIR" ]] ||
      ! backup_lock_metadata_ok "$BACKUP_LOCK_DIR" "$BACKUP_LOCK_DIR_MODE"; then
     echo "backup lock directory is unsafe; refusing exclusive maintenance" >&2
     return 1
   fi
-  [[ -e "$path" || -L "$path" ]] || return 0
-  backup_lock_open fd "$path" backup_lock_validate || return 1
-  if ! "$JOB_LOCK_FLOCK" -n "$fd"; then
-    exec {fd}>&-
-    echo 'an offsite run is active' >&2
-    return 1
-  fi
-  # Recorded like acquire_backup_lock's holds, so release_backup_lock job offsite closes it.
-  BACKUP_EXCLUSIVE_LOCK_FD[job-offsite]=$fd
+  for kind in offsite offsite-read; do
+    path=$(backup_lock_path job "$kind") || { release_offsite_exclusion; return 1; }
+    [[ -e "$path" || -L "$path" ]] || continue
+    backup_lock_open fd "$path" backup_lock_validate || { release_offsite_exclusion; return 1; }
+    if ! "$JOB_LOCK_FLOCK" -n "$fd"; then
+      exec {fd}>&-
+      release_offsite_exclusion
+      echo 'an offsite run is active' >&2
+      return 1
+    fi
+    BACKUP_EXCLUSIVE_LOCK_FD[job-$kind]=$fd
+  done
+}
+
+release_offsite_exclusion() {
+  release_backup_lock job offsite-read
+  release_backup_lock job offsite
 }
 
 release_backup_job() { # releases every descriptor this job acquired, in reverse order
@@ -250,7 +274,7 @@ release_backup_job() { # releases every descriptor this job acquired, in reverse
   exec 9>&-
   BACKUP_JOB_KIND=
   unset VANPI_BACKUP_JOB_KIND VANPI_BACKUP_JOB_LOCK_FD VANPI_BACKUP_JOB_LOCK_PATH VANPI_BACKUP_CLOUD_SLOT_FD
-  unset VANPI_BACKUP_LEGACY_LOCK_FD VANPI_BACKUP_DISK_LOCK_FDS
+  unset VANPI_BACKUP_CLOUD_DOWNLOAD_FD VANPI_BACKUP_LEGACY_LOCK_FD VANPI_BACKUP_DISK_LOCK_FDS
 }
 
 ensure_clone_admission() { # Standalone clones join the fence; children retain their parent's hold.

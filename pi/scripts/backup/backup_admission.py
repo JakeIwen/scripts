@@ -39,12 +39,13 @@ class WorkerAdmission:
     legacy: HeldDescriptor
     job: HeldDescriptor
     cloud: HeldDescriptor
+    download: HeldDescriptor
     disks: tuple[tuple[str, HeldDescriptor], ...]
 
     def client_fds(self):
         if {label for label, _ in self.disks} != set(CLOUD_DISKS[self.kind]):
             raise RuntimeError('backup worker released its disk admission before launching a client')
-        held = (self.legacy, self.job, self.cloud, *(record for _, record in self.disks))
+        held = (self.legacy, self.job, self.cloud, self.download, *(record for _, record in self.disks))
         for record in held:
             record.check_identity()
         return tuple(sorted(record.fd for record in held))
@@ -94,7 +95,8 @@ def from_environment(kind):
         disk_fds[fields[0]] = descriptor_number(fields[1])
     if set(disk_fds) != set(CLOUD_DISKS[kind]):
         raise RuntimeError('backup worker admission does not cover its exact disk set')
-    all_fds = (legacy_fd, job_fd, cloud_fd, *disk_fds.values())
+    download_fd = descriptor_number(required_value(environment, 'VANPI_BACKUP_CLOUD_DOWNLOAD_FD'))
+    all_fds = (legacy_fd, job_fd, cloud_fd, download_fd, *disk_fds.values())
     if len(set(all_fds)) != len(all_fds):
         raise RuntimeError('backup worker admission repeats a descriptor')
     legacy = validated_descriptor(legacy_fd, locks.legacy_lock(), exclusive=False)
@@ -108,6 +110,7 @@ def from_environment(kind):
         legacy,
         validated_descriptor(job_fd, registry / f'job-{kind}.lock', exclusive=True),
         validated_descriptor(cloud_fd, registry / f'cloud-{locks.CLOUD_SLOT}.lock', exclusive=True),
+        validated_descriptor(download_fd, registry / f'cloud-{locks.DOWNLOAD_SLOT}.lock', exclusive=True),
         tuple((label, validated_descriptor(fd, registry / f'disk-{label}.lock', exclusive=False))
               for label, fd in disk_fds.items()))
 

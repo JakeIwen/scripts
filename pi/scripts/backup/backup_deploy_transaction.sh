@@ -122,8 +122,21 @@ local_backup_staged_lock_names() { # <stage>: <class>-<name> per line, from the 
     for name in "${BACKUP_JOB_KINDS[@]}"; do printf "job-%s\n" "$name"; done
     for name in "${BACKUP_DISK_LABELS[@]}"; do printf "disk-%s\n" "$name"; done
     for name in "${BACKUP_DATA_NAMES[@]}"; do printf "data-%s\n" "$name"; done
-    [[ -z ${BACKUP_CLOUD_SLOT:-} ]] || printf "cloud-%s\n" "$BACKUP_CLOUD_SLOT"
+    if declare -p BACKUP_CLOUD_SLOTS >/dev/null 2>&1; then
+      for name in "${BACKUP_CLOUD_SLOTS[@]}"; do printf "cloud-%s\n" "$name"; done
+    elif [[ -n ${BACKUP_CLOUD_SLOT:-} ]]; then
+      printf "cloud-%s\n" "$BACKUP_CLOUD_SLOT"
+    fi
   ' registry "$1/$LOCAL_BACKUP_STAGED_REGISTRY"
+}
+
+local_backup_validate_registry() { # <stage>: confirm tmpfiles supplied every staged inode
+  local staged name
+  staged=$(local_backup_staged_lock_names "$1") || return 1
+  [[ -n "$staged" ]] || return 1
+  while IFS= read -r name; do
+    backup_lock_validate "$BACKUP_LOCK_DIR/$name.lock" || return 1
+  done <<< "$staged"
 }
 
 local_backup_registry_guard() { # <stage>: under the fence; refuse to unregister a lock held now

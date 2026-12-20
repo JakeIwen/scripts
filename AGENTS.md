@@ -1170,8 +1170,8 @@ compare it with this checkout. Deployed files may differ from the repository.
   The dashboard joins both for its `/api/disks/stats` and `/api/disks/history` graphs.
 - Backup priority: `pi/scripts/backup/backup_priority.py` owns the cloud job
   registry and the protected until-verified override; `backup_priority_control.py`
-  is the fixed CLI. Priority only decides which cloud job may take the single
-  iCloud upload slot; local Borg/EXFAT and disk jobs are always admitted. Mount,
+  is the fixed CLI. Priority only decides which iCloud job may claim both
+  transfer slots; local Borg/EXFAT and disk jobs are always admitted. Mount,
   ignition, uplink and manual-pause checks remain. Verification completion
   is latched so a later generation cannot reactivate an old override.
   `mac_capture_control.py` issues expiring, one-use stop permission bound to a live
@@ -1209,17 +1209,19 @@ compare it with this checkout. Deployed files may differ from the repository.
   `pi/docs/backup/CONCURRENCY.md` is the conflict matrix. Each job holds an
   exclusive `job-<kind>` lock (fd 10, PID record), shared `disk-<label>` locks
   for the disks it uses, `data-borg-repo` while mutating or copying the Borg
-  repository, and the cloud workers hold the exclusive `cloud-upload` slot for
-  their whole run (taken by the shell wrapper before `exec`, so a busy slot exits
-  before any attempt is recorded). Migrated jobs hold the legacy
+  repository. `cloud-upload` and `cloud-download` are separate exclusive
+  whole-job slots. Both iCloud launchers take both before `exec` (upload
+  first; contention returns without recording an attempt) because both
+  download payloads for verification. Never switch slots between phases.
+  Migrated jobs hold the legacy
   `/run/lock/vanpi_backup.lock` shared on fd 9. `restore_from_borg.sh`,
   `new_hotspare.sh` and offsite `prepare-disk` take it exclusively through
-  `acquire_job_lock`, which also takes `job-offsite`, so they exclude and are
+  `acquire_job_lock`, which also takes both offsite job locks, so they exclude and are
   excluded by every job, an offsite run included. The deploy fence
   (`local_backup_begin` in `pi/backup_local_deploy.sh`) opens the existing inode
   and takes it exclusively, non-blocking, on fd 9 itself, never through
   `acquire_job_lock`: it refuses while any migrated job runs and no offsite run
-  can start while it is held, but without `job-offsite` it publishes beside a
+  can start while it is held, but without either offsite job lock it publishes beside a
   running offsite run (see `offsite_backup.sh` below). Never create lock
   files at runtime, never probe with path-form `flock`, and never drain a disk
   that the caller is not about to unmount or spin down: `umount_disks.sh` passes
@@ -1821,15 +1823,19 @@ The active design is represented by:
 - `pi/scripts/backup/clone_to_sd.sh`: bootable spare-card cloning.
 - `pi/scripts/backup/offsite_backup.sh`: encrypted restic offsite drives, seeded
   locally then served by a friend's Synology over Tailscale. `prepare-disk` holds the
-  exclusive legacy lock like `restore_from_borg.sh`; backup, check, receipts,
-  restore-test and the resume worker hold `job-offsite` (fd 10, PID record), hold the legacy lock shared only while
-  `offsite_snapshot.py` copies their code, then exec that frozen copy, so the cohort
-  installers, nightly Borg and EXFAT run beside a days-long seed. `acquire_job_lock`
-  also takes `job-offsite`; the deploy fence does not, and its registry guard
-  (`local_backup_registry_guard`) refuses to unregister a held lock. `offsite_snapshot.py`
-  creates, verifies and deletes that per-run copy under `/var/lib/vanpi-offsite/code/`
-  (descriptor-relative deletion that never follows links or crosses mounts);
-  `offsite_locks.py` proves the launcher's hold and owns the run's cloud-slot, disk
+  exclusive legacy lock like `restore_from_borg.sh`. `receipts` and `restore-test`
+  take `job-offsite-read` and download; remote backups (including scheduled
+  and resumed) take `job-offsite` and upload. Repository checks, setup and
+  local offsite runs exclude both. Each launcher records its PID on fd 10,
+  holds legacy shared only during the snapshot, then execs its private copy.
+  The deploy fence leaves frozen runs alone; `local_backup_registry_guard`
+  refuses to unregister held locks. `offsite_snapshot.py` creates, verifies
+  and collects at most one copy per identity under `/var/lib/vanpi-offsite/`
+  (`code/` and `code-read/`; no symlink following or mount crossing).
+  `pi/tests/backup/offsite_overlap_fixtures.py` gates loopback requests to
+  exercise real restic locks in both start orders (REST and rclone/WebDAV).
+  `offsite_locks.py` owns the command-to-direction table, proves the launcher's
+  hold and owns direction, disk
   and `data-borg-repo` descriptors (non-blocking but for the bounded Borg wait,
   released by close). `offsite_config.py` owns sources, excludes, lock policy
   constants, the frozen closure / live data / live boundary sets

@@ -152,7 +152,8 @@ ROOTFS_PATH_BUDGETS_MIB=(
   # The broker keeps 7 days of raw history; observed steady state is 2.7–3.0 GiB.
   /var/lib/van-telemetry:3584
   /var/lib/vanpi-monitor:1229
-  # One frozen worker (including restic and rclone), schedule and progress records.
+  # At most two frozen workers (one per offsite lane, including restic and rclone),
+  # plus schedule and progress records.
   /var/lib/vanpi-offsite:256
   /var/log:1024
   /var/cache/apt:1024
@@ -213,7 +214,7 @@ lock_disk() { # lock_disk sda — held for the remaining life of the calling scr
 # resource locks (backup_locks.sh); restore, hotspare initialization and
 # offsite prepare-disk still hold it exclusively through acquire_job_lock, which
 # therefore excludes and is excluded by every running job. Offsite runs hold
-# only resource locks, so acquire_job_lock also takes job-offsite exclusively;
+# only resource locks, so acquire_job_lock also excludes both offsite lanes;
 # the deployment fence takes the legacy lock alone. systemd-tmpfiles
 # pre-creates this file as root:pi 0660. Keeping a root-owned inode is
 # important because /run/lock is sticky and fs.protected_regular may otherwise
@@ -268,14 +269,14 @@ acquire_job_lock() {
   fi
   if [[ -f "$BACKUP_PRIORITY_TOOL" ]]; then
     if ! /usr/bin/python3 "$BACKUP_PRIORITY_TOOL" --admit "${1:-disk}"; then
-      release_backup_lock job offsite
+      release_offsite_exclusion
       "$JOB_LOCK_FLOCK" -u 9
       exec 9>&-
       return 1
     fi
   elif [[ -d /var/lib/vanpi-backup-priority ]]; then
     echo 'backup priority helper is unavailable; refusing admission' >&2
-    release_backup_lock job offsite
+    release_offsite_exclusion
     "$JOB_LOCK_FLOCK" -u 9
     exec 9>&-
     return 1
@@ -284,7 +285,7 @@ acquire_job_lock() {
 }
 
 # Resource-specific locks for migrated jobs (job identity, disks, data sets and
-# the single iCloud upload slot). See pi/docs/backup/CONCURRENCY.md.
+# the cloud upload and download slots). See pi/docs/backup/CONCURRENCY.md.
 . "$BACKUP_CONF_DIR/backup_locks.sh"
 
 # The fixed helper emits only known setting names and validated integers.

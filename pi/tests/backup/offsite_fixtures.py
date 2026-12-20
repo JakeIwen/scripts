@@ -2,7 +2,7 @@
 
 Mutating commands run as production does: a real `offsite_snapshot.py create`
 copies the closure from a fixture live tree, and the worker then imports only
-from that snapshot while it holds job-offsite (prepare-disk: the legacy lock on
+from its lane's snapshot while it holds the job lock (prepare-disk: the legacy lock on
 fd 9). The fake commands stand in for devices, restic and the mount helper.
 """
 import atexit
@@ -30,9 +30,11 @@ from pi.tests.backup.backup_lock_fixtures import temporary_registry
 REPO_SCRIPTS = Path(__file__).resolve().parents[2] / 'scripts'
 # Command doubles skip site (-S): none needs it, and a test starts dozens of them.
 FAKE_SHEBANG = '#!' + sys.executable + ' -S\n'
-READ_ONLY = ('status', 'dashboard', 'rates')
-# offsite_backup.sh's remote_command: these, and backup/check with --remote, snapshot with --remote.
-REMOTE_COMMANDS = ('init-remote', 'receipts', 'restore-test', 'resume-run')
+LIVE_COMMANDS = ('status', 'dashboard', 'rates', 'pause', 'resume', 'configure-smb',
+                 'schedule-ready', 'schedule-condition')
+READER_COMMANDS = ('receipts', 'restore-test')
+# offsite_backup.sh freezes the remote transport only for the exact --remote flag or a remote-only command.
+REMOTE_COMMANDS = (*READER_COMMANDS, 'init-remote', 'resume-run', 'scheduled')
 PROLOGUE = '''
 import os, sys
 from contextlib import nullcontext
@@ -253,14 +255,15 @@ class OffsiteFixture:
     def reload(self):
         self.state = json.loads(self.fixture.read_text())
 
-    def snapshot(self, live=None, remote=False):
-        """Run the real snapshot CLI from a live tree while holding job-offsite, as the launcher does."""
+    def snapshot(self, live=None, remote=False, *, kind=JOB_KIND, job_fd=None):
+        """Run the real snapshot CLI with the fixture lane held, as the launcher does."""
         live = self.live if live is None else live
+        job_fd = self.job_fd if job_fd is None else job_fd
         environment = {**self.env, 'PYTHONPATH': str(live / 'backup'), 'OFFSITE_STATE_ROOT': str(self.cfg.state),
-                       'VANPI_BACKUP_JOB_LOCK_FD': str(self.job_fd)}
+                       'VANPI_BACKUP_JOB_KIND': kind, 'VANPI_BACKUP_JOB_LOCK_FD': str(job_fd)}
         request = ['create', '--remote'] if remote else ['create']
         result = subprocess.run([sys.executable, '-B', '-c', SNAPSHOT_BOOTSTRAP, *request], cwd=self.root,
-                                env=environment, pass_fds=(self.job_fd,), text=True, capture_output=True,
+                                env=environment, pass_fds=(job_fd,), text=True, capture_output=True,
                                 timeout=self.command_timeout)
         if result.returncode:
             raise AssertionError('snapshot create failed: ' + result.stderr)
@@ -269,23 +272,35 @@ class OffsiteFixture:
     def start(self, *args, code=BOOTSTRAP, env=None, extra_fds=(), stdin=None):
         """Start one CLI command; env entries override the production-like metadata."""
         environment = dict(self.env)
-        if args[0] in (*READ_ONLY, 'pause', 'resume'):
-            descriptors = ()
-        elif args[0] == 'prepare-disk':
-            descriptors = (self.fd,)
-            environment['OFFSITE_FIXTURE_FDS'] = f'{self.fd}:9'
-        else:
-            snapshot = self.snapshot(remote=args[0] in REMOTE_COMMANDS
-                                     or (args[0] in ('backup', 'check') and '--remote' in args[1:]))
-            descriptors = (self.job_fd,)
-            # Only the snapshot is importable, so a closure miss fails the run.
-            environment.update(OFFSITE_CODE_ROOT=str(snapshot), PYTHONPATH=str(snapshot / 'backup'),
-                               VANPI_BACKUP_JOB_KIND=JOB_KIND, VANPI_BACKUP_JOB_LOCK_FD=str(self.job_fd),
-                               VANPI_BACKUP_JOB_LOCK_PATH=str(self.job_path))
-        environment.update(env or {})
-        return subprocess.Popen([sys.executable, '-B', '-c', code, *args], cwd=self.root,
-                                env=environment, pass_fds=(*descriptors, *extra_fds), text=True,
-                                stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with ExitStack() as reader:
+            if args[0] in LIVE_COMMANDS:
+                descriptors = ()
+            elif args[0] == 'prepare-disk':
+                descriptors = (self.fd,)
+                environment['OFFSITE_FIXTURE_FDS'] = f'{self.fd}:9'
+            else:
+                kind, path, fd = self.worker_job(args[0], reader)
+                remote = args[0] in REMOTE_COMMANDS or (args[0] in ('backup', 'check') and '--remote' in args[1:])
+                snapshot = self.snapshot(remote=remote, kind=kind, job_fd=fd)
+                descriptors = (fd,)
+                # Only the snapshot is importable, so a closure miss fails the run.
+                environment.update(OFFSITE_CODE_ROOT=str(snapshot), PYTHONPATH=str(snapshot / 'backup'),
+                                   VANPI_BACKUP_JOB_KIND=kind, VANPI_BACKUP_JOB_LOCK_FD=str(fd),
+                                   VANPI_BACKUP_JOB_LOCK_PATH=str(path))
+            environment.update(env or {})
+            return subprocess.Popen([sys.executable, '-B', '-c', code, *args], cwd=self.root,
+                                    env=environment, pass_fds=(*descriptors, *extra_fds), text=True,
+                                    stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def worker_job(self, operation, reader):
+        if operation not in READER_COMMANDS:
+            return JOB_KIND, self.job_path, self.job_fd
+        kind = backup_locks.OFFSITE_READ
+        path = backup_locks.lock_path(backup_locks.LockClass.JOB, kind)
+        fd = high_descriptor(backup_locks.open_lock(path))
+        reader.callback(os.close, fd)
+        backup_locks.try_flock(fd, exclusive=True)
+        return kind, path, fd
 
     def run(self, *args, input_text=None, **kwargs):
         """Run one CLI command to completion; input_text, when given, is its whole stdin."""
@@ -438,8 +453,9 @@ class OffsiteFixture:
         info = os.fstat(self.job_fd)
         return OffsiteLocks(JOB, HeldDescriptor(self.job_fd, self.job_path, info.st_dev, info.st_ino))
 
-    def snapshots(self):
-        code = self.cfg.state / 'code'
+    def snapshots(self, *, kind=JOB_KIND):
+        from offsite_snapshot import lane_directory
+        code = lane_directory(self.cfg.state, kind)
         return sorted(code.iterdir()) if code.exists() else []
 
     def close(self):

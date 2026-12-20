@@ -144,7 +144,6 @@ class PipelineTests(unittest.TestCase):
         self.remote = self.root / 'remote'; self.remote.mkdir()
         registry = self.enterContext(temporary_registry())
         self.admission = self.enterContext(registry.admitted(cloud.backup_locks.TIME_MACHINE))
-        self.lock_path = self.admission.job.path
         self.a, self.b = b'completed earlier', b'next uploaded chunk'
         self.da, self.db = (hashlib.sha256(value).hexdigest() for value in (self.a,self.b))
         self.expected = {k:{'sha256':k,'bytes':len(v)} for k,v in ((self.da,self.a),(self.db,self.b))}
@@ -162,11 +161,14 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('--download', args)
         files = args[args.index('--files-from-raw') + 1]
         report = args[args.index('--output-file') + 1]
-        code = ('import pathlib,sys,hashlib; root=pathlib.Path(sys.argv[1]); '
+        code = ('import pathlib,sys,hashlib,backup_locks; root=pathlib.Path(sys.argv[1]); '
                 'names=pathlib.Path(sys.argv[2]).read_text().splitlines(); '
                 'out=open(sys.argv[3],"w"); '
+                '[backup_locks.require_held(int(fd), pathlib.Path(path)) '
+                'for fd, path in zip(sys.argv[4::2], sys.argv[5::2])]; '
                 '[out.write(hashlib.sha256((root/n).read_bytes()).hexdigest()+"  "+n+"\\n") for n in names]; out.close()')
-        return self.real_run([sys.executable, '-c', code, str(self.remote), files, report],
+        held = [str(part) for lock in (self.admission.cloud, self.admission.download) for part in (lock.fd, lock.path)]
+        return self.real_run([sys.executable, '-c', code, str(self.remote), files, report, *held],
                              cfg, parked=False, progress=kwargs.get('progress'))
 
     def pipeline(self, network=None):
@@ -176,8 +178,8 @@ class PipelineTests(unittest.TestCase):
             patch.start(); self.addCleanup(patch.stop)
         return VerificationPipeline(self.cfg,self.root,self.expected,self.rows, admission=self.admission)
 
-    def until(self, pipeline, condition):
-        deadline = time.monotonic()+8
+    def until(self, pipeline, condition, *, timeout=8):
+        deadline = time.monotonic() + timeout
         while not condition():
             pipeline.progress()
             if time.monotonic()>deadline: self.fail('verifier did not make expected progress')
@@ -196,7 +198,9 @@ class PipelineTests(unittest.TestCase):
             time.sleep(0.1)
             self.assertNotIn(self.db,self.checkpoints())
             follower.completed_object(self.db)
-            self.until(follower,lambda:self.db in self.checkpoints())
+            # On a freshly booted Linux VM, the first inventory may still wait
+            # for the verifier's 15-second poll gate (last_inventory starts at 0).
+            self.until(follower, lambda: self.db in self.checkpoints(), timeout=23)
             self.assertFalse(follower.done.is_set())
             follower.finish(lambda _:None)
         self.assertEqual(set(self.checkpoints()),set(self.expected))
@@ -249,14 +253,19 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(ProcessLookupError): os.kill(pid,0)
         self.assertEqual(self.checkpoints(),{self.da:proof})
 
-    def test_verifier_retains_shared_lock_until_it_stops(self):
+    def test_verifier_retains_job_and_both_direction_locks_until_it_stops(self):
+        held = (self.admission.job, self.admission.cloud, self.admission.download)
         with self.pipeline() as follower:
             self.until(follower,lambda:self.da in self.checkpoints())
-            os.close(self.admission.job.fd)
-            with self.lock_path.open('r+') as contender:
-                with self.assertRaises(BlockingIOError): fcntl.flock(contender,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        with self.lock_path.open('r+') as contender:
-            fcntl.flock(contender,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            for record in held:
+                os.close(record.fd)
+            for record in held:
+                with self.subTest(path=record.path.name), record.path.open('r+') as contender:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for record in held:
+            with self.subTest(path=record.path.name), record.path.open('r+') as contender:
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_final_identity_change_invalidates_only_affected_proof(self):
         verifier=ObjectVerifier(self.expected,self.root/'verified-objects.json')

@@ -3,27 +3,20 @@
 Set OFFSITE_RESTIC and OFFSITE_REST_SERVER to isolated archive-verified binaries.
 The default suite skips this external-binary acceptance test explicitly.
 """
-import base64
 from contextlib import contextmanager
 from dataclasses import asdict
-import hashlib
 import json
 import os
-from pathlib import Path
 import re
-import socket
 import subprocess
 import time
 import unittest
 import urllib.error
-import urllib.request
 
 from offsite_config import INCOMPLETE_TAG, RECEIPT_TAG
+from pi.tests.backup.offsite_overlap_fixtures import RESTIC, RestProtocolFixture
 from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SECRET
 from pi.tests.backup.offsite_state_writes import assert_stdin_consumed
-
-RESTIC = os.environ.get('OFFSITE_RESTIC')
-SERVER = os.environ.get('OFFSITE_REST_SERVER')
 
 
 class AdmissionFixtureTests(unittest.TestCase):
@@ -45,82 +38,7 @@ class AdmissionFixtureTests(unittest.TestCase):
                     self.assertIs(json.loads(result.stdout)['allowed'], True)
 
 
-@unittest.skipUnless(RESTIC and SERVER, 'opt-in acceptance: set isolated pinned OFFSITE_RESTIC and OFFSITE_REST_SERVER binaries')
-class RestProtocolTests(unittest.TestCase):
-    def setUp(self):
-        self.assertIn('0.19.1', subprocess.check_output([RESTIC, 'version'], text=True))
-        self.assertIn('0.14.0', subprocess.check_output([SERVER, '--version'], text=True))
-        self.f = RemoteFixture()
-        self.addCleanup(self.f.close)
-        self.assertEqual(self.f.prepare().returncode, 0)
-        self.f.sources()
-        self.repo = self.f.root / 'repo-A'
-        self.server = None
-        self.addCleanup(self.stop_server)
-        self.repo_id = self.init_repo(self.repo)
-        marker = self.f.marker()
-        marker['repo_id'] = self.repo_id
-        known = self.f.cfg.state / 'repos.json'
-        known.write_text(json.dumps({'schema': 1, 'repos': {self.f.label: marker}}))
-        self.f.cfg.commands['restic'] = RESTIC
-        self.f.config_file.write_text(json.dumps(asdict(self.f.cfg), default=str))
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            self.port = sock.getsockname()[1]
-        self.url = 'http://127.0.0.1:{}/'.format(self.port)
-        self.f.loopback = 'rest:' + self.url
-        self.start_server(self.repo, self.repo_id)
-
-    def restic(self, repo, *args, check=True):
-        env = {key: value for key, value in os.environ.items() if not key.startswith('RESTIC_')}
-        result = subprocess.run([RESTIC, '--repo', str(repo), '--password-file', str(self.f.cfg.password),
-                                 '--no-cache', *args], env=env, capture_output=True, text=True, timeout=30)
-        if check:
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return result
-
-    def init_repo(self, path):
-        self.restic(path, 'init')
-        return json.loads(self.restic(path, 'cat', 'config').stdout)['id']
-
-    def start_server(self, repo, repo_id):
-        self.stop_server()
-        auth = self.f.root / 'fixture.htpasswd'
-        auth.write_text(repo_id + ':{SHA}' + base64.b64encode(hashlib.sha1(SECRET.encode()).digest()).decode() + '\n')
-        auth.chmod(0o600)
-        self.server = subprocess.Popen([SERVER, '--path', str(repo), '--listen', '127.0.0.1:' + str(self.port),
-                                        '--htpasswd-file', str(auth), '--append-only'],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            try:
-                self.request(repo_id, 'config')
-                return
-            except OSError:
-                if self.server.poll() is not None:
-                    self.fail('rest-server exited before loopback readiness')
-                time.sleep(0.02)
-        self.fail('rest-server did not become ready')
-
-    def stop_server(self):
-        if self.server is not None:
-            self.server.terminate()
-            try:
-                self.server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.server.kill()
-                self.server.wait()
-            self.server = None
-
-    def request(self, username, path, data=None):
-        request = urllib.request.Request(self.url + path, data=data)
-        request.add_header('Authorization', 'Basic ' + base64.b64encode((username + ':' + SECRET).encode()).decode())
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=2) as response:
-            return response.read()
-
-    def backup(self, source='borg'):
-        return self.f.run('backup', '--remote', '--label', self.f.label, '--only', source)
-
+class RestProtocolTests(RestProtocolFixture):
     @contextmanager
     def holding_lock(self, *args):
         command = [RESTIC, '--repo', str(self.repo), '--password-file', str(self.f.cfg.password),

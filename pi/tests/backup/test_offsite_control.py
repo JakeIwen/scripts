@@ -6,6 +6,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from backup_locks import CLOUD_SLOT, DOWNLOAD_SLOT, LockClass, OFFSITE_READ, held
 from offsite_control import control_lock, read_control, request_control, resume_backup, ControlConflict
 from offsite_config import RemoteControlGuard
 from offsite_remote import RemoteRepository
@@ -135,7 +136,16 @@ class RemoteControlsTests(unittest.TestCase):
                                        '--revision', plan['revision']])
         self.assertNotIn(SECRET, str(calls))
         self.assertEqual(read_control(self.f.cfg, self.f.label), plan)
-        result = self.f.run('resume-run', '--remote', '--label', self.f.label, '--revision', plan['revision'])
+        worker_args = ('resume-run', '--remote', '--label', self.f.label, '--revision', plan['revision'])
+        before = self.f.calls()
+        with held(LockClass.CLOUD, CLOUD_SLOT):
+            refused = self.f.run(*worker_args)
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn('cloud upload slot is busy', refused.stderr)
+        self.assertEqual(read_control(self.f.cfg, self.f.label), plan)
+        self.assertEqual(self.f.calls(), before)
+        with held(LockClass.JOB, OFFSITE_READ), held(LockClass.CLOUD, DOWNLOAD_SLOT):
+            result = self.f.run(*worker_args)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         resumed = json.loads(result.stdout)
         self.assertEqual(set(resumed['sources']), {'exfat512'})

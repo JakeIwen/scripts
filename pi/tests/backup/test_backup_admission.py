@@ -15,7 +15,8 @@ from .backup_lock_fixtures import temporary_registry
 BACKUP_DIR = Path(__file__).resolve().parents[2] / 'scripts/backup'
 REQUIRED_METADATA = ('VANPI_BACKUP_JOB_KIND', 'VANPI_BACKUP_LOCK_DIR',
                      'VANPI_BACKUP_LEGACY_LOCK_FD', 'VANPI_BACKUP_JOB_LOCK_FD',
-                     'VANPI_BACKUP_CLOUD_SLOT_FD', 'VANPI_BACKUP_DISK_LOCK_FDS')
+                     'VANPI_BACKUP_CLOUD_SLOT_FD', 'VANPI_BACKUP_CLOUD_DOWNLOAD_FD',
+                     'VANPI_BACKUP_DISK_LOCK_FDS')
 CLIENT_CONFIG = {'guard_interval_seconds': 0.05, 'no_progress_timeout_seconds': 5}
 
 
@@ -49,7 +50,8 @@ class AdmissionTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         admission.from_environment(locks.PI_CLOUD)
             for held, wrong_mode in ((bundle.legacy, fcntl.LOCK_EX), (bundle.job, fcntl.LOCK_SH),
-                                     (bundle.cloud, fcntl.LOCK_SH), (bundle.disks[0][1], fcntl.LOCK_EX)):
+                                     (bundle.cloud, fcntl.LOCK_SH), (bundle.download, fcntl.LOCK_SH),
+                                     (bundle.disks[0][1], fcntl.LOCK_EX)):
                 with self.subTest(path=held.path.name):
                     fcntl.flock(held.fd, wrong_mode)
                     with self.assertRaises(locks.LockBusy):
@@ -62,6 +64,8 @@ class AdmissionTests(unittest.TestCase):
                     ('VANPI_BACKUP_JOB_KIND', locks.TIME_MACHINE),
                     ('VANPI_BACKUP_JOB_LOCK_FD', 'not-a-number'),
                     ('VANPI_BACKUP_CLOUD_SLOT_FD', str(bundle.job.fd)),
+                    ('VANPI_BACKUP_CLOUD_DOWNLOAD_FD', str(bundle.cloud.fd)),
+                    ('VANPI_BACKUP_CLOUD_DOWNLOAD_FD', '2'),
                     ('VANPI_BACKUP_DISK_LOCK_FDS', f'mbp2tbkup={bundle.disks[0][1].fd}'),
                     ('VANPI_BACKUP_DISK_LOCK_FDS', 'bigboi=1'),
                     ('VANPI_BACKUP_DISK_LOCK_FDS', 'bigboi=999999'),
@@ -72,6 +76,25 @@ class AdmissionTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(RuntimeError):
                 locks.require_cloud_slot()
+
+    def test_direction_proofs_refuse_swapped_aliased_and_closed_descriptors(self):
+        with self.registry.admitted(locks.PI_CLOUD) as bundle:
+            swapped = {'VANPI_BACKUP_CLOUD_SLOT_FD': str(bundle.download.fd),
+                       'VANPI_BACKUP_CLOUD_DOWNLOAD_FD': str(bundle.cloud.fd)}
+            with mock.patch.dict(os.environ, swapped), self.assertRaises(RuntimeError):
+                admission.from_environment(locks.PI_CLOUD)
+            alias = os.dup(bundle.cloud.fd)
+            try:
+                with mock.patch.dict(os.environ, {'VANPI_BACKUP_CLOUD_DOWNLOAD_FD': str(alias)}), \
+                        self.assertRaises(RuntimeError):
+                    admission.from_environment(locks.PI_CLOUD)
+            finally:
+                os.close(alias)
+            os.close(bundle.download.fd)
+            with self.assertRaises(OSError):
+                admission.from_environment(locks.PI_CLOUD)
+            with self.assertRaises(OSError):
+                bundle.client_fds()
 
     def test_pending_deployment_refuses_even_with_valid_inherited_cloud_descriptors(self):
         with self.registry.admitted(locks.PI_CLOUD):
@@ -85,8 +108,8 @@ class AdmissionTests(unittest.TestCase):
         with self.registry.admitted(locks.PI_CLOUD) as bundle, admission.use(bundle):
             with locks.held(locks.LockClass.DATA, 'borg-repo') as repository:
                 descriptors = admission.client_fds(repository_fd=repository)
-                paths = [bundle.legacy.path, bundle.job.path, bundle.cloud.path, bundle.disks[0][1].path,
-                         bundle.registry / 'data-borg-repo.lock']
+                paths = [bundle.legacy.path, bundle.job.path, bundle.cloud.path, bundle.download.path,
+                         bundle.disks[0][1].path, bundle.registry / 'data-borg-repo.lock']
                 expected = sorted((p.stat().st_dev, p.stat().st_ino) for p in paths)
                 code = ('import os,sys; '
                         'print(sorted((os.fstat(int(fd)).st_dev,os.fstat(int(fd)).st_ino) for fd in sys.argv[1:]))')
@@ -134,21 +157,56 @@ class AdmissionTests(unittest.TestCase):
             with locks.held(locks.LockClass.DISK, 'bigboi'):
                 pass
 
-    def test_real_shell_exports_both_cloud_admissions(self):
-        priority = self.registry.root / 'priority.py'
+    def run_wrapper(self, kind, *, check_unwind=False):
+        root = self.registry.root
+        priority = root / 'priority.py'
         priority.write_text('raise SystemExit(0)\n')
-        environment = dict(os.environ, VANPI_BACKUP_PRIORITY_TOOL=str(priority), PYTHONPATH=str(BACKUP_DIR))
-        code = ('import backup_admission as a,sys; b=a.from_environment(sys.argv[1]); '
-                'print(b.kind,len(b.client_fds()))')
-        script = ('source "$1"; acquire_backup_job "$2" "$3" || exit 2; '
-                  'acquire_backup_lock cloud upload || exit 3; exec "$4" -c "$5" "$2"')
-        for kind, labels in admission.CLOUD_DISKS.items():
+        conf = (BACKUP_DIR / 'backup_conf.sh').read_text()
+        for name in ('/home/pi/secrets/.bash_variables', '/etc/vanpi-backup-settings.json'):
+            conf = conf.replace(name, str(root / 'unused'))
+        (root / 'backup_conf.sh').write_text(conf)
+        for name in ('backup_locks.sh', 'backup_lock_io.sh', 'backup_lock_registry.sh', 'backup_deploy_state.sh'):
+            link = root / name
+            if not link.is_symlink():
+                link.symlink_to(BACKUP_DIR / name)
+        worker = {locks.PI_CLOUD: 'icloud_backup', locks.TIME_MACHINE: 'time_machine_icloud'}[kind]
+        code = ('import backup_admission as a, os, sys; '
+                'print("worker entered", flush=True); assert sys.argv[1] == "--run"; '
+                'b=a.from_environment(os.environ["TEST_JOB_KIND"]); print(b.kind, len(b.client_fds()))')
+        environment = dict(os.environ, VANPI_BACKUP_PRIORITY_TOOL=str(priority), PYTHONPATH=str(BACKUP_DIR),
+                           TEST_CONF=str(root / 'backup_conf.sh'), TEST_PYTHON=sys.executable,
+                           TEST_WORKER=code, TEST_JOB_KIND=kind)
+        script = (BACKUP_DIR / f'{worker}.sh').read_text()
+        for old, new in (('source /home/pi/scripts/backup/backup_conf.sh', 'source "$TEST_CONF"'),
+                         (f'exec /usr/bin/python3 /home/pi/scripts/backup/{worker}.py',
+                          'exec "$TEST_PYTHON" -c "$TEST_WORKER"')):
+            self.assertEqual(script.count(old), 1, 'refusing to run a wrapper with an unisolated boundary')
+            script = script.replace(old, new)
+        if check_unwind:
+            environment['TEST_UNWIND'] = (
+                'import backup_locks as b, os; '
+                'assert "VANPI_BACKUP_CLOUD_SLOT_FD" not in os.environ\n'
+                'with b.held(b.LockClass.CLOUD, b.CLOUD_SLOT): print("upload released")')
+            script = 'trap \'"$TEST_PYTHON" -c "$TEST_UNWIND" || exit 97\' EXIT\n' + script
+        return subprocess.run(['/bin/bash', '-c', script, 'wrapper', '--run'], env=environment,
+                              capture_output=True, text=True, timeout=10)
+
+    def test_real_wrappers_export_both_direction_holds(self):
+        for kind in admission.CLOUD_DISKS:
             with self.subTest(kind=kind):
-                result = subprocess.run(['/bin/bash', '-uc', script, 'test', str(BACKUP_DIR/'backup_conf.sh'),
-                                         kind, labels[0], sys.executable, code], env=environment,
-                                        capture_output=True, text=True, timeout=10)
+                result = self.run_wrapper(kind)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), f'{kind} 4')
+                self.assertEqual(result.stdout.splitlines(), ['worker entered', f'{kind} 5'])
+
+    def test_real_wrappers_defer_before_exec_on_either_slot_and_unwind_partial_acquisition(self):
+        for kind in admission.CLOUD_DISKS:
+            for busy in locks.CLOUD_SLOTS:
+                with self.subTest(kind=kind, busy=busy), locks.held(locks.LockClass.CLOUD, busy):
+                    check_unwind = busy == locks.DOWNLOAD_SLOT
+                    result = self.run_wrapper(kind, check_unwind=check_unwind)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f'backup lock cloud-{busy} is busy', result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), ['upload released'] if check_unwind else [])
 
 
 class WorkerEntryTests(unittest.TestCase):

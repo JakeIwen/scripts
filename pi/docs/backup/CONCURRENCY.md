@@ -1,8 +1,8 @@
 # Backup concurrency model
 
 Backup jobs on vanpi own resources explicitly instead of sharing one global
-lock. A job declares the disks it uses, the data sets it mutates, and whether it
-needs the single iCloud upload slot. Independent jobs overlap; conflicting jobs
+lock. A job declares the disks it uses, the data sets it mutates, and which
+bulk transfer directions it needs. Independent jobs overlap; conflicting jobs
 fail closed or defer. The legacy global lock remains for consumers that were
 never audited for overlap.
 
@@ -22,25 +22,25 @@ symlinked, or has unexpected ownership or mode.
 the shell declarations in `backup_lock_registry.sh` and the tmpfiles list.
 Both targeted installers and broad sync run the read-only `--check` before
 staging; targeted installers repeat it on the transferred payload. Shell jobs
-source the generated declarations directly. Lock paths and modes are unchanged.
+source the generated declarations directly. Keep existing lock inodes in place.
 
 | Lock | Mode | Holder | Meaning |
 | --- | --- | --- | --- |
-| `job-<kind>.lock` (`borg`, `exfat`, `pi-cloud`, `time-machine`, `clone`, `offsite`) | exclusive | the job parent; PID recorded (`offsite` also held, without a PID record, by every exclusive legacy holder) | one instance per job kind; the stop/abort target |
+| `job-<kind>.lock` (`borg`, `exfat`, `pi-cloud`, `time-machine`, `clone`, `offsite`, `offsite-read`) | exclusive | one PID record per parent; exclusion-only holds write no PID | one instance per job kind; the stop/abort target |
 | `disk-<label>.lock` (`bigboi`, `hdd1tb`, `mbp2tbkup`, `movingparts`, `EXFAT512`, `FORT-MPLS-5TB`: every label `disk_policy.sh` manages) | shared by jobs, exclusive by lifecycle | every job using the disk, inherited by its children | the disk cannot be unmounted or spun down while held |
 | `data-borg-repo.lock` | exclusive | Borg mutation or a consistent repository copy | repository-level mutual exclusion |
-| `cloud-upload.lock` | exclusive | one cloud worker run | exactly one iCloud uploader (Pi or Mac) |
+| `cloud-upload.lock` | exclusive | iCloud, remote backup or local offsite policy | one upload at a time |
+| `cloud-download.lock` | exclusive | iCloud, remote check, restore-test or receipts | one download at a time |
 | `/run/lock/vanpi_backup.lock` (legacy) | shared by migrated jobs and by an offsite run while it copies its code snapshot; exclusive by legacy consumers; PID recorded by exclusive holders only | restore, hotspare initialization, offsite `prepare-disk`, deployment fences | an exclusive holder excludes every job; any running migrated job excludes exclusive holders |
 
 Offsite runs never hold the legacy lock past their snapshot copy, so the
 exclusive legacy consumers' `acquire_job_lock` (restore, hotspare
-initialization, `prepare-disk`) also takes `job-offsite` exclusively, without
+initialization, `prepare-disk`) takes `job-offsite` and `job-offsite-read` exclusively, without
 waiting and without a PID record, and keeps it for the caller's lifetime; a
-busy lock refuses with "an offsite run is active" and gives the legacy lock
-back. A missing registry or `job-offsite.lock` cannot have admitted an offsite
-run (its launcher requires the pre-created inode), so it is skipped, never
+busy lock releases partial claims and gives the legacy lock back. A missing
+registry or job inode cannot have admitted that job, so it is skipped, never
 created; unsafe metadata fails closed. The deployment fence takes the legacy
-lock alone: leaving `job-offsite` out is what lets an installer publish during
+lock alone: leaving both offsite identities out is what lets an installer publish during
 a seed.
 
 Shell jobs use `backup_locks.sh` (sourced by `backup_conf.sh`): fd 9 is the
@@ -55,7 +55,8 @@ Both Python `--run` entries validate admission before creating a state directory
 consuming a queued resume, recording an attempt or launching a client.
 `backup_admission.py` captures `VANPI_BACKUP_JOB_KIND`, `VANPI_BACKUP_LOCK_DIR`,
 `VANPI_BACKUP_LEGACY_LOCK_FD`, `VANPI_BACKUP_JOB_LOCK_FD`,
-`VANPI_BACKUP_CLOUD_SLOT_FD` and the comma-separated `label=fd` records in
+`VANPI_BACKUP_CLOUD_SLOT_FD` (upload), `VANPI_BACKUP_CLOUD_DOWNLOAD_FD`
+(download) and the comma-separated `label=fd` records in
 `VANPI_BACKUP_DISK_LOCK_FDS`. Missing metadata, duplicate/wrong descriptors,
 unsafe registry metadata, the wrong disk set or absent/wrong lock modes refuse
 the run. Linux `/proc/self/fdinfo` proves the hold belongs to that open file
@@ -78,19 +79,21 @@ still independently asserts its job hold before planning or deleting objects.
 
 ## Ownership per job
 
-| Job | Entry point | Legacy | Job lock | Disks (shared) | Data (exclusive) | Cloud slot |
+| Job | Entry point | Legacy | Job lock | Disks (shared) | Data (exclusive) | Bandwidth slots |
 | --- | --- | --- | --- | --- | --- | --- |
 | Borg | `pi_backup.sh` | shared | `borg` | `bigboi` whole run; `movingparts` until the media mirror finishes | `borg-repo` from `borg create` through prune/compact/check; `job-clone` during the hotspare phase (skipped if busy) | no |
 | EXFAT snapshot | `exfat_snapshot.sh` | shared | `exfat` | `EXFAT512` (source, whole run); `hdd1tb` until its own unmount/spindown | none (only this job writes the snapshot tree) | no |
-| Pi cloud | `icloud_backup.sh --run` | shared | `pi-cloud` | `bigboi` whole run | `borg-repo` only during the `borg with-lock` repository copy; busy means defer | yes, whole run |
-| Mac cloud | `time_machine_icloud.sh --run` | shared | `time-machine` | `mbp2tbkup` whole run | capture gate (unchanged Samba drain handshake) | yes, whole run |
+| Pi cloud | `icloud_backup.sh --run` | shared | `pi-cloud` | `bigboi` whole run | `borg-repo` only during the `borg with-lock` repository copy; busy means defer | upload + download, whole run |
+| Mac cloud | `time_machine_icloud.sh --run` | shared | `time-machine` | `mbp2tbkup` whole run | capture gate (unchanged Samba drain handshake) | upload + download, whole run |
 | Mac staging GC | `time_machine_icloud.sh --staging-gc-*` | shared | `time-machine` | `mbp2tbkup` | none | no |
 | Hotspare clone | `clone_now.sh` | shared | `clone` | none (cards use the existing per-device `lock_disk`) | none | no |
-| Offsite backup / check / receipts / restore-test (local or `--remote`) | `offsite_backup.sh` | shared, non-blocking, only while the code snapshot is copied | `offsite`, taken first (fd 10, PID record; the Python parent after `exec`) | a local target's label for the whole command; each source's label for its source phase, taken before mounting; `restore-test`: the disk holding `--target` (`findmnt -T`), or none on the root filesystem | `borg-repo` during the `borg` source only (busy: the source moves to the end, then waits up to 3 h, polling once a second and holding no `bigboi` lock until it has the repository); the Time Machine image keeps its Samba gate | yes, whole command (one named policy constant) |
-| Offsite prepare-disk | `offsite_backup.sh prepare-disk` | exclusive, whole command | `offsite`, exclusive without a PID record (via `acquire_job_lock`) | all (implied) | all (implied) | no |
-| Restore | `restore_from_borg.sh` | exclusive | `offsite`, exclusive without a PID record | all (implied) | all (implied) | no |
-| Hotspare init | `new_hotspare.sh` | exclusive | `offsite`, exclusive without a PID record | all (implied) | all (implied) | no |
-| Deployment fence and its recovery | both targeted cloud installers; a transaction's journaled recoverer | exclusive, non-blocking, PID recorded | none, never `offsite` | all but a running offsite run's | all but a running offsite run's | all but a running offsite run's |
+| Remote offsite backup (manual, scheduled, resumed) | `offsite_backup.sh` | shared during copy | `offsite` | each source during its phase | `borg-repo` for Borg; Samba gate for Time Machine | upload |
+| Remote receipts / restore-test | `offsite_backup.sh` | shared during copy | `offsite-read` | restore destination disk, if managed | empty, isolated restore destination | download |
+| Offsite maintenance | `offsite_backup.sh` | shared during copy | `offsite` plus `offsite-read` without a second PID | local target and sources as applicable | same source protections as remote backup | download for remote check; upload by policy for local backup/check and init-remote; none for configure-smb-run |
+| Offsite prepare-disk | `offsite_backup.sh prepare-disk` | exclusive, whole command | both offsite jobs, exclusive without a PID record (via `acquire_job_lock`) | all (implied) | all (implied) | no |
+| Restore | `restore_from_borg.sh` | exclusive | both offsite jobs, exclusive without a PID record | all (implied) | all (implied) | no |
+| Hotspare init | `new_hotspare.sh` | exclusive | both offsite jobs, exclusive without a PID record | all (implied) | all (implied) | no |
+| Deployment fence and its recovery | both targeted cloud installers; a transaction's journaled recoverer | exclusive, non-blocking, PID recorded | neither offsite identity | all but a running offsite run's | all but a running offsite run's | all but a running offsite run's |
 | SMART watch | `smart_watch.sh` | none | none | each mounted HDD for one `smartctl` read; busy means skip | none | no |
 
 ## Conflict matrix
@@ -99,17 +102,23 @@ still independently asserts its job hold before planning or deleting objects.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Borg | job lock | overlap | overlap except the repository copy window: Borg waits up to `BORG_REPO_LOCK_WAIT_SECONDS` then fails; Pi cloud defers to its next timer | overlap | overlap except Borg's hotspare phase (`job-clone`) | overlap except the `borg` source (`borg-repo`): Borg waits as for Pi cloud; offsite defers the source, then waits up to 3 h and fails only that source | excluded |
 | EXFAT | overlap | job lock | overlap | overlap | overlap | overlap (`EXFAT512` shared by both) | excluded |
-| Pi cloud | see above | overlap | job lock | **cloud slot**: the later starter exits before recording an attempt; timers and resume paths retry | overlap | cloud slot: the Pi worker exits before recording an attempt while any offsite command runs | excluded |
-| Mac cloud | overlap | overlap | cloud slot | job lock | overlap | cloud slot, as for Pi cloud; while offsite reads the image, its Samba gate also defers a capture | excluded |
+| Pi cloud | see above | overlap | job lock | **both slots**: the later starter exits before recording an attempt; timers and resume paths retry | overlap | either occupied slot blocks the worker before it records an attempt | excluded |
+| Mac cloud | overlap | overlap | both slots | job lock | overlap | either occupied slot, as for Pi cloud; while offsite reads the image, its Samba gate also defers a capture | excluded |
 | Clone | see above | overlap | overlap | overlap | job lock, per-card `lock_disk` | overlap | excluded |
-| Offsite run | see above | overlap | cloud slot | cloud slot | overlap | `job-offsite` | excluded (`job-offsite`, and the legacy lock during the snapshot copy) |
+| Offsite run | see above | overlap | either slot | either slot | overlap | remote backup + one reader only | excluded (both job identities) |
 | Restore / init / prepare-disk | excluded | excluded | excluded | excluded | excluded | excluded | legacy exclusive |
 
 "Overlap" accepts ordinary I/O contention. Mac Time Machine (Samba) is not a
-backup job; the capture handshake and share drain are unchanged. Offsite runs
-take no priority admission: `acquire_job_lock`'s `--admit disk` call always
-admits, so holding `cloud-upload` directly keeps today's behavior that no
-iCloud upload runs during offsite work.
+backup job; the capture handshake and share drain are unchanged. Offsite work does not consult iCloud priority.
+
+Acquire all required directions non-blocking in upload, download order before
+starting. If either is busy, drop any partial claim. Keep them across upload,
+verification and retries: waiting again between phases could delay completion.
+Receipt publication and its readback belong to the upload, not a second job.
+The standalone receipt listing shares the reader identity with restore-test.
+A remote repository check takes download but also excludes uploads to that
+repository; never bypass restic locks. A shared disk lock protects against
+unmount, not writes to a backup source. See [offsite locks](OFFSITE.md#locks).
 
 ## Lifecycle, cancellation and recovery
 
@@ -122,7 +131,7 @@ iCloud upload runs during offsite work.
   remaining holders of those lock files, including inherited children, receive
   KILL. Without labels, every registered disk is drained (the historical
   "stop everything" behavior for callers that cannot name labels).
-  An offsite run is found like any job, through `job-offsite.lock`'s PID record
+  An offsite run is found like any job, through its own job-lock PID record
   (its Python parent, `exec`ed by the launcher, holds the phase disk
   descriptors). `umount_disks.sh --spindown` drains `FORT-MPLS-5TB` with the
   other attached HDDs, so ignition stops a local seed and then unmounts and
@@ -245,33 +254,35 @@ leave old and new files mixed, so every transaction is journaled durably:
 
 ## Offsite code snapshot and its limits
 
-`offsite_backup.sh` stays the stable entry point. For every command but
-`prepare-disk` it takes `job-offsite` on fd 10 and writes the PID record, takes
+`offsite_backup.sh` stays the stable entry point. For a frozen run it takes
+`job-offsite` or `job-offsite-read` on fd 10 and writes the PID record, takes
 the legacy lock shared without waiting, checks ignition, has
 `offsite_snapshot.py create` copy the run's code closure (declared once in
-`offsite_config.py`) to `/var/lib/vanpi-offsite/code/<run-id>/` and verify it
+`offsite_config.py`) to `<state>/code/<run-id>/` or `<state>/code-read/<run-id>/`
+and verify it
 against the live files, closes fd 9 and `exec`s the copy's
 `offsite_backup.py`. Backup shell code resolves its own helpers beside the
 sourced file (`backup_conf.sh`, `mount_disks.sh`), so the copy calls its own
 copies while the installed tree's paths are unchanged; data, secrets, state and
 the metering CLI stay live.
 
-- Broad sync (`pi/sync_scripts.sh`) is still unfenced. The snapshot narrows its
-  window to the seconds of the copy, and the post-copy hash check catches most
-  overlaps, but a sync spanning the copy can still leave a mixed snapshot, as
-  it can for any job that starts mid-sync.
-- The registry guard protects forward deploys only: a targeted installer runs
-  its own staged code. Never deploy or roll back the backup cohort to a
-  revision without granular offsite locks while `job-offsite` is held; stop
-  the run first.
+- Broad sync excludes the backup cohort. Use the guarded targeted installer.
+- On first upgrade wait for idle or positively identify the sole older frozen
+  run as a remote upload past its code copy. It holds the same writer and
+  upload locks, and its cleanup cannot touch `code-read/`. Never admit readers
+  alongside an older restore, check or unknown job. Exclude old launchers.
+- Wait for **both** identities to be idle before downgrade. The installer
+  uses its own registry guard, not a later version's. Never remove lock inodes.
+  After rollback report any residual reader copy; collect only verified stale
+  scratch with the reviewed descriptor-relative deletion, not recursive rm.
 - With pre-granular drain code, the emergency ignition path still frees the
   drive (it kills holders by disk lock file), but the normal path refuses to
   unmount because it cannot find the run.
 
 ## Scheduling policy
 
-- Until-verified cloud priority only decides which cloud job may take the cloud
-  slot; local jobs and disk jobs are always admitted and never read priority
+- Until-verified cloud priority only decides which iCloud job may take the two
+  slots; local jobs and disk jobs are always admitted and never read priority
   state, so corrupt or inaccessible priority storage cannot block them. The former local fairness
   lease, its supervisor and its rollback helper are retired because local jobs no
   longer need a cloud job to yield.

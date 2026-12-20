@@ -159,8 +159,7 @@ elif command[0] == '/bin/tar':
 else:
     code = sys.stdin.read().replace('cd "$stage"', 'stage="$TEST_STAGE"\ncd "$stage"')
     code = code.replace('/home/pi/scripts/vanpi-metered', str(root / 'bin/metered'))
-    code = code.replace('/run/lock/vanpi-backup', str(root / 'locks'))
-    for tool in ('python3', 'testparm', 'systemd-analyze', 'systemd-tmpfiles', 'systemctl', 'stat'):
+    for tool in ('python3', 'testparm', 'systemd-analyze', 'systemd-tmpfiles', 'systemctl'):
         code = code.replace('/usr/bin/' + tool, str(root / 'bin' / tool))
     (root / 'received.sh').write_text(code)
     raise SystemExit(subprocess.run(['/bin/bash', '-s', *command[2:]],
@@ -199,7 +198,6 @@ class DeployInterfaceTests(GateFixture):
             self.script(self.root / 'bin' / name, body, python=True)
         self.env['TEST_PYTHON'] = str(self.root / 'bin/python3')
         self.env['TEST_STAGE'] = str(self.root / 'stage')
-        (self.root / 'locks').mkdir(exist_ok=True)
         shutil.copyfile(REPO / 'pi/scripts/samba_require_mount.sh', self.repo / 'samba-gate')
         samba_source = self.repo / 'pi/scripts/samba_require_mount.sh'
         shutil.copyfile(self.repo / 'samba-gate', samba_source)
@@ -221,7 +219,6 @@ with (Path(os.environ['TEST_ROOT']) / 'events').open('a') as stream:
             self.script(self.root / 'bin' / name,
                         f'echo "{name}:$*" >> "$TEST_ROOT/events"\n'
                         f'[[ "${{FAIL_EVENT:-}}" != {name} ]] || exit 44\n')
-        self.script(self.root / 'bin/stat', 'echo "root pi 770"\n')
         self.script(self.root / 'bin/sha256sum', r'''
 import hashlib
 import os
@@ -248,6 +245,10 @@ local_backup_check_bootstrap() {
 }
 local_backup_begin() { echo begin >> "$TEST_ROOT/events"; }
 local_backup_publish() { echo publish >> "$TEST_ROOT/events"; }
+local_backup_validate_registry() {
+  echo registry-validation >> "$TEST_ROOT/events"
+  [[ ${FAIL_EVENT:-} != registry-validation ]] || return 44
+}
 local_backup_commit() { echo commit >> "$TEST_ROOT/events"; }
 ''')
 
@@ -329,7 +330,7 @@ local_backup_commit() { echo commit >> "$TEST_ROOT/events"; }
         events = self.events()
         expected = ['local-suite', 'schedule:--check', 'begin', 'publish',
                     'systemd-analyze:verify /etc/systemd/system/vanpi-offsite-auto.service',
-                    'systemd-tmpfiles:', 'systemctl:daemon-reload', 'commit',
+                    'systemd-tmpfiles:', 'registry-validation', 'systemctl:daemon-reload', 'commit',
                     'schedule:--apply', 'capture-request', 'systemctl:enable --now']
         self.assertFalse(any('offsite' in event for event in events if event.startswith('systemctl:enable')))
         indices = [next(index for index, event in enumerate(events) if event.startswith(prefix))
@@ -337,6 +338,16 @@ local_backup_commit() { echo commit >> "$TEST_ROOT/events"; }
         self.assertEqual(indices, sorted(indices))
         self.assertTrue(all(event.startswith('ssh:pi@fixture.lan:')
                             for event in events if event.startswith('ssh:')))
+
+    def test_registry_validation_failure_prevents_commit_and_activation(self):
+        self.deploy_fixture()
+        self.env['FAIL_EVENT'] = 'registry-validation'
+        result = self.deploy('pi@fixture.lan')
+        self.assertNotEqual(result.returncode, 0)
+        events = self.events()
+        self.assertIn('publish', events)
+        self.assertIn('registry-validation', events)
+        self.assertFalse(set(events) & {'systemctl:daemon-reload', 'commit', 'schedule:--apply', 'capture-request'})
 
     def test_target_and_local_failures_prevent_publication(self):
         for failure in ('test', 'systemd-analyze', 'schedule:--check', 'hash', 'local-suite'):

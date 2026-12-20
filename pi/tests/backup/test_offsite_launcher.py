@@ -46,7 +46,7 @@ FROZEN_ROUTES = (
 RECORDED_ENVIRONMENT = ('OFFSITE_CODE_ROOT', 'VANPI_BACKUP_JOB_KIND', 'VANPI_BACKUP_JOB_LOCK_FD',
                         'VANPI_BACKUP_JOB_LOCK_PATH', 'VANPI_BACKUP_LOCK_DIR', 'OFFSITE_IGNITION_FLAG',
                         'BORG_REPO', 'VANPI_BACKUP_DISK_LOCK_FDS', 'VANPI_BACKUP_LEGACY_LOCK_FD',
-                        'VANPI_BACKUP_CLOUD_SLOT_FD', 'OFFSITE_ADMISSION')
+                        'VANPI_BACKUP_CLOUD_SLOT_FD', 'VANPI_BACKUP_CLOUD_DOWNLOAD_FD', 'OFFSITE_ADMISSION')
 
 HOLD_CHECK = '''
 import os
@@ -62,7 +62,11 @@ def holds(fd, path, exclusive):
 
 
 def job_path():
-    return locks.lock_path(locks.LockClass.JOB, 'offsite')
+    return locks.lock_path(locks.LockClass.JOB, os.environ.get('VANPI_BACKUP_JOB_KIND', 'offsite'))
+
+
+def record_name(role):
+    return os.environ.get('STUB_RECORD_PREFIX', '') + role
 '''
 
 SNAPSHOT_STUB = HOLD_CHECK + '''
@@ -81,14 +85,18 @@ except BlockingIOError:
     fence_blocked = True
 finally:
     os.close(probe)
-record = {'argv': sys.argv[1:], 'job_fd': os.environ.get('VANPI_BACKUP_JOB_LOCK_FD'),
+job_kind = os.environ['VANPI_BACKUP_JOB_KIND']
+record = {'argv': sys.argv[1:], 'job_fd': os.environ.get('VANPI_BACKUP_JOB_LOCK_FD'), 'job_kind': job_kind,
           'lock_dir': os.environ.get('VANPI_BACKUP_LOCK_DIR'), 'fence_blocked': fence_blocked,
-          'job_exclusive': holds(10, job_path(), True), 'legacy_shared': holds(9, locks.legacy_lock(), False)}
-Path(os.environ['STUB_RECORDS'], 'snapshot.json').write_text(json.dumps(record))
+          'job_exclusive': holds(10, job_path(), True), 'legacy_shared': holds(9, locks.legacy_lock(), False),
+          'stale_slots': [name for name in ('VANPI_BACKUP_CLOUD_SLOT_FD', 'VANPI_BACKUP_CLOUD_DOWNLOAD_FD')
+                          if name in os.environ]}
+Path(os.environ['STUB_RECORDS'], record_name('snapshot.json')).write_text(json.dumps(record))
 if os.environ.get('STUB_SNAPSHOT_FAIL'):
     sys.stderr.write('stub snapshot refused\\n')
     raise SystemExit(3)
-root = Path(os.environ['OFFSITE_STATE_ROOT']) / 'code' / ('run-' + str(os.getpid()))
+lane = 'code-read' if job_kind == locks.OFFSITE_READ else 'code'
+root = Path(os.environ['OFFSITE_STATE_ROOT']) / lane / ('run-' + str(os.getpid()))
 (root / 'backup').mkdir(parents=True)
 shutil.copy2(here / 'frozen_offsite_backup.py', root / 'backup' / 'offsite_backup.py')
 shutil.copy2(here / 'backup_locks.py', root / 'backup' / 'backup_locks.py')
@@ -118,11 +126,14 @@ record = {'role': ROLE, 'pid': os.getpid(), 'argv': sys.argv[1:], 'path0': sys.p
           'legacy_exclusive_fd9': holds(9, locks.legacy_lock(), True),
           'job_fd10_exclusive': holds(10, job_path(), True), 'offsite_holders': offsite_holders,
           'environment': {name: os.environ.get(name) for name in RECORDED}}
-(records / (ROLE + '.json')).write_text(json.dumps(record))
+name = record_name(ROLE)
+(records / (name + '.json')).write_text(json.dumps(record))
 if os.environ.get('STUB_HOLD'):
-    (records / (ROLE + '.ready')).touch()
+    (records / (name + '.ready')).touch()
     deadline = time.monotonic() + 30
-    while not (records / 'release').exists() and time.monotonic() < deadline:
+    while not ((records / 'release').exists() or (records / (name + '.release')).exists()):
+        if time.monotonic() >= deadline:
+            raise SystemExit('timed out waiting for release')
         time.sleep(0.05)
 raise SystemExit(int(os.environ.get('STUB_EXIT', '0')))
 '''
@@ -172,13 +183,14 @@ class OffsiteLauncherTests(unittest.TestCase):
         self.legacy.chmod(0o660)
         names = subprocess.run(['/bin/bash', '-c', '. "$1"; printf "%s\\n" "${BACKUP_JOB_KINDS[@]/#/job-}" '
                                 '"${BACKUP_DISK_LABELS[@]/#/disk-}" "${BACKUP_DATA_NAMES[@]/#/data-}" '
-                                '"cloud-$BACKUP_CLOUD_SLOT"', 'registry', str(backup / 'backup_lock_registry.sh')],
+                                '"${BACKUP_CLOUD_SLOTS[@]/#/cloud-}"', 'registry', str(backup / 'backup_lock_registry.sh')],
                                capture_output=True, text=True, check=True).stdout.split()
         for name in names:
             path = self.registry / f'{name}.lock'
             path.touch(mode=0o660)
             path.chmod(0o660)
         self.job_lock = self.registry / 'job-offsite.lock'
+        self.reader_lock = self.registry / 'job-offsite-read.lock'
         self.deploy_state = self.root / 'deploy-state'
         common = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'STUB_RECORDS': str(self.records),
                   'VANPI_BACKUP_DEPLOY_STATE_DIR': str(self.deploy_state),
@@ -186,7 +198,8 @@ class OffsiteLauncherTests(unittest.TestCase):
                   'VANPI_BACKUP_JOB_LOCK': str(self.legacy), 'VANPI_BACKUP_JOB_LOCK_MODE': '660',
                   'VANPI_BACKUP_LOCK_DIR_MODE': '770', 'PYTHONDONTWRITEBYTECODE': '1',
                   # Stale caller metadata must never reach the run's children.
-                  'VANPI_BACKUP_DISK_LOCK_FDS': 'bigboi=3', 'OFFSITE_ADMISSION': 'prepare'}
+                  'VANPI_BACKUP_DISK_LOCK_FDS': 'bigboi=3', 'OFFSITE_ADMISSION': 'prepare',
+                  'VANPI_BACKUP_CLOUD_SLOT_FD': '3', 'VANPI_BACKUP_CLOUD_DOWNLOAD_FD': '4'}
         # Inside the user namespace the pi-owned fixture files appear root-owned.
         self.inside = dict(common, VANPI_BACKUP_JOB_LOCK_OWNER='root', VANPI_BACKUP_JOB_LOCK_GROUP='root')
         user = subprocess.check_output(['/usr/bin/id', '-un'], text=True).strip()
@@ -263,29 +276,33 @@ class OffsiteLauncherTests(unittest.TestCase):
             with self.subTest(command=command, extra=extra):
                 for path in self.records.iterdir():
                     path.unlink()
-                result = self.run_launcher(command, *extra, STUB_EXIT='7')
+                result = self.run_launcher(command, *extra, STUB_EXIT='7', VANPI_BACKUP_JOB_KIND='forged')
                 self.assertEqual(result.returncode, 7, result.stderr)
+                is_reader = command in {'restore-test', 'receipts'}
+                kind = 'offsite-read' if is_reader else 'offsite'
+                job_lock = self.reader_lock if is_reader else self.job_lock
                 snapshot = self.record('snapshot')
                 self.assertEqual(snapshot, {'argv': request, 'job_fd': '10', 'lock_dir': str(self.registry),
-                                            'fence_blocked': True, 'job_exclusive': True, 'legacy_shared': True})
+                                            'job_kind': kind, 'stale_slots': [], 'fence_blocked': True,
+                                            'job_exclusive': True, 'legacy_shared': True})
                 frozen = self.record('frozen')
                 code_root = Path(frozen['environment']['OFFSITE_CODE_ROOT'])
-                self.assertEqual(code_root.parent, self.state / 'code')
+                self.assertEqual(code_root.parent, self.state / ('code-read' if is_reader else 'code'))
                 self.assertEqual(frozen['path0'], str(code_root / 'backup'))
                 self.assertEqual(frozen['file'], str(code_root / 'backup/offsite_backup.py'))
                 self.assertEqual(frozen['argv'], [command, *extra])
-                self.assertEqual(frozen['pid'], int(self.job_lock.read_text()))
+                self.assertEqual(frozen['pid'], int(job_lock.read_text()))
                 self.assertTrue(frozen['job_fd10_exclusive'])
                 self.assertFalse(frozen['fd9_open'])
                 self.assertEqual(frozen['environment'], {
-                    'OFFSITE_CODE_ROOT': str(code_root), 'VANPI_BACKUP_JOB_KIND': 'offsite',
-                    'VANPI_BACKUP_JOB_LOCK_FD': '10', 'VANPI_BACKUP_JOB_LOCK_PATH': str(self.job_lock),
+                    'OFFSITE_CODE_ROOT': str(code_root), 'VANPI_BACKUP_JOB_KIND': kind,
+                    'VANPI_BACKUP_JOB_LOCK_FD': '10', 'VANPI_BACKUP_JOB_LOCK_PATH': str(job_lock),
                     'VANPI_BACKUP_LOCK_DIR': str(self.registry), 'OFFSITE_IGNITION_FLAG': str(self.ignition),
                     'BORG_REPO': '/mnt/bigboi/borg/vanpi-encrypted', 'VANPI_BACKUP_DISK_LOCK_FDS': None,
                     'VANPI_BACKUP_LEGACY_LOCK_FD': None, 'VANPI_BACKUP_CLOUD_SLOT_FD': None,
-                    'OFFSITE_ADMISSION': None})
+                    'VANPI_BACKUP_CLOUD_DOWNLOAD_FD': None, 'OFFSITE_ADMISSION': None})
                 self.assertFalse((self.records / 'live.json').exists())
-                self.assertTrue(self.free(self.job_lock) and self.free(self.legacy))
+                self.assertTrue(self.free(job_lock) and self.free(self.legacy))
 
     def test_running_offsite_admits_the_fence_but_excludes_exclusive_maintenance(self):
         run = self.launch('backup', '--label', 'FORT-MPLS-5TB', STUB_HOLD='1')
@@ -307,6 +324,41 @@ class OffsiteLauncherTests(unittest.TestCase):
         self.assertEqual(run.wait(timeout=20), 0)
         self.assertTrue(self.free(self.job_lock))
         self.assertEqual(self.acquire_job_lock().returncode, 0)
+
+    def test_reader_and_uploader_have_independent_lifetimes_in_both_start_orders(self):
+        upload = ('backup', '--remote', '--label', 'nas')
+        read = ('restore-test', '--label', 'nas', '--receipt', 'r')
+        lanes = ((upload, self.job_lock), (read, self.reader_lock))
+        for order in (lanes, lanes[::-1]):
+            with self.subTest(first=order[0][0][0]):
+                prefix = order[0][0][0] + '-'
+                active = []
+                for args, lock in order:
+                    name = prefix + args[0] + '-'
+                    run = self.launch(*args, STUB_HOLD='1', STUB_RECORD_PREFIX=name)
+                    self.wait_ready(name + 'frozen', run)
+                    frozen = self.record(name + 'frozen')
+                    self.assertEqual(frozen['pid'], int(lock.read_text()))
+                    self.assertTrue(frozen['job_fd10_exclusive'])
+                    self.assertFalse(self.free(lock))
+                    active.append((run, lock, name))
+                self.assertTrue(self.free(self.legacy))
+                for args, lock in order:
+                    active_pid = lock.read_text()
+                    duplicate = self.run_launcher(*args)
+                    self.assertEqual((duplicate.returncode, duplicate.stderr), (1, RUN_BUSY + '\n'))
+                    self.assertEqual(lock.read_text(), active_pid)
+                for index, (run, lock, name) in enumerate(active):
+                    if lock == self.reader_lock and self.free(self.job_lock):
+                        maintenance = self.acquire_job_lock()
+                        self.assertNotEqual(maintenance.returncode, 0)
+                        self.assertTrue(self.free(self.legacy))
+                    (self.records / (name + 'frozen.release')).touch()
+                    self.assertEqual(run.wait(timeout=20), 0)
+                    self.assertTrue(self.free(lock))
+                    if index == 0:
+                        self.assertFalse(self.free(active[1][1]))
+                self.assertEqual(self.acquire_job_lock().returncode, 0)
 
     def test_an_interrupted_deployment_refuses_every_mutating_command_before_any_work(self):
         self.deploy_state.mkdir()
@@ -415,7 +467,8 @@ class OffsiteLauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.record('live')['argv'], ['status'])
         self.job_lock.write_text('sentinel\n')
-        for command in ('backup', 'prepare-disk', 'dashboard', 'init-remote', 'configure-smb-run'):
+        for command in ('backup', 'prepare-disk', 'dashboard', 'init-remote', 'configure-smb-run',
+                        'receipts', 'restore-test'):
             result = self.run_launcher(command, root=False)
             self.assertEqual((result.returncode, result.stderr), (1, 'Run offsite_backup.sh with sudo.\n'))
         self.assertEqual(self.job_lock.read_text(), 'sentinel\n')

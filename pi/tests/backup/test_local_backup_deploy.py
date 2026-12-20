@@ -2,7 +2,6 @@
 import fcntl
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -318,7 +317,7 @@ class DeploymentRollbackTests(DeploymentFixture):
 
 @unittest.skipUnless(sys.platform.startswith('linux') and Path('/proc/locks').is_file(),
                      'the registry guard reads Linux /proc/locks')
-class RegistryShrinkGuardTests(DeploymentFixture):
+class RegistryGuardFixture(DeploymentFixture):
     def hold(self, name, exclusive=True):
         fd = os.open(Path(self.env['VANPI_BACKUP_LOCK_DIR']) / f'{name}.lock', os.O_RDONLY)
         self.addCleanup(os.close, fd)
@@ -343,11 +342,14 @@ class RegistryShrinkGuardTests(DeploymentFixture):
         for destination, (old, _mode) in snapshots.items():
             self.assertEqual((live / destination.lstrip('/')).read_bytes(), old, destination)
 
+
+class RegistryShrinkGuardTests(RegistryGuardFixture):
     def test_refuses_a_staged_registry_without_any_held_lock_class(self):
-        cases = [('job-offsite', True, lambda text: text.replace(' offsite)', ')')),
+        cases = [('job-offsite', True, lambda text: text.replace(' offsite ', ' ')),
                  ('disk-FORT-MPLS-5TB', False, lambda text: text.replace(' FORT-MPLS-5TB', '')),
                  ('data-borg-repo', True, lambda text: text.replace('(borg-repo)', '()')),
-                 ('cloud-upload', True, lambda text: re.sub(r'(?m)^BACKUP_CLOUD_SLOT=.*$', 'BACKUP_CLOUD_SLOT=', text))]
+                 ('cloud-upload', True, lambda text: text.replace('(upload download)', '(download)')),
+                 ('cloud-download', True, lambda text: text.replace('(upload download)', '(upload)'))]
         for name, exclusive, edit in cases:
             with self.subTest(lock=name):
                 fixture = self.fixture()
@@ -369,7 +371,7 @@ class RegistryShrinkGuardTests(DeploymentFixture):
 
     def test_unheld_entries_may_go_and_unsafe_inputs_fail_closed(self):
         fixture = self.fixture()
-        self.stage_registry(fixture[1], lambda text: text.replace(' offsite)', ')'))
+        self.stage_registry(fixture[1], lambda text: text.replace(' offsite ', ' '))
         result = self.apply(fixture)
         self.assertEqual(result.returncode, 0, result.stderr)
         for change, message in (('proc', 'Cannot read'), ('registry', 'Cannot read the staged lock registry'),

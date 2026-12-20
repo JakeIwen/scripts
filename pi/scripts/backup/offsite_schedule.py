@@ -7,7 +7,7 @@ import sys
 import time
 
 import backup_locks
-from backup_locks import LockBusy, LockClass, TIME_MACHINE, held
+from backup_locks import LockBusy, LockClass, OFFSITE_READ, TIME_MACHINE, held
 import backup_priority
 import backup_settings
 import cloud_backup_requests
@@ -178,13 +178,15 @@ def skip(reason, advisory, managed, *, next_at=0):
     return os.EX_TEMPFAIL if advisory else 0
 
 
-def tick(cfg, locks=None, *, managed=False):
+def tick(cfg, locks=None, *, managed=False, policy=None):
     """The advisory owns no resources across probes; only the frozen worker writes the ledger."""
     if os.geteuid() != cfg.owner:
         raise RuntimeError('Run offsite scheduling as root')
     advisory = locks is None
     if managed and not advisory:
         raise ValueError('Managed condition must not own the worker locks')
+    if not advisory and policy is None:
+        raise ValueError('Scheduled worker requires an operation lock policy')
     commands = Commands(cfg, AdvisoryLocks() if advisory else locks, budget=ADVISORY_BUDGET if advisory else None)
     with commands.signals():
         try:
@@ -208,7 +210,7 @@ def tick(cfg, locks=None, *, managed=False):
                 with held(LockClass.JOB, JOB_KIND), held(LockClass.CLOUD, backup_locks.CLOUD_SLOT):
                     pass
             else:
-                locks.hold_policy_locks()
+                locks.hold_policy_locks(policy)
             name = choose_source(commands, candidates)
             if name is None:
                 return skip('source busy, Time Machine image open or local Borg window', advisory, managed)
@@ -331,7 +333,7 @@ def run_attempt(repo, name, schedule, progress, network):
 def operator_lock(cfg):
     if os.geteuid() != cfg.owner:
         raise RuntimeError('Run offsite scheduling as root')
-    with held(LockClass.JOB, JOB_KIND):
+    with held(LockClass.JOB, JOB_KIND), held(LockClass.JOB, OFFSITE_READ):
         yield load_schedule(cfg)
 
 

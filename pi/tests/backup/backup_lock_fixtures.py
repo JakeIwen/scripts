@@ -31,11 +31,13 @@ class LockRegistry:
         try:
             legacy = take(self.legacy, False)
             job = take(backup_locks.lock_path(backup_locks.LockClass.JOB, kind), True)
-            cloud = take(backup_locks.lock_path(backup_locks.LockClass.CLOUD, backup_locks.CLOUD_SLOT), True)
+            cloud, download = (take(backup_locks.lock_path(backup_locks.LockClass.CLOUD, slot), True)
+                               for slot in backup_locks.CLOUD_SLOTS)
             disks = {label: take(backup_locks.lock_path(backup_locks.LockClass.DISK, label), False)
                      for label in backup_admission.CLOUD_DISKS[kind]}
             metadata = {'VANPI_BACKUP_JOB_KIND': kind, 'VANPI_BACKUP_LEGACY_LOCK_FD': str(legacy),
                         'VANPI_BACKUP_JOB_LOCK_FD': str(job), 'VANPI_BACKUP_CLOUD_SLOT_FD': str(cloud),
+                        'VANPI_BACKUP_CLOUD_DOWNLOAD_FD': str(download),
                         'VANPI_BACKUP_DISK_LOCK_FDS': ','.join(f'{label}={fd}' for label, fd in disks.items())}
             with mock.patch.dict(os.environ, metadata):
                 yield backup_admission.from_environment(kind)
@@ -59,11 +61,7 @@ def temporary_registry():
         registry.mkdir(mode=0o770); registry.chmod(0o770)
         legacy = root / 'legacy.lock'
         legacy.touch(mode=0o660); legacy.chmod(0o660)
-        for lock_class, names in (
-                (backup_locks.LockClass.JOB, backup_locks.JOB_KINDS),
-                (backup_locks.LockClass.DISK, backup_locks.DISK_LABELS),
-                (backup_locks.LockClass.DATA, backup_locks.DATA_NAMES),
-                (backup_locks.LockClass.CLOUD, (backup_locks.CLOUD_SLOT,))):
+        for lock_class, names in backup_locks.LOCK_NAMES.items():
             for name in names:
                 path = registry / f'{lock_class.value}-{name}.lock'
                 path.touch(mode=0o660); path.chmod(0o660)

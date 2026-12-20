@@ -109,8 +109,8 @@ EXFAT_EXCLUDES = ('van-tv', 'System Volume Information', 'vanpi-network')
 
 # Lock policy (pi/docs/backup/CONCURRENCY.md, OFFSITE.md "Locks").
 JOB_KIND = 'offsite'
-# Jacob, Nov 3: every command but prepare-disk keeps iCloud uploads out, as the
-# old exclusive legacy lock did. Releasing it for local seeds is a deferred choice.
+# Retain the Nov 3 exclusion for local backup/check and init-remote: reserving
+# upload keeps out both dual-direction iCloud jobs without blocking downloads.
 HOLD_CLOUD_SLOT = True
 # OOM fallback, off by default: job kinds a run also holds exclusively so they
 # cannot overlap it, e.g. ('borg', 'exfat') if nightly Borg plus a seed exhausts RAM.
@@ -120,9 +120,9 @@ BORG_REPOSITORY_LOCK = 'borg-repo'
 # A busy Borg repository defers the borg source to the end of the run, then waits.
 BORG_WAIT_SECONDS = 3 * 60 * 60
 
-# Frozen code snapshot (offsite_snapshot.py). The launcher copies the run's code
-# closure into <state>/code/<run id>/ and execs the copy, so installers may
-# publish new code during a days-long seed.
+# Frozen code snapshot (offsite_snapshot.py). The launcher copies the closure
+# into the run's lane and execs the copy, so installers may publish new code
+# during a days-long seed.
 LIVE_ROOT = Path('/home/pi/scripts')
 CODE_DIRECTORY = 'code'
 RUN_ID_PATTERN = r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}'
@@ -377,7 +377,7 @@ class Config:
     drain: Path = Path('/run/lock/vanpi-samba-drain/mbp2tbkup')
     owner: int = 0
     block_devices: bool = True
-    # prepare-disk's exclusive legacy lock; every other command holds job-offsite.
+    # prepare-disk's exclusive legacy descriptor; frozen workers inherit their lane instead.
     lock_fd: int = 9
     commands: dict[str, str] = field(default_factory=lambda: dict(COMMANDS))
     # The run's frozen snapshot root; None for read-only commands and prepare-disk.

@@ -394,6 +394,20 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertFalse(self.ledger.exists())
         self.assertFalse(self.calls)
 
+    def test_reader_can_overlap_advisory_and_scheduled_attempt_but_not_operator(self):
+        self.only_due('exfat512')
+        schedule_path = self.cfg.state / state.SCHEDULE
+        before = schedule_path.read_bytes()
+        with (locks.held(locks.LockClass.JOB, locks.OFFSITE_READ),
+              locks.held(locks.LockClass.CLOUD, locks.DOWNLOAD_SLOT)):
+            self.ready()
+            with self.idle(), self.assertRaises(locks.LockBusy):
+                schedule.disable(self.cfg)
+            self.assertEqual(schedule_path.read_bytes(), before)
+            self.tick()
+        self.assertEqual(self.status()['result'], 'ok')
+        self.assertEqual(schedule_path.read_bytes(), before)
+
     def test_borg_overnight_and_two_hours_before_yields_without_waiting(self):
         self.window.update({'disk.start': 23, 'disk.end': 3})
         self.only_due('borg')

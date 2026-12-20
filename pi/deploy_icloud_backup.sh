@@ -58,8 +58,7 @@ local_backup_begin "$stage" pi "$2"
 local_backup_publish
 /usr/bin/sudo -n /usr/bin/systemd-analyze verify /etc/systemd/system/"$LOCAL_BACKUP_OFFSITE".{service,timer}
 /usr/bin/sudo -n /usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/vanpi-backup.conf /etc/tmpfiles.d/vanpi-samba-drain.conf
-[[ -d /run/lock/vanpi-backup && ! -L /run/lock/vanpi-backup &&
-   $(/usr/bin/stat -c '%U %G %a' /run/lock/vanpi-backup) == 'root pi 770' ]] || exit 1
+local_backup_validate_registry "$stage"
 /usr/bin/sudo -n /usr/bin/systemctl daemon-reload
 /usr/bin/sudo -n /bin/bash /home/pi/scripts/backup/icloud_backup.sh --preflight
 local_backup_commit

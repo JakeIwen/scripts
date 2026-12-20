@@ -7,7 +7,7 @@ case "$mode" in --run|--preflight|--status|--login|--verify-login) ;; *) exit 2;
 [[ $# -le 1 ]] || exit 2
 if [[ "$mode" == --run ]]; then
   acquire_backup_job pi-cloud bigboi || exit 0
-  acquire_backup_lock cloud upload || exit 0
+  acquire_cloud_slots || exit 0
 fi
 export VANPI_ICLOUD_BACKUP_MNT="$BACKUP_MNT"
 export VANPI_ICLOUD_BACKUP_LABEL="$BACKUP_DISK_LABEL"

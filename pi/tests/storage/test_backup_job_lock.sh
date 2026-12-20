@@ -29,13 +29,15 @@ done
 lock="$test_root/job.lock"
 registry="$test_root/registry"
 offsite_lock="$registry/job-offsite.lock"
+reader_lock="$registry/job-offsite-read.lock"
 priority_tool="$test_root/priority.py"
 printf '%s\n' 'raise SystemExit(0)' > "$priority_tool"
 owner=$(/usr/bin/id -un)
 group=$(/usr/bin/id -gn)
 mkdir -m 0770 "$registry"
 : > "$offsite_lock"
-chmod 0660 "$offsite_lock"
+: > "$reader_lock"
+chmod 0660 "$offsite_lock" "$reader_lock"
 
 run_with_lock_config() {
   VANPI_BACKUP_JOB_LOCK="$lock" \
@@ -56,9 +58,11 @@ refused_and_released() { # <description>: acquire_job_lock refuses and both lock
     free() { local fd rc; exec {fd}<"$1"; /usr/bin/flock -n "$fd"; rc=$?; exec {fd}<&-; return "$rc"; }
     if acquire_job_lock; then exit 10; fi
     free "$VANPI_BACKUP_JOB_LOCK" || exit 11
-    [[ ! -f "$2" ]] || [[ -n ${3:-} ]] || free "$2" || exit 12
+    for path in "$2" "$3"; do
+      [[ ! -f "$path" || "$path" == "${4:-}" ]] || free "$path" || exit 12
+    done
     exit 1
-  ' test "$config" "$offsite_lock" "${2:-}" 2>> "$test_root/refusals.err"
+  ' test "$config" "$offsite_lock" "$reader_lock" "${2:-}" 2>> "$test_root/refusals.err"
   case $? in
     1) ;;
     10) fail "$1: acquire_job_lock was admitted" ;;
@@ -86,29 +90,33 @@ printf '%s\n' 'raise SystemExit(0)' > "$priority_tool"
 run_with_lock_config -c 'source "$1"; acquire_job_lock' test "$config" ||
   fail "denied priority admission did not release its lock"
 
-# Offsite runs hold job-offsite instead of the legacy lock, so exclusive
-# maintenance must refuse while one runs and give the legacy lock back.
-exec {offsite_fd}<"$offsite_lock"
-/usr/bin/flock -n -s "$offsite_fd" || fail "cannot hold the fixture offsite identity"
-saved_pid=$(< "$lock")
-: > "$test_root/refusals.err"
-refused_and_released "running offsite identity" held-elsewhere
-grep -Fqx 'an offsite run is active' "$test_root/refusals.err" || fail "offsite refusal did not say why"
-[[ $(< "$lock") == "$saved_pid" ]] || fail "offsite refusal changed the legacy owner record"
-exec {offsite_fd}<&-
+# Exclusive maintenance must refuse either live lane and give back every hold.
+for active in "$offsite_lock" "$reader_lock"; do
+  exec {offsite_fd}<"$active"
+  /usr/bin/flock -n "$offsite_fd" || fail "cannot hold the fixture offsite identity"
+  saved_pid=$(< "$lock")
+  : > "$test_root/refusals.err"
+  refused_and_released "running offsite identity" "$active"
+  grep -Fqx 'an offsite run is active' "$test_root/refusals.err" || fail "offsite refusal did not say why"
+  [[ $(< "$lock") == "$saved_pid" ]] || fail "offsite refusal changed the legacy owner record"
+  exec {offsite_fd}<&-
+done
 run_with_lock_config -c '
   source "$1"
   acquire_job_lock || exit 1
   lock_free() { local fd rc; exec {fd}<"$1" || return 9; /usr/bin/flock -n -s "$fd"; rc=$?; exec {fd}<&-; return "$rc"; }
-  lock_free "$2"
-  (( $? == 1 )) || exit 2
-  [[ $(< "$2") != "$$" ]] || exit 3
-' test "$config" "$offsite_lock" || fail "exclusive maintenance did not hold the offsite identity without a PID record"
+  for path in "$2" "$3"; do
+    lock_free "$path"
+    (( $? == 1 )) || exit 2
+    [[ ! -s "$path" ]] || exit 3
+  done
+' test "$config" "$offsite_lock" "$reader_lock" || fail "exclusive maintenance did not hold the offsite identity without a PID record"
 
 # A missing registry or inode cannot have admitted an offsite run; unsafe
 # metadata still fails closed, and nothing is ever created.
-chmod 0600 "$offsite_lock"
-refused_and_released "unsafe offsite lock metadata"
+chmod 0600 "$reader_lock"
+refused_and_released "unsafe reader lock metadata"
+chmod 0660 "$reader_lock"
 rm "$offsite_lock"
 run_with_lock_config -c 'source "$1"; acquire_job_lock' test "$config" || fail "missing offsite inode blocked maintenance"
 [[ ! -e "$offsite_lock" ]] || fail "maintenance created the offsite lock"

@@ -37,7 +37,7 @@ class CloudSlotTests(LockFixtureCase):
         before = len(self.f.calls())
         result = self.backup('borg')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('iCloud upload slot is busy', result.stderr)
+        self.assertIn('cloud upload slot is busy', result.stderr)
         self.assertEqual(self.f.calls()[before:], [])
         self.assertEqual(self.f.snapshots(), [], 'the run must remove its snapshot even when refused')
 

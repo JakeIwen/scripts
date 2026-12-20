@@ -92,7 +92,7 @@ class ScheduledCase(unittest.TestCase):
         self.enterContext(patch.object(Commands, 'run', run))
         # This process already holds the fixture job lock. The launcher, real descriptor
         # admission and snapshot-only import path have separate subprocess coverage.
-        self.enterContext(patch('offsite_backup.admit', side_effect=lambda cfg, prepare: f.locks()))
+        self.enterContext(patch('offsite_backup.admit', side_effect=lambda cfg, policy: f.locks()))
 
     @contextmanager
     def idle(self):

@@ -161,7 +161,12 @@ class BackupLockTests(unittest.TestCase):
         config = BACKUP_DIR / 'backup_conf.sh'
 
         job = self.shell_holder(config, 'acquire_backup_job borg bigboi', environment)
-        self.assertEqual(backup_locks.active_jobs().get('borg'), job.pid)
+        reader = self.shell_holder(config, 'acquire_backup_job offsite-read movingparts', environment)
+        jobs = backup_locks.active_jobs()
+        self.assertEqual(jobs.get('borg'), job.pid)
+        self.assertEqual(jobs.get('offsite-read'), reader.pid)
+        self.stop_holder(reader)
+        self.assertNotIn('offsite-read', backup_locks.active_jobs())
         self.stop_holder(job)
         self.assertNotIn('borg', backup_locks.active_jobs())
 

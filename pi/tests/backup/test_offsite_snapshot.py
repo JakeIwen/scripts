@@ -1,4 +1,5 @@
 """offsite_snapshot.py create/remove against a disposable live tree and state root."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
 import json
@@ -8,10 +9,12 @@ import re
 import stat
 import subprocess
 import sys
+from threading import Barrier
 import unittest
 from unittest import mock
 
-from offsite_config import (FROZEN_IMPLEMENTATION, MANIFEST, RCLONE_VERSION, RESTIC_INSTALLER, RUN_ID_PATTERN,
+import backup_locks as locks
+from offsite_config import (FROZEN_IMPLEMENTATION, JOB_KIND, MANIFEST, RCLONE_VERSION, RESTIC_INSTALLER, RUN_ID_PATTERN,
                             SNAPSHOT_RCLONE, SNAPSHOT_RESTIC)
 import offsite_snapshot
 from pi.tests.backup.offsite_fixtures import (CORE_PROBE, FAKE_SHEBANG, SNAPSHOT_BOOTSTRAP, OffsiteFixture,
@@ -33,12 +36,14 @@ class SnapshotTests(unittest.TestCase):
         self.addCleanup(self.f.close)
         self.code = self.f.cfg.state / 'code'
 
-    def create(self, remote=False):
-        # In-process calls hold the fixture's real job-offsite descriptor; Darwin
-        # cannot read fdinfo, so only there the kernel ownership check is stubbed.
+    def create(self, remote=False, *, kind=JOB_KIND, fd=None):
+        # In-process calls hold real fixture flocks; Darwin cannot read fdinfo.
         held = mock.patch('backup_locks.require_held') if sys.platform != 'linux' else nullcontext()
         with held:
-            return offsite_snapshot.create(self.f.job_fd, self.f.cfg.state, self.f.live, remote=remote)
+            return self.create_lane(self.f.job_fd if fd is None else fd, kind, remote=remote)
+
+    def create_lane(self, fd, kind, *, remote=False):
+        return offsite_snapshot.create(fd, self.f.cfg.state, self.f.live, remote=remote, kind=kind)
 
     def assert_no_snapshot(self):
         self.assertEqual(list(self.code.iterdir()), [])
@@ -157,6 +162,69 @@ class SnapshotTests(unittest.TestCase):
                 self.create()
         self.assertEqual((stale / 'data').read_text(), 'mounted')
 
+    def test_concurrent_collection_and_copy_leave_each_lanes_live_snapshot_alone(self):
+        state = self.f.cfg.state
+        reader_code = state / 'code-read'
+        reader_fd = self.f.hold(locks.lock_path(locks.LockClass.JOB, locks.OFFSITE_READ))
+        for lane in (self.code, reader_code):
+            lane.mkdir(mode=0o700)
+            (lane / 'stale').write_text('old')
+        copy = offsite_snapshot.copy_closure
+        copying = Barrier(2, timeout=20)
+
+        def overlap(source, run_root, *, rclone):
+            copying.wait()  # Both collectors finish before either run is published.
+            return copy(source, run_root, rclone=rclone)
+
+        held = mock.patch('backup_locks.require_held') if sys.platform != 'linux' else nullcontext()
+        with held, mock.patch('offsite_snapshot.copy_closure', side_effect=overlap), ThreadPoolExecutor(2) as pool:
+            main = pool.submit(self.create_lane, self.f.job_fd, JOB_KIND)
+            reader = pool.submit(self.create_lane, reader_fd, locks.OFFSITE_READ)
+            main_root, reader_root = main.result(), reader.result()
+        self.assertEqual(list(self.code.iterdir()), [main_root])
+        self.assertEqual(list(reader_code.iterdir()), [reader_root])
+        self.assertTrue((main_root / SNAPSHOT_RESTIC).is_file())
+        self.assertTrue((reader_root / SNAPSHOT_RESTIC).is_file())
+        offsite_snapshot.remove(state, main_root)
+        newer_main = self.create()
+        self.assertTrue((reader_root / SNAPSHOT_RESTIC).is_file())
+        offsite_snapshot.remove(state, reader_root, kind=locks.OFFSITE_READ)
+        self.create(kind=locks.OFFSITE_READ, fd=reader_fd)
+        self.assertTrue((newer_main / SNAPSHOT_RESTIC).is_file())
+
+    def test_reader_root_refuses_other_lanes_symlinks_and_lane_mounts(self):
+        state = self.f.cfg.state
+        main = self.create()
+        reader_code = state / 'code-read'
+        reader_code.symlink_to(self.code)
+        reader = reader_code / main.name
+        reader_fd = self.f.hold(locks.lock_path(locks.LockClass.JOB, locks.OFFSITE_READ))
+        with self.assertRaisesRegex(RuntimeError, 'Unsafe private directory'):
+            self.create(kind=locks.OFFSITE_READ, fd=reader_fd)
+        with self.assertRaisesRegex(RuntimeError, 'state filesystem'):
+            offsite_snapshot.validate_run_root(state, reader, kind=locks.OFFSITE_READ)
+        reader_code.unlink()
+        reader = self.create(kind=locks.OFFSITE_READ, fd=reader_fd)
+        for root, wrong_kind in ((reader, JOB_KIND), (main, locks.OFFSITE_READ)):
+            with self.subTest(root=root), self.assertRaisesRegex(RuntimeError, 'Not an offsite code snapshot'):
+                offsite_snapshot.remove(state, root, kind=wrong_kind)
+        with mock.patch('offsite_snapshot.mount_points', return_value={str(reader_code)}):
+            with self.assertRaisesRegex(RuntimeError, 'state filesystem'):
+                self.create(kind=locks.OFFSITE_READ, fd=reader_fd)
+            with self.assertRaisesRegex(RuntimeError, 'state filesystem'):
+                offsite_snapshot.remove(state, reader, kind=locks.OFFSITE_READ)
+        self.assertEqual(offsite_snapshot.validate_run_root(state, reader, kind=locks.OFFSITE_READ), reader)
+        self.assertTrue((main / MANIFEST).is_file() and (reader / MANIFEST).is_file())
+
+    def test_failed_reader_copy_only_cleans_its_own_lane(self):
+        main = self.create()
+        reader_fd = self.f.hold(locks.lock_path(locks.LockClass.JOB, locks.OFFSITE_READ))
+        with mock.patch('offsite_snapshot.copy_closure', side_effect=RuntimeError('copy failed')):
+            with self.assertRaisesRegex(RuntimeError, 'copy failed'):
+                self.create(kind=locks.OFFSITE_READ, fd=reader_fd)
+        self.assertEqual(list((self.f.cfg.state / 'code-read').iterdir()), [])
+        self.assertTrue((main / MANIFEST).is_file())
+
     def test_restic_hash_mismatch_refuses_and_leaves_nothing(self):
         installer = self.f.live / RESTIC_INSTALLER
         installer.write_text(re.sub('binary_sha=[0-9a-f]+', 'binary_sha=' + '0' * 64, installer.read_text()))
@@ -230,17 +298,43 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stderr),
                                  (2, 'usage: offsite_snapshot.py create [--remote]\n'))
 
+    def run_snapshot_cli(self, fd, **metadata):
+        environment = {**self.f.env, 'PYTHONPATH': str(self.f.live / 'backup'),
+                       'OFFSITE_STATE_ROOT': str(self.f.cfg.state), 'VANPI_BACKUP_JOB_LOCK_FD': str(fd)}
+        environment.pop('VANPI_BACKUP_JOB_KIND', None)
+        environment.update(metadata)
+        return subprocess.run([sys.executable, '-B', '-c', SNAPSHOT_BOOTSTRAP, 'create'], env=environment,
+                              pass_fds=(fd,), capture_output=True, text=True, timeout=30)
+
     @unittest.skipUnless(sys.platform == 'linux', 'kernel inherited-flock ownership requires Linux /proc fdinfo')
     def test_cli_refuses_a_descriptor_that_does_not_hold_job_offsite(self):
         fd = os.open(self.f.job_path, os.O_RDONLY)
         self.addCleanup(os.close, fd)
-        environment = {**self.f.env, 'PYTHONPATH': str(self.f.live / 'backup'),
-                       'OFFSITE_STATE_ROOT': str(self.f.cfg.state), 'VANPI_BACKUP_JOB_LOCK_FD': str(fd)}
-        result = subprocess.run([sys.executable, '-B', '-c', SNAPSHOT_BOOTSTRAP, 'create'], env=environment,
-                                pass_fds=(fd,), capture_output=True, text=True, timeout=30)
+        result = self.run_snapshot_cli(fd)
         self.assertEqual(result.returncode, 1)
         self.assertIn('does not hold', result.stderr)
         self.assertFalse(self.code.exists() and any(self.code.iterdir()))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'kernel inherited-flock ownership requires Linux /proc fdinfo')
+    def test_cli_requires_the_selected_lanes_descriptor_and_defaults_only_to_main(self):
+        reader_fd = self.f.hold(locks.lock_path(locks.LockClass.JOB, locks.OFFSITE_READ))
+        for fd, env in ((reader_fd, {}), (self.f.job_fd, {'VANPI_BACKUP_JOB_KIND': locks.OFFSITE_READ})):
+            with self.subTest(fd=fd, env=env):
+                result = self.run_snapshot_cli(fd, **env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('requires its inherited lock descriptor', result.stderr)
+                self.assertEqual(list(self.f.cfg.state.iterdir()), [])
+        for invalid_kind in ('', 'borg', '../code'):
+            result = self.run_snapshot_cli(self.f.job_fd, VANPI_BACKUP_JOB_KIND=invalid_kind)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('Invalid offsite snapshot job kind', result.stderr)
+            self.assertEqual(list(self.f.cfg.state.iterdir()), [])
+        for fd, env, lane in ((self.f.job_fd, {}, self.code),
+                              (reader_fd, {'VANPI_BACKUP_JOB_KIND': locks.OFFSITE_READ},
+                               self.f.cfg.state / 'code-read')):
+            result = self.run_snapshot_cli(fd, **env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(result.stdout.strip()).parent, lane)
 
     def test_choosing_whether_to_freeze_rclone_reads_the_transport_with_core_dumps_disabled(self):
         # needs_rclone runs in the launcher's snapshot process, before the protected worker starts.

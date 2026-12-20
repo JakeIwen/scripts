@@ -16,7 +16,7 @@ SHELL_VARIABLES = {
     locks.LockClass.JOB: 'BACKUP_JOB_KINDS',
     locks.LockClass.DISK: 'BACKUP_DISK_LABELS',
     locks.LockClass.DATA: 'BACKUP_DATA_NAMES',
-    locks.LockClass.CLOUD: 'BACKUP_CLOUD_SLOT',
+    locks.LockClass.CLOUD: 'BACKUP_CLOUD_SLOTS',
 }
 
 
@@ -33,9 +33,9 @@ d /run/lock/vanpi-backup 0770 root pi -
 '''
     for kind, names in locks.LOCK_NAMES.items():
         value = ' '.join(shlex.quote(name) for name in names)
-        if kind is not locks.LockClass.CLOUD:
-            value = f'({value})'
-        shell += f'{SHELL_VARIABLES[kind]}={value}\n'
+        shell += f'{SHELL_VARIABLES[kind]}=({value})\n'
+        if kind is locks.LockClass.CLOUD:
+            shell += f'BACKUP_CLOUD_SLOT={shlex.quote(locks.CLOUD_SLOT)}\n'
         for name in names:
             tmpfiles += f'f {REGISTRY}/{kind.value}-{name}.lock 0660 root pi -\n'
     return {'scripts/backup/backup_lock_registry.sh': shell,

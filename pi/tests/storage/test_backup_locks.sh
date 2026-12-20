@@ -47,7 +47,9 @@ for label in "${BACKUP_DISK_LABELS[@]}"; do
   : > "$(backup_lock_path disk "$label")"
 done
 : > "$(backup_lock_path data borg-repo)"
-: > "$(backup_lock_path cloud upload)"
+for slot in "${BACKUP_CLOUD_SLOTS[@]}"; do
+  : > "$(backup_lock_path cloud "$slot")"
+done
 chmod 0660 "$BACKUP_LOCK_DIR"/*.lock
 
 # Pause the validator after its real stat, then change the directory entry from
@@ -161,6 +163,10 @@ else
   source "$ABORT_BACKUP_CONF"
   if [[ "$kind" == legacy ]]; then
     acquire_job_lock || exit 4
+  elif [[ "$kind" == offsite || "$kind" == offsite-read ]]; then
+    acquire_backup_lock job "$kind" || exit 4
+    backup_lock_record_pid "${BACKUP_EXCLUSIVE_LOCK_FD[job-$kind]}" || exit 4
+    for disk in "$@"; do hold_backup_disk "$disk" || exit 4; done
   else
     acquire_backup_job "$kind" "$@" || exit 4
   fi
@@ -245,6 +251,41 @@ run_abort() {
     fail "abort $* failed"
   }
 }
+
+# Refusal on the second slot must release the first before the caller exits.
+exec {blocker}<"$(backup_lock_path cloud download)"
+/usr/bin/flock -n "$blocker" || fail "could not block the fixture download slot"
+/bin/bash -uc '
+  source "$1"
+  if acquire_cloud_slots; then exit 1; fi
+  [[ ! ${VANPI_BACKUP_CLOUD_SLOT_FD+x} && ! ${VANPI_BACKUP_CLOUD_DOWNLOAD_FD+x} ]] || exit 2
+  lock_is_free "$(backup_lock_path cloud upload)" || exit 3
+  lock_is_held "$(backup_lock_path cloud download)" || exit 4
+' test "$config" || fail "dual-slot admission leaked an FD or admission variable"
+exec {blocker}<&-
+
+# Releasing either direction leaves the other direction held and exported.
+/bin/bash -uc '
+  source "$1"
+  acquire_cloud_slots || exit 1
+  upload=$VANPI_BACKUP_CLOUD_SLOT_FD download=$VANPI_BACKUP_CLOUD_DOWNLOAD_FD
+  [[ "$upload" =~ ^[0-9]+$ && "$download" =~ ^[0-9]+$ ]] || exit 2
+  (( upload >= 3 && download >= 3 && upload != download )) || exit 3
+  [[ "/proc/$$/fd/$upload" -ef "$(backup_lock_path cloud upload)" &&
+     "/proc/$$/fd/$download" -ef "$(backup_lock_path cloud download)" ]] || exit 4
+  release_backup_lock cloud upload
+  [[ ! ${VANPI_BACKUP_CLOUD_SLOT_FD+x} && "$VANPI_BACKUP_CLOUD_DOWNLOAD_FD" == "$download" ]] || exit 5
+  lock_is_held "$(backup_lock_path cloud download)" || exit 6
+  [[ $(/usr/bin/printenv VANPI_BACKUP_CLOUD_DOWNLOAD_FD) == "$download" ]] || exit 10
+  ! /usr/bin/printenv VANPI_BACKUP_CLOUD_SLOT_FD || exit 11
+  acquire_backup_lock cloud upload || exit 7
+  upload=$VANPI_BACKUP_CLOUD_SLOT_FD
+  release_backup_lock cloud download
+  [[ ! ${VANPI_BACKUP_CLOUD_DOWNLOAD_FD+x} && "$VANPI_BACKUP_CLOUD_SLOT_FD" == "$upload" ]] || exit 8
+  lock_is_held "$(backup_lock_path cloud upload)" || exit 9
+  [[ $(/usr/bin/printenv VANPI_BACKUP_CLOUD_SLOT_FD) == "$upload" ]] || exit 10
+  ! /usr/bin/printenv VANPI_BACKUP_CLOUD_DOWNLOAD_FD || exit 11
+' test "$config" || fail "direction release disturbed the other slot"
 
 # Cloud selection never gates local work, even if admission is denied.
 printf '%s\n' 'raise SystemExit(1)' > "$VANPI_BACKUP_PRIORITY_TOOL"
@@ -480,6 +521,17 @@ run_abort
 wait "$legacy_pid" || fail "missing registry hid a legacy exclusive holder"
 assert_eq TERM "$(< "$test_root/legacy-no-registry.signal")" "legacy stop without registry"
 mv "$test_root/saved-registry" "$BACKUP_LOCK_DIR"
+
+# Draining a disk used by a reader must find its PID without stopping another lane.
+start_holder offsite-writer "$test_root/not-the-backup.sh" offsite bigboi
+writer_pid=$started_pid
+start_holder offsite-reader "$test_root/not-the-backup.sh" offsite-read movingparts
+reader_pid=$started_pid
+run_abort movingparts
+wait "$reader_pid" || fail "offsite reader was not drained"
+assert_eq TERM "$(< "$test_root/offsite-reader.signal")" "offsite reader signal"
+kill -0 "$writer_pid" || fail "offsite reader drain stopped an unrelated writer"
+stop_holder "$writer_pid"
 
 # User cancellation selects an exact tool and job identity, not the global lock.
 start_holder user-borg "$ABORT_BACKUP_BORG_TOOL" borg bigboi

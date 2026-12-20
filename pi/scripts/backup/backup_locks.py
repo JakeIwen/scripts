@@ -32,12 +32,15 @@ TIME_MACHINE = 'time-machine'
 DISK_LABELS = ('bigboi', 'hdd1tb', 'mbp2tbkup', 'movingparts', 'EXFAT512', 'FORT-MPLS-5TB')
 DATA_NAMES = ('borg-repo',)
 CLOUD_SLOT = 'upload'
+DOWNLOAD_SLOT = 'download'
+CLOUD_SLOTS = (CLOUD_SLOT, DOWNLOAD_SLOT)
+OFFSITE_READ = 'offsite-read'
 JOB_LABELS = {'borg': 'local Pi backup', 'exfat': 'EXFAT512 snapshot', PI_CLOUD: 'Pi iCloud backup',
               TIME_MACHINE: 'Mac Time Machine iCloud backup', 'clone': 'hotspare clone',
-              'offsite': 'offsite drive backup'}
+              'offsite': 'offsite drive backup', OFFSITE_READ: 'offsite drive read'}
 JOB_KINDS = tuple(JOB_LABELS)
 LOCK_NAMES = {LockClass.JOB: JOB_KINDS, LockClass.DISK: DISK_LABELS,
-              LockClass.DATA: DATA_NAMES, LockClass.CLOUD: (CLOUD_SLOT,)}
+              LockClass.DATA: DATA_NAMES, LockClass.CLOUD: CLOUD_SLOTS}
 PID_RECORD = re.compile(r'[1-9][0-9]{0,9}')
 POLL_SECONDS = 0.5
 FALLBACK_FD_LIMIT = 1024

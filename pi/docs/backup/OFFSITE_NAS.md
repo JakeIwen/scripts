@@ -255,8 +255,23 @@ the existing five-second cadence plus bounded collector/CLI execution time, not
 a promise of instantaneous cost cancellation. The immediate drive fence is
 server-side and does not depend on this cadence.
 
-Remote operations hold `job-offsite` and the cloud upload slot. The legacy lock
-is shared only for the frozen code copy; see [Locks](OFFSITE.md#locks).
+A remote upload and one `receipts` or `restore-test` reader may run together.
+A repository check excludes both. The legacy lock is shared only for the
+frozen code copy; see [Locks](OFFSITE.md#locks). The dashboard tracks the
+backup, not reader progress; use the reader unit and restore evidence separately.
+
+For a restore alongside `vanpi-offsite-auto`, use the documented transient
+`vanpi-offsite` unit with `--property=MemoryMax=1G --property=MemorySwapMax=0`.
+If a manual upload already occupies that name, a separate `vanpi-offsite-read`
+unit avoids the collision but **does not** get supervised uplink retries.
+A plain CLI invocation does not impose these memory caps automatically.
+Check for at least 1536 MiB MemAvailable without counting swap, no recent OOM
+kills and stable headroom before starting. Check the actual unit's `memory.max`
+and `memory.swap.max`; if pressure metrics are unavailable use repeated samples
+and the kernel journal. Stop only your own restore if available memory remains
+below 384 MiB for two 30-second samples. After an OOM wait for the upload to
+finish before retrying with a fresh empty target.
+
 Ignition, exact source mounts, no-cache,
 Samba drain/zero handles/final image inventory and local cleanup remain unchanged.
 The remote target is never locally mounted or unmounted. Plain local `backup` and
@@ -353,7 +368,10 @@ random test ports, never live devices or credentials. Set `OFFSITE_RESTIC` and
 repository test runner's import-root environment. It covers real authenticated
 append-only backup, forbidden tagging, check/read-data, receipt extraction,
 verified restore, immediate A-to-B auth refusal, admission interruption and a
-changed Time Machine image. The test skip in the default suite explicitly names
+changed Time Machine image. The Linux lane also runs `test_offsite_rest_overlap.py`
+and `test_offsite_rclone_overlap.py` with two live restic locks on one test
+repository. The latter uses pinned `OFFSITE_RCLONE` with a loopback WebDAV
+origin, not a DSM SMB connection. The test skip in the default suite names
 these opt-in binary requirements. The Mac arm64 acceptance archive checksums are:
 
 - restic: `7be0a144ccc377880f294204aa271d76e4b79554b42a751151d425ce6ebac143`

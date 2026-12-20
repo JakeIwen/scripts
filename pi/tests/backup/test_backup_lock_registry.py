@@ -36,6 +36,14 @@ class BackupRegistryTests(unittest.TestCase):
         result = self.generate(ROOT, '--check')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_direction_names_and_tmpfiles_modes_are_stable(self):
+        self.assertEqual(locks.CLOUD_SLOTS, ('upload', 'download'))
+        self.assertEqual(locks.OFFSITE_READ, 'offsite-read')
+        records = (ROOT / 'pi' / ARTIFACTS[1]).read_text().splitlines()
+        for kind, names in locks.LOCK_NAMES.items():
+            for name in names:
+                self.assertIn(f'f /run/lock/vanpi-backup/{kind.value}-{name}.lock 0660 root pi -', records)
+
     def test_check_refuses_drift_without_writing_and_generation_repairs_it(self):
         root = self.fixture()
         paths = [root / 'pi' / relative for relative in ARTIFACTS]
@@ -63,7 +71,8 @@ set -eu
 for name in "${BACKUP_JOB_KINDS[@]}"; do backup_lock_path job "$name"; done
 for name in "${BACKUP_DISK_LABELS[@]}"; do backup_lock_path disk "$name"; done
 for name in "${BACKUP_DATA_NAMES[@]}"; do backup_lock_path data "$name"; done
-backup_lock_path cloud "$BACKUP_CLOUD_SLOT"
+[[ "$BACKUP_CLOUD_SLOT" == "${BACKUP_CLOUD_SLOTS[0]}" ]]
+for name in "${BACKUP_CLOUD_SLOTS[@]}"; do backup_lock_path cloud "$name"; done
 ! backup_lock_path disk unknown
 . pi/scripts/disk_policy.sh
 for name in "${MOUNT_LABELS[@]}" "${MANUAL_MOUNT_LABELS[@]}" "${HDD_LABELS[@]}"; do

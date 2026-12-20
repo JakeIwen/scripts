@@ -5,7 +5,8 @@ import time
 from pathlib import Path
 
 from backup_locks import DISK_LABELS, LockClass
-from offsite_config import CompletionReceipt, HOST, INCOMPLETE_TAG, RECEIPT_FILE, RECEIPT_TAG, REPO_ID_PATTERN, SCHEMA
+from offsite_config import (CompletionReceipt, HOST, INCOMPLETE_TAG, RECEIPT_FILE, RECEIPT_TAG,
+                            REPO_ID_PATTERN, REPO_PATH, SCHEMA)
 from offsite_repository import durable_json, persisted_cause, private_directory
 
 
@@ -97,12 +98,28 @@ def restore_disk(repo, target):
     raise ValueError('Restore test target must be on the root filesystem or a managed backup disk')
 
 
+def restore_destination(cfg, target):
+    # Shared disk locks prevent unmount, not a concurrent backup of our own output.
+    if not target.is_absolute() or not target.is_dir() or target.resolve(strict=True) != target:
+        raise ValueError('Restore test needs a separate empty real directory')
+    protected = [cfg.state, *(cfg.mount_root / label / REPO_PATH for label in DISK_LABELS)]
+    for source in cfg.sources().values():
+        protected.extend(source.paths)
+    if any(target.is_relative_to(path) or path.is_relative_to(target) for path in protected):
+        raise ValueError('Restore test target overlaps a backup source, repository or state directory')
+    if any(target.iterdir()):
+        raise ValueError('Restore test needs a separate empty real directory')
+    info = target.stat()
+    return info.st_dev, info.st_ino
+
+
 def restore_test(repo, receipt_id, include, target):
     target = Path(target)
-    if (not include.startswith('/') or any(part == '..' for part in include.split('/'))
-            or not target.is_absolute() or target.resolve() != target or not target.is_dir() or any(target.iterdir())):
-        raise ValueError('Restore test needs an absolute snapshot path and a separate empty real directory')
+    if not include.startswith('/') or '..' in include.split('/'):
+        raise ValueError('Restore test needs an absolute snapshot path')
+    original = restore_destination(repo.cfg, target)
     label = restore_disk(repo, target)
+
     def operation():
         if label:
             # Held from before the mount is re-verified until the restore ends,
@@ -115,6 +132,9 @@ def restore_test(repo, receipt_id, include, target):
                 repo.exact_mount(label)
             repo.verify()
             receipt = read_receipt(repo, receipt_id)
+            # Receipt reads can take minutes. Recheck after the round trips, even on root.
+            if restore_disk(repo, target) != label or restore_destination(repo.cfg, target) != original:
+                raise RuntimeError('Restore test target changed during verification')
             result = repo.restic('restore', receipt['snapshot'], '--target', target,
                                  '--include', include, '--verify', timeout=None)
             if not any(path.is_file() and not path.is_symlink() for path in target.rglob('*')):

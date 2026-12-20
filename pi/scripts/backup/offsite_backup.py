@@ -8,7 +8,7 @@ import sys
 
 from offsite_config import SMB_DEFAULT_PORT, Config
 from offsite_dashboard import dashboard, rates, status
-from offsite_locks import admit
+from offsite_locks import admit, operation_policy
 from offsite_prepare import prepare
 from offsite_repository import Commands, Interrupted, LocalRepository
 from offsite_run import Backup
@@ -75,30 +75,33 @@ def shared_folder(sub):
                       help='skip init; register the existing repository only if its decrypted id is REPO_ID')
 
 
-def mutate(cfg, args, commands):
+def repository(cfg, args, commands):
+    if getattr(args, 'remote', False) or args.command in ('receipts', 'restore-test'):
+        from offsite_remote import RemoteRepository
+        return RemoteRepository(cfg, commands, args.label)
+    return LocalRepository(cfg, commands, args.label)
+
+
+def mutate(cfg, args, commands, policy):
     if args.command == 'configure-smb-run':
-        # One file write under job-offsite: no disk, network or upload, so none of the policy locks.
+        # Config changes must not overlap a reader using the old registration.
+        commands.locks.hold_policy_locks(policy)
         from offsite_remote_init import configure_from_pipe
         print(json.dumps(configure_from_pipe(cfg, args), sort_keys=True))
         return 0
-    if args.command == 'init-remote':
-        repo = None  # init_remote builds a registering, then a verifying, repository itself
-    elif getattr(args, 'remote', False) or args.command in ('receipts', 'restore-test'):
-        from offsite_remote import RemoteRepository
-        repo = RemoteRepository(cfg, commands, args.label)
-    else:
-        repo = LocalRepository(cfg, commands, args.label)
     with commands.signals():
         commands.allowed()
         if args.command == 'prepare-disk':
-            prepare(repo, args.device, args.erase_confirm, args.priority)
+            prepare(repository(cfg, args, commands), args.device, args.erase_confirm, args.priority)
             return 0
-        commands.locks.hold_policy_locks()
+        commands.locks.hold_policy_locks(policy)
         if args.command == 'init-remote':
             from offsite_remote_init import init_remote
             print(json.dumps(init_remote(cfg, commands, label=args.label, priority=args.priority, adopt=args.adopt),
                              sort_keys=True))
-        elif args.command in ('backup', 'resume-run'):
+            return 0
+        repo = repository(cfg, args, commands)
+        if args.command in ('backup', 'resume-run'):
             from offsite_control import admit_backup, resume_backup
             if getattr(repo, 'remote', False):
                 from offsite_schedule import bind_manual
@@ -124,13 +127,13 @@ def mutate(cfg, args, commands):
     return 0
 
 
-def discard_snapshot(cfg):
+def discard_snapshot(cfg, kind):
     # The run's last step; nothing imports from the snapshot after it. The next
-    # run's garbage collection retries a snapshot left behind here.
+    # run in this lane retries a snapshot left behind here.
     try:
-        offsite_snapshot.remove(cfg.state, cfg.code_root)
+        offsite_snapshot.remove(cfg.state, cfg.code_root, kind=kind)
     except (OSError, RuntimeError) as exc:
-        print(f'offsite: could not remove code snapshot {cfg.code_root}: {exc}', file=sys.stderr, flush=True)
+        print(f'offsite: could not remove code snapshot ({type(exc).__name__})', file=sys.stderr, flush=True)
 
 
 def main(argv=None, *, config=None):
@@ -155,16 +158,17 @@ def main(argv=None, *, config=None):
         if args.command in ('schedule-ready', 'schedule-condition'):
             from offsite_schedule import tick
             return tick(cfg, managed=args.command == 'schedule-condition')
-        locks = admit(cfg, prepare=args.command == 'prepare-disk')
+        policy = operation_policy(args.command, getattr(args, 'remote', False))
+        locks = admit(cfg, policy)
         try:
             if args.command == 'scheduled':
                 from offsite_schedule import tick
-                return tick(cfg, locks)
-            return mutate(cfg, args, Commands(cfg, locks))
+                return tick(cfg, locks, policy=policy)
+            return mutate(cfg, args, Commands(cfg, locks), policy)
         finally:
             locks.close_resources()
-            if cfg.code_root is not None:
-                discard_snapshot(cfg)
+            if cfg.code_root is not None and policy.kind is not None:
+                discard_snapshot(cfg, policy.kind)
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         if args and args.command in ('schedule-ready', 'schedule-condition', 'scheduled'):
             print(f'offsite: {args.command} could not record a handled outcome ({type(exc).__name__})',

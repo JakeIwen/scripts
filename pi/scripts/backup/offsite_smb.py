@@ -376,7 +376,7 @@ def reap(rclone_path, *, listing=processes, kill=os.kill, clock=time.monotonic, 
 
     restic starts rclone in its own process group, so stopping restic's group
     does not stop it; it normally exits when its stdio closes. The frozen path is
-    unique to the run (job-offsite is a singleton), so no other run's server matches.
+    unique to the run, including across the writer and reader lanes, so no other run's server matches.
     """
     found = lingering(listing(), rclone_path)
     for pid in found:

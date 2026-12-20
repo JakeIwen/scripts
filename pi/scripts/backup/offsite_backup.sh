@@ -1,8 +1,8 @@
 #!/bin/bash
 # Stable maintenance entry (units and docs call this path). prepare-disk keeps
-# the exclusive legacy lock and runs live code; backup, check, receipts,
-# restore-test, init-remote and configure-smb-run hold only job-offsite (fd 10,
-# PID record) and exec a frozen copy of their code, so installers may publish
+# the exclusive legacy lock and runs live code. Frozen runs record their PID
+# on fd 10: receipts and restore-test hold job-offsite-read, other runs hold
+# job-offsite. Each lane execs its own frozen copy, so installers may publish
 # while a multi-day seed runs. configure-smb takes no lock: it reads the DSM
 # password first, then starts configure-smb-run with it on a pipe.
 # See pi/docs/backup/CONCURRENCY.md and OFFSITE.md.
@@ -43,7 +43,7 @@ try_run_lock() {
 
 hold_offsite_run() { # job identity first, then the legacy lock shared for the snapshot copy only
   local fd
-  offsite_job_lock=$(backup_lock_path job offsite) || exit 1
+  offsite_job_lock=$(backup_lock_path job "$offsite_job_kind") || exit 1
   backup_lock_open fd "$offsite_job_lock" backup_lock_validate || exit 1
   exec 10<&"$fd"
   [[ "$fd" == 10 ]] || exec {fd}<&-
@@ -87,18 +87,23 @@ case "${1:-}" in
     ;;
   backup|check|receipts|restore-test|resume-run|init-remote|configure-smb-run|scheduled)
     require_root
+    case "$command_name" in
+      receipts|restore-test) offsite_job_kind=offsite-read ;;
+      *) offsite_job_kind=offsite ;;
+    esac
     hold_offsite_run
     require_parked
+    # Descriptor metadata for children is the run's own; never trust a caller's.
+    unset VANPI_BACKUP_LEGACY_LOCK_FD VANPI_BACKUP_DISK_LOCK_FDS VANPI_BACKUP_CLOUD_SLOT_FD \
+      VANPI_BACKUP_CLOUD_DOWNLOAD_FD OFFSITE_ADMISSION
+    export VANPI_BACKUP_JOB_KIND="$offsite_job_kind" VANPI_BACKUP_JOB_LOCK_FD=10 \
+      VANPI_BACKUP_JOB_LOCK_PATH="$offsite_job_lock" VANPI_BACKUP_LOCK_DIR="$BACKUP_LOCK_DIR"
     if remote_command "$@"; then snapshot_request=(create --remote); else snapshot_request=(create); fi
-    snapshot=$(VANPI_BACKUP_JOB_LOCK_FD=10 VANPI_BACKUP_LOCK_DIR="$BACKUP_LOCK_DIR" \
-      /usr/bin/python3 -B "$here/offsite_snapshot.py" "${snapshot_request[@]}") || exit 1
+    snapshot=$(/usr/bin/python3 -B "$here/offsite_snapshot.py" "${snapshot_request[@]}") || exit 1
     [[ "$snapshot" == /* && "$snapshot" != *$'\n'* && -f "$snapshot/backup/offsite_backup.py" ]] ||
       refuse "Offsite code snapshot is unusable: $snapshot"
     exec 9<&-
-    # Descriptor metadata for children is the run's own; never trust a caller's.
-    unset VANPI_BACKUP_LEGACY_LOCK_FD VANPI_BACKUP_DISK_LOCK_FDS VANPI_BACKUP_CLOUD_SLOT_FD OFFSITE_ADMISSION
-    export OFFSITE_CODE_ROOT="$snapshot" VANPI_BACKUP_JOB_KIND=offsite VANPI_BACKUP_JOB_LOCK_FD=10 \
-      VANPI_BACKUP_JOB_LOCK_PATH="$offsite_job_lock" VANPI_BACKUP_LOCK_DIR="$BACKUP_LOCK_DIR"
+    export OFFSITE_CODE_ROOT="$snapshot"
     exec /usr/bin/python3 -B "$snapshot/backup/offsite_backup.py" "$@"
     ;;
 esac

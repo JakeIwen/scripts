@@ -11,8 +11,8 @@ roughly twice that amount; a completed transfer is not yet a Mac restore test.
 
 1. The Pi requires a fresh heartbeat from the functioning Mac helper before
    requesting any capture gate; a missing/asleep helper leaves ordinary backups
-   enabled. It holds its own job lock, the `mbp2tbkup` disk lock and the single
-   iCloud upload slot ([CONCURRENCY.md](CONCURRENCY.md)) and verifies the exact
+   enabled. It holds its own job lock, the `mbp2tbkup` disk lock and both
+   transfer slots for upload and verification ([CONCURRENCY.md](CONCURRENCY.md)) and verifies the exact
    `mbp2tbkup` filesystem. The existing Samba preexec drain gate blocks NEW
    Time Machine connections; other shares are unaffected.
 2. A small Mac root LaunchDaemon checks every two minutes. Only on an explicit,
@@ -104,7 +104,7 @@ in a row, reset once a transfer client starts, then the hourly timer resumes.
 The verifier child passes rclone's error text back to the parent's journal
 line. Public status explains these failures without exposing private command
 output. The retry remains pending
-while the other cloud job holds the upload slot, and explicit timed/indefinite manual
+while another transfer holds either slot, and explicit timed/indefinite manual
 pauses always take precedence. Authentication, permission, full-disk and invalid
 staging metadata failures still require attention rather than rapid retries.
 
@@ -129,7 +129,7 @@ object in a listing never admits it to this background queue. Rclone v1.75.1 emi
 these [completion events after its copy/rename checks](https://github.com/rclone/rclone/blob/v1.75.1/fs/operations/copy.go#L331-L355).
 Unrecognized/missed events fall back to the exhaustive post-upload check.
 
-The verifier inherits the same job lock and upload slot, has its own guarded rclone
+The verifier inherits the same job lock and both transfer slots, has its own guarded rclone
 client and no-progress watchdog, and stops if its parent disappears. Parent
 shutdown stops both clients. Only the parent writes dashboard state; the child
 writes the existing `verified-objects.json` after a complete matching download.
@@ -269,8 +269,8 @@ All cloud commands reuse the existing Pi uploader's fail-closed route/SSID,
 ignition, HDD policy and no-progress guards. Starlink is excluded, including
 mixed policies; network-path changes interrupt the connection. This is the same
 polling guard, not a promise of zero in-flight bytes during a sudden route switch.
-Local Borg and EXFAT backups run alongside this job; only the Pi iCloud upload
-competes with it, for the single upload slot.
+Local Borg and EXFAT backups run alongside this job; Pi iCloud and offsite transfers
+compete with it for one or both directions.
 The **Backup priority** dialog can temporarily put this cloud job first until
 verification. Only scheduling order changes;
 the storage, ignition, network and source-consistency guards remain mandatory.

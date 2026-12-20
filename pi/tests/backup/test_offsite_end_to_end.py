@@ -274,7 +274,7 @@ class OffsiteEndToEndTests(DeploymentFixture):
         self.wait_for(self.f.started.exists, run, 'restic never started')
         # The guard sees the run's real holds: a staged registry without job-offsite is refused.
         refusal = self.deployment()
-        rebase(refusal[1] / REGISTRY_SOURCE, (' offsite)', ')', 1))
+        rebase(refusal[1] / REGISTRY_SOURCE, (' offsite ', ' ', 1))
         refused = self.apply(refusal)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('without job-offsite while it is held', refused.stderr)
@@ -369,7 +369,7 @@ class OffsiteEndToEndTests(DeploymentFixture):
                       'configure-smb never started its worker')
         time.sleep(1)
         self.assertIsNone(run.poll())
-        for name in ('job-offsite', 'cloud-upload'):
+        for name in ('job-offsite', 'job-offsite-read', 'cloud-upload', 'cloud-download'):
             self.assertTrue(self.f.free(self.f.lock(name)), name)
         self.assertTrue(self.f.free(self.f.registry.legacy), 'the deployment fence was held during the prompt')
         self.assertEqual(self.f.remote_config.read_bytes(), before)

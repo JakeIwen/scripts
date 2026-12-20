@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Frozen per-run copy of the offsite code closure; see OFFSITE.md "Code snapshot".
 
-offsite_backup.sh runs `create` while it holds job-offsite exclusively and the
-legacy lock shared, so no targeted installer publishes during the copy. The run
+offsite_backup.sh runs `create` while it holds the run's job identity exclusively
+and the legacy lock shared, so no targeted installer publishes during the copy. The run
 then executes only from the copy, which lets installers ship new code during a
 days-long seed. Deletion walks by descriptor, never follows a symlink and never
 crosses a mount. `create --remote` marks a command that reaches a remote target;
@@ -26,6 +26,7 @@ from offsite_remote import transport_config
 from offsite_repository import durable_json, private_directory, sync_directory
 from offsite_smb import check_rclone_version
 
+READ_CODE_DIRECTORY = 'code-read'
 CHUNK = 1024 * 1024
 PIN_FIELDS = {'version': r'[0-9]+\.[0-9]+\.[0-9]+', 'binary_sha': r'[0-9a-f]{64}', 'target': r'/[A-Za-z0-9._/-]+'}
 
@@ -129,26 +130,40 @@ def remove_entry(parent_fd, name, device, path, mounts):
     os.rmdir(name, dir_fd=parent_fd)
 
 
-def code_directory(state):
+def lane_directory(state, kind):
+    if kind == JOB_KIND:
+        return state / CODE_DIRECTORY
+    if kind == locks.OFFSITE_READ:
+        return state / READ_CODE_DIRECTORY
+    raise RuntimeError('Invalid offsite snapshot job kind')
+
+
+def validate_code_directory(state, code, mounts):
+    info = code.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or code.resolve() != code
+            or info.st_dev != state.lstat().st_dev or str(code) in mounts):
+        raise RuntimeError(f'Snapshot directory must be on the state filesystem: {code}')
+
+
+def prepare_code_directory(state, code):
     if state.resolve() != state:
         raise RuntimeError(f'Offsite state root must be a canonical path: {state}')
     private_directory(state, os.geteuid())
-    code = state / CODE_DIRECTORY
     private_directory(code, os.geteuid())
-    if code.lstat().st_dev != state.lstat().st_dev or str(code) in mount_points():
-        raise RuntimeError(f'Snapshot directory must be on the state filesystem: {code}')
-    return code
+    validate_code_directory(state, code, mount_points())
 
 
-def validate_run_root(state, root):
-    """A run root is a real directory directly under <state>/code on the state filesystem."""
+def validate_run_root(state, root, *, kind=JOB_KIND):
+    """A run root is a real directory directly under its lane on the state filesystem."""
     root = Path(root)
-    code = state / CODE_DIRECTORY
+    code = lane_directory(state, kind)
     if not root.is_absolute() or root.parent != code or not re.fullmatch(RUN_ID_PATTERN, root.name):
         raise RuntimeError(f'Not an offsite code snapshot: {root}')
+    mounts = mount_points()
+    validate_code_directory(state, code, mounts)
     info = root.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_dev != state.lstat().st_dev
-            or root.resolve() != root or str(root) in mount_points()):
+            or root.resolve() != root or str(root) in mounts):
         raise RuntimeError(f'Unsafe offsite code snapshot: {root}')
     return root
 
@@ -165,9 +180,9 @@ def remove_children(directory, names=None):
         os.close(fd)
 
 
-def remove(state, root):
+def remove(state, root, *, kind=JOB_KIND):
     """Delete one run's snapshot (the run's last cleanup step)."""
-    root = validate_run_root(state, root)
+    root = validate_run_root(state, root, kind=kind)
     remove_children(root.parent, [root.name])
 
 
@@ -222,17 +237,17 @@ def copy_closure(source, run_root, rclone=False):
     return files, {'path': pin['target'], 'sha256': restic, 'version': pin['version']}, frozen
 
 
-def create(job_fd, state=None, source=None, remote=False):
-    """Garbage-collect stale snapshots, copy and verify the closure; returns the run root.
+def create(job_fd, state=None, source=None, remote=False, *, kind=JOB_KIND):
+    """Garbage-collect the lane's stale snapshots, then copy and verify its new closure.
 
     remote: the run reaches a remote target, so a kind smb transport freezes rclone too.
     """
-    backup_admission.validated_descriptor(job_fd, locks.lock_path(locks.LockClass.JOB, JOB_KIND), exclusive=True)
     state = state_root() if state is None else state
     source = source_root() if source is None else source
-    code = code_directory(state)
-    # job-offsite is a singleton held exclusively here, so no other run is live:
-    # every existing snapshot is stale.
+    code = lane_directory(state, kind)
+    backup_admission.validated_descriptor(job_fd, locks.lock_path(locks.LockClass.JOB, kind), exclusive=True)
+    prepare_code_directory(state, code)
+    # Only this lane's singleton is held, so the sibling lane may have a live run.
     remove_children(code)
     run_id = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(4)
     run_root = code / run_id
@@ -249,7 +264,7 @@ def create(job_fd, state=None, source=None, remote=False):
         sync_directory(code)
     except BaseException:
         try:
-            remove(state, run_root)
+            remove(state, run_root, kind=kind)
         except (OSError, RuntimeError) as exc:
             print(f'offsite snapshot: left a partial snapshot for the next run to collect: {exc}', file=sys.stderr)
         raise
@@ -265,7 +280,8 @@ def main(argv=None):
         environment = dict(os.environ)
         job_fd = backup_admission.descriptor_number(
             backup_admission.required_value(environment, 'VANPI_BACKUP_JOB_LOCK_FD'))
-        print(create(job_fd, remote=args[1:] == ['--remote']), flush=True)
+        print(create(job_fd, remote=args[1:] == ['--remote'],
+                     kind=environment.get('VANPI_BACKUP_JOB_KIND', JOB_KIND)), flush=True)
         return 0
     except (OSError, ValueError, RuntimeError) as exc:
         print(f'offsite snapshot: {exc}', file=sys.stderr, flush=True)

@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
+from backup_locks import CLOUD_SLOT, DOWNLOAD_SLOT, LockClass, held
 from offsite_config import MANIFEST, RCLONE_VERSION, REMOTE_CONFIG, SMB_TRANSPORT_FIELDS, SNAPSHOT_RCLONE, Config
 from offsite_remote import RemoteRepository
 from offsite_remote_init import ALREADY_INITIALIZED, SHARE_NOTE, configure_from_pipe, configure_smb, init_remote
@@ -417,14 +418,17 @@ class SharedFolderCliTests(unittest.TestCase):
         restic = [row for row in self.f.executions()[before:] if row['name'] == 'restic']
         self.assertEqual([row['args'][-1] for row in restic], ['init', 'config', 'config'])
         for row in restic:
+            self.assertTrue(row['env']['VANPI_BACKUP_CLOUD_SLOT_FD'].isdecimal())
+            self.assertIsNone(row['env']['VANPI_BACKUP_CLOUD_DOWNLOAD_FD'])
             program = row['args'][row['args'].index('-o') + 1].removeprefix('rclone.program=')
             self.assertEqual(Path(program).relative_to(self.f.cfg.state / 'code').parts[1:], ('bin', 'rclone'))
         self.assertEqual(self.f.snapshots(), [])
         self.assertNotIn(SMB_PASSWORD, result.stdout + result.stderr)
 
-    def test_configure_smb_run_writes_the_record_from_its_pipe(self):
-        result = self.f.run('configure-smb-run', '--address', '100.64.0.11', '--share', 'Other_Share',
-                            '--path', 'vanpi-restic', '--user', 'jake', input_text=SMB_PASSWORD + '\n')
+    def test_configure_smb_run_writes_the_record_from_its_pipe_without_a_transfer_slot(self):
+        with held(LockClass.CLOUD, CLOUD_SLOT), held(LockClass.CLOUD, DOWNLOAD_SLOT):
+            result = self.f.run('configure-smb-run', '--address', '100.64.0.11', '--share', 'Other_Share',
+                                '--path', 'vanpi-restic', '--user', 'jake', input_text=SMB_PASSWORD + '\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         summary = json.loads(result.stdout)
         self.assertEqual((summary['address'], summary['share'], summary['labels']),

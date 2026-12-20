@@ -63,8 +63,7 @@ local_backup_begin "$stage" tm "$3"
 local_backup_publish
 sudo -n /usr/bin/systemd-analyze verify /etc/systemd/system/"$LOCAL_BACKUP_OFFSITE".{service,timer}
 sudo -n /usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/vanpi-backup.conf /etc/tmpfiles.d/vanpi-samba-drain.conf
-[[ -d /run/lock/vanpi-backup && ! -L /run/lock/vanpi-backup &&
-   $(/usr/bin/stat -c '%U %G %a' /run/lock/vanpi-backup) == 'root pi 770' ]] || exit 1
+local_backup_validate_registry "$stage"
 sudo -n /usr/bin/systemctl daemon-reload
 local_backup_commit
 sudo -n /usr/bin/python3 /home/pi/scripts/backup/backup_schedule.py --apply

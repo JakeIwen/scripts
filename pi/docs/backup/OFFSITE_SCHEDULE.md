@@ -234,7 +234,7 @@ in memory, not command arguments, transcripts or shell history:
   only the exhausted deadline count. Use it after resolving the cause. It
   does not clear a hold or change the retry floor.
 
-These operations require an idle offsite job lock. Do not race an installer.
+These operations require both offsite job locks to be idle. Do not race an installer.
 After opt-in, or after a reset with the opt-in still enabled, run
 `sudo systemctl enable --now vanpi-offsite-auto.timer`. Check the next trigger
 and the service journal, not just the enable symlink. `offsite_backup.sh

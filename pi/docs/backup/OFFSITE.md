@@ -488,7 +488,7 @@ sudo /home/pi/scripts/backup/offsite_backup.sh configure-smb \
 
 It reads the password from the terminal (or one line on stdin, for scripts), never
 argv, before taking any lock, and validates every field. Its `configure-smb-run`
-worker then takes `job-offsite`, refusing while a run holds it, checks that the
+worker then excludes both offsite identities, checks that the
 installed rclone is the pinned version and can obscure the password, and writes the
 file. `--port N` overrides 445. configure-smb replaces the file atomically and can be
 rerun to change a field; its JSON summary lists the labels registered in `repos.json`.
@@ -631,18 +631,24 @@ conflict matrix and drain behavior are in [backup concurrency](CONCURRENCY.md).
 
 | Command | Whole command | Per source phase |
 | --- | --- | --- |
-| `backup` (local target) | `job-offsite` exclusive (fd 10, PID record); iCloud slot; target disk shared | source disk shared; `data-borg-repo` exclusive for `borg` |
-| `backup --remote` | `job-offsite`; iCloud slot | same as local |
-| `check` (local) | `job-offsite`; iCloud slot; target disk shared | none |
-| `check --remote`, `receipts` | `job-offsite`; iCloud slot | none |
-| `restore-test` | `job-offsite`; iCloud slot; the disk under `--target`, shared | none |
-| `prepare-disk` | the exclusive legacy lock (also `job-offsite`), as before | none |
+| `backup --remote`, `scheduled --remote`, `resume-run` | `job-offsite`, upload | source disk shared; `data-borg-repo` exclusive for `borg` |
+| `receipts` | `job-offsite-read`, download | none |
+| `restore-test` | `job-offsite-read`, download; target disk shared if managed | none |
+| `check --remote` | both jobs, download | none |
+| local `backup` / `check` | both jobs, upload by policy; target disk shared | backup as for remote |
+| `init-remote` / `configure-smb-run` | both jobs; upload by policy for init only | none |
+| `prepare-disk` | exclusive legacy lock and both jobs | none |
 
-- `offsite_backup.sh` takes `job-offsite`, then the legacy lock shared only while it
-  takes the [code snapshot](#code-snapshot): a restore, hotspare initialization,
-  `prepare-disk` or deployment fence refuses a new run, but none is blocked by a
-  running one. The worker then takes the slot and disks itself, always in that
-  order, non-blocking except the Borg wait, on existing registry inodes only.
+Only a remote backup and one reader may overlap. A check needs exclusive
+repository access even though it downloads. A job needing both directions
+claims upload then download before transfer, never switching at phase changes.
+A second claim used only for exclusion never overwrites the other PID.
+
+- `offsite_backup.sh` takes the command's job identity on fd 10 with a PID
+  record, then shares the legacy lock only during the [code snapshot](#code-snapshot).
+  The worker verifies the identity against the parsed command, claims the
+  remaining policy locks before work, then takes disk locks. Only the Borg
+  wait blocks. Never create registry inodes at runtime.
 - Disks are locked before mounting, and the ignition flag is rechecked after the
   lock and before the mount, as Borg and EXFAT do. An exclusively held disk lock
   (a drain or maintenance) fails that source, or the whole run for the target.
@@ -671,8 +677,8 @@ conflict matrix and drain behavior are in [backup concurrency](CONCURRENCY.md).
   remaining descriptors at once. At the end, every disk, data and slot
   descriptor closes first; only then do the deferred source releases, the target
   release and the ntfy run. The ordinary drain waits only 60 s for the target, an
-  unmount can stall, and ntfy can block without an uplink. `job-offsite` (fd 10)
-  stays held until exit.
+  unmount can stall, and ntfy can block without an uplink. The PID-bearing job
+  lock (fd 10) stays held until exit.
 - A stop is final once seen, even an ignition flag that clears again: the run's
   disk, data and slot descriptors may already be closed, so it starts no further
   source. A stop
@@ -682,7 +688,9 @@ conflict matrix and drain behavior are in [backup concurrency](CONCURRENCY.md).
   `--target`; any target that is neither on such a disk nor on the root
   filesystem is refused, and so is a root-filesystem target inside `/mnt`: it
   sits in an unmounted disk's mount point, which that disk would cover (unlocked)
-  once mounted.
+  once mounted. Keep the target separate from configured sources, repository
+  trees and offsite state. The reader rechecks the mount and the empty
+  directory's identity after fetching the receipt, before writing.
 - Ignition with `umount_disks.sh --spindown` drains every attached HDD, the offsite
   drive included, so it stops the run, then unmounts and spins the drive down. A
   remote run reading only the `EXFAT512` flash drive is not drained by spindown;
@@ -690,9 +698,10 @@ conflict matrix and drain behavior are in [backup concurrency](CONCURRENCY.md).
 
 Policy constants in `offsite_config.py`, each a one-line change:
 
-- `HOLD_CLOUD_SLOT = True`: every command but `prepare-disk` keeps iCloud uploads
-  out, as the old exclusive lock did. Releasing it for local seeds would let
-  iCloud run during a week-long seed; that scheduling choice is deferred.
+- `HOLD_CLOUD_SLOT = True`: local backup/check and remote initialization
+  reserve upload by policy. Both iCloud jobs need upload **and** download,
+  so this keeps them out of local seeds without treating local I/O as WAN
+  traffic. It would not exclude a future download-only cloud job.
 - `EXCLUDED_LOCAL_JOBS = ()`: the out-of-memory fallback. Setting it to
   `('borg', 'exfat')` makes a run also hold those job locks, so nightly Borg and
   the EXFAT snapshot cannot overlap it (they find their job lock busy and exit
@@ -703,14 +712,16 @@ Policy constants in `offsite_config.py`, each a one-line change:
 
 Each mutating run except `prepare-disk` executes from a private copy of its own
 code, so installers can publish new code during a days-long seed. While holding
-`job-offsite` and the legacy lock shared, the launcher runs `offsite_snapshot.py
-create`, which:
+its job lock exclusively and the legacy lock shared, the launcher runs
+`offsite_snapshot.py create`, which:
 
-1. deletes every directory under `/var/lib/vanpi-offsite/code/` (the exclusive
-   `job-offsite` proves no other run is live), walking by descriptor, never
+1. collects stale entries only for that identity: `/var/lib/vanpi-offsite/code/`
+   for `job-offsite`, sibling `code-read/` for `job-offsite-read`. At most
+   one copy per identity fits the 256 MiB state budget with the pinned tools.
+   It walks by descriptor, never
    following a symlink, never crossing a mount or filesystem;
 2. copies `FROZEN_IMPLEMENTATION` from `offsite_config.py` (every module and
-   helper the run imports, runs or sources) into `code/<run id>/`, laid out like
+   helper the run imports, runs or sources) into that directory’s `<run id>/`, laid out like
    `/home/pi/scripts/`, root-owned, directories 0700, files 0700 or 0600;
 3. copies `/usr/local/bin/restic` to `bin/restic` after matching the binary
    SHA-256 pinned in `install_restic.sh` (the pin's one declaration), since each
@@ -724,7 +735,7 @@ create`, which:
 The launcher then closes the legacy lock and execs the snapshot's
 `offsite_backup.py`; the worker refuses to run from anywhere else. The run deletes
 its snapshot as its last step; a snapshot left by a killed run goes at the next
-start. `test_offsite_snapshot_closure.py` rescans the sources and fails when the
+start of the same job kind. `test_offsite_snapshot_closure.py` rescans the sources and fails when the
 declared closure misses a file or frozen code names a live scripts path. Live
 data (secrets, state, hooks, `/etc`) and live boundaries (the metering `admit`
 CLI, which imports the current package release by design) are declared
@@ -751,14 +762,9 @@ return to remote runs.
 
 ### Deploying during a run
 
-- Broad sync (`pi/sync_scripts.sh`) stays unfenced. The snapshot narrows its
-  window to the seconds of the copy, and the re-hash catches most overlaps, but a
-  sync spanning the copy can still leave a mixed snapshot, as it can for any job
-  starting mid-sync.
-- The installers' registry check protects forward deploys only: a targeted
-  installer runs its own staged code. Never deploy or roll back the backup cohort
-  to a revision without granular offsite locks while `job-offsite` is held; stop
-  the run first.
+- Use the [guarded rollout and rollback rules](CONCURRENCY.md#offsite-code-snapshot-and-its-limits).
+  The registry check refuses to unregister held locks. Never downgrade while
+  either job is active or apply a pre-directional installer to a running reader.
 - With pre-granular drain code installed, the emergency ignition path still frees
   the drive (it kills holders of the disk lock file), but the normal path refuses
   to unmount it.
@@ -776,8 +782,8 @@ sudo /home/pi/scripts/backup/offsite_backup.sh check \
 
 `1/10` through `10/10` cover every pack once across ten checks; `5%` is a random
 sample, not full coverage. A long check can use the same transient-unit prefix as
-backup, replacing its subcommand and options. Check holds `job-offsite`, the target
-disk and the iCloud slot, verifies registration/repository ID and uses no cache. It never initializes a repo.
+backup, replacing its subcommand and options. Local check excludes both jobs, holds the target
+disk and the upload reservation, verifies registration/repository ID and uses no cache. It never initializes a repo.
 Perform a small restore test to a separate destination before relying on the drive.
 
 Before unplugging, verify the mount and unmount it if still mounted:

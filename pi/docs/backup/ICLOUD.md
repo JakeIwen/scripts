@@ -20,7 +20,8 @@ size. This design trades bandwidth for independent, verifiable recovery copies.
   verified upload. Deferrals retry in subsequent windows; manual login also
   requests the first run immediately.
 - Ignition, HDD policy, and the backup lock registry apply: the worker holds
-  the `bigboi` disk and the single iCloud upload slot for its whole run, and the
+  the `bigboi` disk and both transfer slots through upload and download
+  verification, and the
   Borg repository lock only while copying the repository, so local Borg and
   EXFAT backups run alongside an upload ([CONCURRENCY.md](CONCURRENCY.md)).
   There is no total-duration cutoff: healthy transfers may continue beyond four hours.
@@ -124,8 +125,8 @@ size. This design trades bandwidth for independent, verifiable recovery copies.
 ## Dashboard progress and history
 
 The Backups header's **Backup priority** gear opens a separate dialog. Normal
-schedule lets either cloud job take the upload slot. **Mac iCloud until verified**
-or **Pi iCloud until verified** reserves the single iCloud upload slot for that
+schedule lets either iCloud job claim both directions. **Mac iCloud until verified**
+or **Pi iCloud until verified** gives that iCloud job priority for that
 pending/due recovery point; the other cloud job waits for its next eligible start.
 Local Borg, EXFAT and clone jobs are never held back by this setting.
 The selected cloud is resumed, but the other jobs' manual pause records are not
@@ -154,7 +155,7 @@ The Backups tile and pane include **Pi offsite · iCloud**. Running means a live
 systemd worker exists; a saved `uploading` phase without that worker is reported
 as interrupted, not running. Paused attempts show their last saved progress and
 a safe explanation, plus the next timer check. A timer check is not a promised
-start time: the uplink, disk policy and the upload slot still apply.
+start time: the uplink, disk policy and both transfer slots still apply.
 
 Failed, interrupted and sign-in attempts have a clickable **details** link in
 both cloud cards and their histories. The popup shows the selected attempt's
@@ -171,7 +172,8 @@ pausing Pi recovery does not pause Time Machine replication. Stops are graceful,
 and existing uploaded files and verification checkpoints are retained. Pending
 Pi generations continue after a long pause even when older than the weekly
 interval. Resume queues behind the other cloud job (or a restore) and checks each minute
-until the worker holds the upload slot. The dashboard names the recognized holder.
+until the worker holds both slots. An active offsite job alone does not prove
+which transfer slot is occupied.
 
 **Run this instead** pauses the other cloud job indefinitely and queues the
 selected job. Both control records are locked before either changes; a concurrent
@@ -214,7 +216,7 @@ priority, image-consistency and uplink checks still apply after manual resume.
   worker counters normally update every five seconds plus uplink-probe latency.
 - Local Borg and EXFAT jobs, and the dashboard's **Run now** and **Clone now**,
   stay available while a cloud worker runs; only the Borg repository and the
-  single upload slot are exclusive (see `CONCURRENCY.md`). The cloud controls are
+  two transfer slots are exclusive (see `CONCURRENCY.md`). The cloud controls are
   the **Resume now**, **Pause for**, priority and Mac-stop actions described above.
 
 Read the same safe status directly on the Pi:

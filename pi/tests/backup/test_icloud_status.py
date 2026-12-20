@@ -117,10 +117,13 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(queued['resume_pending'])
         self.assertEqual(queued['message'], 'Waiting for local backup')
 
-    def test_queued_resume_names_an_offsite_run_holding_the_upload_slot(self):
-        with mock.patch.object(status.backup_locks, 'active_jobs', return_value={'offsite': 4321}):
-            message = status.queued_backup_message(lock_file=Path('/nonexistent/legacy.lock'))
-        self.assertEqual(message, 'Resume queued: waiting for offsite drive backup to finish. Checks every minute.')
+    def test_queued_resume_does_not_infer_a_slot_holder_from_either_offsite_job(self):
+        for kind in ('offsite', status.backup_locks.OFFSITE_READ):
+            with self.subTest(kind=kind), \
+                    mock.patch.object(status.backup_locks, 'active_jobs', return_value={kind: 4321}), \
+                    mock.patch.object(status.backup_locks, 'legacy_exclusive_holder', return_value=None):
+                message = status.queued_backup_message()
+                self.assertEqual(message, 'Resume queued: waiting for available backup bandwidth. Checks every minute.')
 
     def test_indefinite_pause_has_no_retry_deadline_or_stall_warning(self):
         result = status.apply_manual_control({**self.build(), 'stalled': True}, 'indefinite', now=10**12)
