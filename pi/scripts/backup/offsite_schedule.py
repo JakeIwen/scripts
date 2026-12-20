@@ -40,7 +40,7 @@ NETWORK_WAIT = frozenset({
     ('metered', 'timeout'), ('metered', 'stale-evidence'), ('metered', 'incomplete-default-policy'),
     ('metered', 'uplink-offline'), ('metered', 'identity-unknown'), ('metered', 'policy-hold'),
     ('metered', 'incomplete-evidence'), ('metered', 'router-unreachable'),
-    ('metered-status', 'timeout'),
+    ('metered-status', 'timeout'), ('metered-status', 'changed'),
     ('tailscale-status', 'timeout'), ('tailscale-status', 'backend-not-running'),
     ('tailscale-status', 'peer-missing'), ('tailscale-status', 'peer-offline'),
     ('tailscale-status', 'self-offline'), ('tailscale-status', 'self-and-peer-offline'),

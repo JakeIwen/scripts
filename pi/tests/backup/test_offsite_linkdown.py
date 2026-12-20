@@ -10,18 +10,19 @@ it can only keep one paused.
 """
 from dataclasses import replace
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import offsite_remote
 from offsite_remote import PausedRetryOnly, RemoteRepository, uplink_command_refusal
-from offsite_repository import CommandTimedOut, Interrupted
+from offsite_repository import Interrupted
 from offsite_unlimited import ANTENNA_END, ANTENNA_MEMBER_FLAG, EVIDENCE_DETAIL_PREFIX, ROUTER_FLAG
 from pi.tests.backup import test_offsite_unlimited as base
 from pi.tests.backup.offsite_remote_fixtures import RetryClock
 from shared.metered.admission import cloud_permits
 from shared.metered.config import first_run_config
-from shared.metered.records import HostPolicy
+from shared.metered.records import Approval, ApprovalKind, HostPolicy
 
 ROUTER, LINK_DOWN, ACTIVE_MEMBER, PIN = base.ROUTER, base.LINK_DOWN, base.ACTIVE_MEMBER, base.PIN
 ONLINE_TRACKER = base.ONLINE_TRACKER
@@ -207,7 +208,7 @@ class LinkDownRetryTests(RetryClock, unittest.TestCase):
                 clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', ROUTER))
                 self.repo.network_guard()
                 self.assertEqual(clock.events, ['paused', 'resumed'])
-                self.assertEqual(self.commands.calls[-1][0], 'route')
+                self.assertEqual(self.commands.calls[-1], base.STATUS_CALL)
                 self.assertEqual(self.lines[0], EVIDENCE_DETAIL_PREFIX + evidence)
                 self.assertIn('[after-identity-verification:uplink:clientwan-offline]', self.diagnostics_text)
                 self.assertNotIn(PIN, self.diagnostics_text)
@@ -269,7 +270,7 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(next(reports, 'done'), 'done')
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 4)
-        self.assertEqual(self.commands.calls[-1][0], 'route')
+        self.assertEqual(self.commands.calls[-1], base.STATUS_CALL)
         self.assertEqual(self.lines[:2], [
             EVIDENCE_DETAIL_PREFIX + detail('up', 'disconnecting', 'no-ssid-carrier-up'),
             'offsite: admission retry starting [after-identity-verification:uplink:clientwan-offline]'
@@ -440,23 +441,175 @@ class AlternateUplinkTests(unittest.TestCase):
                                        .replace(base.WAN_SSID, base.METERED))
         self.refuse(ROUTER)
 
-    def test_known_metered_station_or_starwan_beats_secondary_probe_timeout(self):
+    def test_known_metered_station_beats_inner_standby_antenna_timeout(self):
         self.commands.policy['config']['metered_ssids'] = [base.METERED]
-        original = self.commands.run
-        for probe, report in ((('uplink', (base.ANTENNA_FLAG,)), METERED_SSID),
-                              (base.STATUS_CALL, ROUTER.replace('starwan {"up":false}', 'starwan {"up":true}'))):
-            def timeout(name, *args, **kwargs):
-                if (name, args) == probe:
-                    raise CommandTimedOut(base.SENSITIVE)
-                return original(name, *args, **kwargs)
-
-            with self.subTest(probe=probe), patch.object(self.commands, 'run', timeout):
-                self.refuse(report)
+        self.commands.probes.timed_out = 'antenna'
+        self.refuse(METERED_SSID)
+        self.assertNotIn('antenna', [name for name, _, _ in self.commands.probes.calls])
 
     def test_starwan_is_terminal_when_up_or_selected_without_an_ssid(self):
         for report, check in ((ROUTER.replace('starwan {"up":false}', 'starwan {"up":true}'), 'starwan-up'),
                               (ROUTER.replace(ACTIVE_MEMBER, ' starwan (100%)\n'), 'starwan-member')):
             self.assertIn(f'{base.POLICY_DIAGNOSTIC}{check}', self.refuse(report))
+
+
+class LateAdmissionTests(RetryClock, unittest.TestCase):
+    setUp = base.GuardTests.setUp
+    start = LinkDownRetryTests.start
+
+    def test_metered_antenna_is_terminal_even_if_its_probe_ages_router_evidence(self):
+        c = self.commands
+        c.policy['config']['metered_ssids'] = [base.METERED]
+        c.probes.member_antenna = c.probes.member_antenna.replace(base.WAN_SSID, base.METERED)
+        c.probes.antenna = (base.ANTENNA.replace(base.WAN_SSID, base.METERED)
+                            .replace('Not-Associated', '02:00:00:00:00:02'))
+        clock = self.fake_clock()
+
+        def age_antenna(result):
+            if 'reachable' in result or 'ssid_observed' in result:
+                clock.now += 31
+
+        c.after_probe = age_antenna
+        for report in (base.selected_wan(LINK_DOWN), ROUTER):
+            with self.subTest(report=report):
+                c.probes.router = report
+                with self.assertRaisesRegex(Interrupted, r'uplink:metered-uplink\]$'):
+                    self.repo.network_guard()
+        self.assertEqual(clock.events, [])
+        self.assertFalse(c.metering_inputs)
+
+    def test_metered_list_changes_during_antenna_ping_or_route_cannot_admit_or_resume(self):
+        for paused in (False, True):
+            for stage in ('uplink', 'ping', 'route'):
+                with self.subTest(paused=paused, stage=stage):
+                    self.assert_late_policy_change(paused, stage)
+
+    def assert_late_policy_change(self, paused, stage):
+        c = self.commands
+        c.policy['config']['metered_ssids'] = []
+        c.probes.router = ROUTER
+        c.peer['Online'] = False
+        c.ping_answers = True
+        standby = base.with_lifiwan(ROUTER, base.METERED)
+        if paused:
+            self.start(NO_SSID_UP)
+        else:
+            c.probes.router = standby
+        clock = self.fake_clock(after_pause=lambda _: setattr(c.probes, 'router', standby))
+        run = c.run
+
+        def mutate(name, *args, **kwargs):
+            result = run(name, *args, **kwargs)
+            if c.probes.router == standby and (
+                    (stage == 'uplink' and (name, args) == base.STRICT_LINK_CALLS[-1])
+                    or (stage == 'ping' and name == 'tailscale' and args[0] == 'ping')
+                    or (stage == 'route' and name == 'route')):
+                c.policy['config']['metered_ssids'] = [base.METERED]
+            return result
+
+        with (patch.object(c, 'run', side_effect=mutate),
+              self.assertRaisesRegex(Interrupted, r'uplink:metered-uplink\]$')):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'] if paused else [])
+        self.assertEqual(sum(clock.sleeps), 5 if paused else 0)
+        self.assertEqual(c.calls[-1], base.STATUS_CALL)
+        self.assertNotIn(base.METERED, self.diagnostics_text if paused else '')
+
+    def test_selected_antenna_newly_listed_after_route_probe_is_metered(self):
+        c = self.commands
+        c.probes.router = base.selected_wan(LINK_DOWN)
+        run = c.run
+
+        def mutate(name, *args, **kwargs):
+            result = run(name, *args, **kwargs)
+            if name == 'route':
+                c.policy['config']['metered_ssids'] = [base.WAN_SSID]
+            return result
+
+        with (patch.object(c, 'run', side_effect=mutate),
+              self.assertRaisesRegex(Interrupted, r'uplink:metered-uplink\]$')):
+            self.repo.network_guard()
+
+    def test_existing_schedule_stays_valid_after_a_small_vm_clock_correction(self):
+        corrected = SimpleNamespace(time=lambda: self.setup_epoch - 1)
+        with patch('offsite_schedule_state.time', corrected):
+            self.repo.network_guard()
+
+    def test_unrelated_approval_expiry_during_admission_does_not_block_it(self):
+        c = self.commands
+        approval = Approval(ApprovalKind.UNTIL, 1060, None, 'cli', 1000)
+        c.policy['policy']['approvals'] = {'pi.icloud_backup': approval.as_dict()}
+        run = c.run
+
+        def expire(name, *args, **kwargs):
+            result = run(name, *args, **kwargs)
+            if (name, args) == base.ADMIT_CALL:
+                c.policy['policy']['approvals'].clear()
+                c.policy['policy']['revision'] += 1
+            return result
+
+        with patch.object(c, 'run', side_effect=expire):
+            self.repo.network_guard()
+        self.assertEqual(c.calls[-1], base.STATUS_CALL)
+
+    def test_unmatched_metered_list_change_is_terminal_on_a_paused_pass(self):
+        self.start(NO_SSID_UP)
+        c = self.commands
+        clock = self.fake_clock(after_pause=lambda _: setattr(c.probes, 'router', ROUTER))
+        run = c.run
+
+        def mutate(name, *args, **kwargs):
+            result = run(name, *args, **kwargs)
+            if name == 'route':
+                c.policy['config']['metered_ssids'] = [base.METERED]
+            return result
+
+        with (patch.object(c, 'run', side_effect=mutate),
+              self.assertRaisesRegex(Interrupted, r'metered-status:changed\]$')):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
+
+    def test_malformed_standby_antenna_evidence_is_not_masked_by_station_outage(self):
+        self.start(base.OFFLINE)
+        self.commands.probes.antenna = 'malformed antenna output'
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(Interrupted, r'antenna:exit\]$'):
+            self.repo.network_guard()
+        self.assertEqual(clock.events, [])
+
+    def test_selected_and_standby_antenna_inner_failures_while_paused(self):
+        c = self.commands
+        for antenna, report, times_out, reason in (
+                ('member_antenna', base.selected_wan(LINK_DOWN), True, 'antenna:timeout'),
+                ('antenna', ROUTER, True, 'antenna:timeout'),
+                ('antenna', base.OFFLINE, True, 'uplink:clientwan-offline'),
+                ('antenna', base.OFFLINE, False, 'uplink:clientwan-offline')):
+            with self.subTest(antenna=antenna, report=report, timeout=times_out):
+                self.start(NO_SSID_UP)
+                clock = self.fake_clock(after_pause=lambda _: setattr(c.probes, 'router', report))
+                run = c.probes.command
+                query = base.strict.ANTENNA_MEMBER_QUERY if antenna == 'member_antenna' else '/sbin/iwconfig ath0'
+                failed_pass = False
+
+                def fail(args, *, timeout):
+                    nonlocal failed_pass
+                    if not failed_pass and args[-1] == query and clock.events:
+                        failed_pass = True
+                        c.probes.timed_out, c.probes.failed = ((antenna, None) if times_out else (None, antenna))
+                    try:
+                        return run(args, timeout)
+                    finally:
+                        c.probes.timed_out = c.probes.failed = None
+                        if failed_pass and c.probes.router == report and args[-1] == query:
+                            c.probes.router = ROUTER
+
+                with patch.object(c.probes, 'command', side_effect=fail):
+                    self.repo.network_guard()
+                self.assertEqual(clock.events, ['paused', 'resumed'])
+                self.assertIn(f'result=after-identity-verification:{reason}', self.diagnostics_text)
+                self.assertIn('attempt=2 settle=10.000s paused=15.000s result=ok', self.diagnostics_text)
+                self.assertNotIn(base.SENSITIVE, self.diagnostics_text)
 
 if __name__ == '__main__':
     unittest.main()

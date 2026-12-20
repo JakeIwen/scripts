@@ -61,7 +61,7 @@ class RefusalInventoryTests(unittest.TestCase):
         collected |= {(stage, token) for stage in stages for token in
                       (*remote.COMMAND_ERRORS.values(), 'invalid-response')
                       if (stage, token) != ('tailscale-ping', 'exit')}
-        collected |= {('uplink', item.value) for item in ProbeReason}
+        collected |= {('uplink', item.value) for item in ProbeReason if item not in remote.ANTENNA_COMMAND_ERRORS}
         collected |= {('metered', token) for token in (*remote.METERED_DENIAL_REASONS.values(), 'denied')}
         collected |= {('tailscale-status', token) for token in literal_words(remote.tailscale_status_reason)}
 
@@ -70,7 +70,7 @@ class RefusalInventoryTests(unittest.TestCase):
                       'local-route-failed router-ssh-timeout router-ssh-failed metered-uplink uplink-offline',
             'metered': 'timeout stale-evidence incomplete-default-policy uplink-offline identity-unknown '
                        'policy-hold incomplete-evidence router-unreachable',
-            'metered-status': 'timeout',
+            'metered-status': 'timeout changed',
             'tailscale-status': 'timeout backend-not-running peer-missing peer-offline self-offline self-and-peer-offline',
             'tailscale-ping': 'timeout',
             'route': 'timeout wrong-device',
@@ -81,8 +81,7 @@ class RefusalInventoryTests(unittest.TestCase):
             faults[stage] += ' exit'
         faults.update(uplink=faults['uplink'] + ' remote-query-failed',
                       metered=faults['metered'] + ' denied incomplete-evidence-or-invalid-policy',
-                      **{'metered-status': faults['metered-status'] + ' changed',
-                         'tailscale-status': faults['tailscale-status'] + ' peer-duplicate'},
+                      **{'tailscale-status': faults['tailscale-status'] + ' peer-duplicate'},
                       transport='reread-failed changed timeout', registration='reread-failed changed',
                       password='check-failed', schedule='reread-failed changed', advisory='timeout')
         attempted = schedule.Attempt('borg', {}, {'failures': 0, 'sources': {'borg': {'attempt': None}}})
@@ -182,6 +181,26 @@ class ScheduleAdmissionTests(ScheduledCase):
                 self.assertEqual(self.named('metered'), [('status', '--json')] * 2)
                 self.assertFalse(self.named('restic'))
                 self.assertEqual(state.NETWORK_RETRY, 60)
+                progress = self.progress()
+                self.assertEqual((progress['last_reason'], progress['failures'], progress['next_at']),
+                                 (state.Reason.NETWORK, 0, self.clock.time() + 60))
+                self.clock.advance(60)
+
+    def test_inner_antenna_timeout_and_changed_metered_list_have_the_network_floor(self):
+        for token, timed_out in (('antenna:timeout', 'antenna'), ('metered-status:changed', None)):
+            with self.subTest(token=token):
+                self.ledger.unlink(missing_ok=True)
+                self.calls.clear()
+                self.probes.probes.timed_out = timed_out
+                self.probes.policy['config']['metered_ssids'] = []
+
+                def edit_list(_commands, name, _args):
+                    if name == 'route':
+                        self.probes.policy['config']['metered_ssids'] = [METERED]
+
+                self.on_command = edit_list
+                self.assertIn(f'scheduled admission refused [before-identity-verification:{token}]', self.tick())
+                self.assertFalse(self.named('restic'))
                 progress = self.progress()
                 self.assertEqual((progress['last_reason'], progress['failures'], progress['next_at']),
                                  (state.Reason.NETWORK, 0, self.clock.time() + 60))

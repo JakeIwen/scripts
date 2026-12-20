@@ -117,7 +117,7 @@ class Probes:
         self.calls = []
         self.failed: Optional[str] = None
         self.fail_code = 1
-        self.router_timeout = False
+        self.timed_out = None
         self.ipv6 = '[]'
         self.ipv4 = json.dumps([dict(dev='eth0', gateway=first_run_config().home_network.gateway,
                                      prefsrc='192.168.1.42')])
@@ -129,7 +129,7 @@ class Probes:
             name = {'/sbin/iwconfig ath0': 'antenna', strict.ANTENNA_MEMBER_QUERY: 'member_antenna'}.get(
                 args[-1], 'router')
         self.calls.append((name, timeout, args))
-        if name == 'router' and self.router_timeout:
+        if name == self.timed_out:
             raise subprocess.TimeoutExpired(args, timeout, output=SENSITIVE)
         return subprocess.CompletedProcess(args, self.fail_code if name == self.failed else 0,
                                            getattr(self, name), SENSITIVE)
@@ -187,7 +187,8 @@ class CollectorTests(unittest.TestCase):
             evidence, stderr = json.loads(output), ''
             names = strict.check_evidence(evidence)
             try:
-                strict.check_links(evidence, names, frozenset(), {'unassociated': True})
+                strict.reject_starwan(evidence, names)
+                strict.check_links(evidence, names, {'unassociated': True})
             except strict.ProbeRefused as exc:
                 self.assertEqual(exc.reason.value, reason)
                 self.assertEqual(exc.check.value if exc.check else None, check)
@@ -286,10 +287,10 @@ class CollectorTests(unittest.TestCase):
         self.assert_probe_reason(probes, 'remote-query-failed')
         probes.fail_code = 255
         self.assert_probe_reason(probes, 'router-ssh-failed')
-        probes.router_timeout = True
+        probes.timed_out = 'router'
         self.assert_probe_reason(probes, 'router-ssh-timeout')
         probes.failed = 'antenna'
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaisesRegex(strict.ProbeRefused, '^antenna-ssh-failed$'):
             probes.collect(ANTENNA_FLAG)
 
     def test_unknown_skipped_or_duplicate_rows_and_inconsistent_routes_refuse(self):
@@ -413,7 +414,9 @@ class GuardTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, self.f.env))
         self.commands = GuardCommands(self.f)
         self.repo = RemoteRepository(self.f.cfg, self.commands, self.f.label)
-        self.schedule = dict(schema=1, label=self.f.label, enabled=True, enabled_at=int(time.time()),
+        self.setup_epoch = int(time.time())
+        # The fixture opt-in predates the transfer and a small VM clock correction.
+        self.schedule = dict(schema=1, label=self.f.label, enabled=True, enabled_at=self.setup_epoch - 60,
                              repo_id=records(self.f.cfg)['repos'][self.f.label]['repo_id'], ssid=PIN)
         self.opt_in = self.f.cfg.state / SCHEDULE
         durable_json(self.opt_in, self.schedule)
@@ -454,7 +457,7 @@ class GuardTests(unittest.TestCase):
                                      self.commands.address)), self.commands.calls)
         # Three 2 s tries plus CLI startup must fit inside the stage's own deadline.
         self.assertEqual(timeouts, [10])
-        self.assertEqual(self.commands.calls[-1][0], 'route')
+        self.assertEqual(self.commands.calls[-1], STATUS_CALL)
         # This host's own flag is its control session too: a pong admits, a failed ping
         # keeps the status reason, and with both flags online nothing is pinged.
         self.commands.self_online = False
@@ -603,8 +606,8 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(self.commands.calls, [
-            *STRICT_LINK_CALLS, *STRICT_LINK_CALLS, ADMIT_CALL, STATUS_CALL, ('tailscale', ('status', '--json')),
-            ('route', ('-j', '-4', 'route', 'get', self.commands.address)),
+            *STRICT_LINK_CALLS, *STRICT_LINK_CALLS, ADMIT_CALL, ('tailscale', ('status', '--json')),
+            ('route', ('-j', '-4', 'route', 'get', self.commands.address)), STATUS_CALL,
         ])
         self.assertIn('[after-identity-verification:uplink:clientwan-offline]', self.diagnostics_text)
 
@@ -620,7 +623,7 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         self.repo.network_guard()
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(sum(clock.sleeps), 5)
-        self.assertEqual(self.commands.calls[-1][0], 'route')
+        self.assertEqual(self.commands.calls[-1], STATUS_CALL)
 
     def assert_early_metered_denial(self, report, at_antenna, *, router_only=False):
         self.start_transition(report)
@@ -664,27 +667,6 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         report = with_lifiwan(OFFLINE, METERED, tracker='offline')
         self.assert_early_metered_denial(report, stall)
 
-    def test_policy_reread_refuses_standby_listed_during_antenna_probe(self):
-        self.start_transition()
-        c = self.commands
-        standby = with_lifiwan(ROUTER, METERED)
-
-        def list_standby(result):
-            if 'unassociated' in result:
-                c.policy['config']['metered_ssids'] = [METERED]
-
-        def recover(_clock):
-            c.probes.router = standby
-            c.after_probe = list_standby
-
-        clock = self.fake_clock(after_pause=recover)
-        with self.assertRaisesRegex(Interrupted, r'metered-status:changed\]$'):
-            self.repo.network_guard()
-        self.assertEqual(clock.events, ['paused'])
-        self.assertEqual(c.calls, [*STRICT_LINK_CALLS, *STRICT_LINK_CALLS, ADMIT_CALL, STATUS_CALL])
-        self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
-        self.assertNotIn(METERED, self.diagnostics_text)
-
     def test_monotonic_jump_during_last_route_probe_cannot_admit(self):
         self.start_transition(ROUTER)
         clock = self.fake_clock(paused=False)
@@ -699,7 +681,7 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
         with (patch.object(self.commands, 'run', side_effect=slow_route),
               self.assertRaisesRegex(Interrupted, r'uplink:stale-evidence\]$')):
             self.repo.network_guard()
-        self.assertEqual(self.commands.calls[-1][0], 'route')
+        self.assertEqual(self.commands.calls[-1], STATUS_CALL)
         self.assertEqual(clock.events, ['pause-failed'])
         self.assertEqual(clock.sleeps, [])
 
@@ -747,8 +729,8 @@ class TrackerRetryTests(RetryClock, unittest.TestCase):
                 self.assertEqual(clock.events, ['paused', 'resumed'])
                 self.assertEqual(self.commands.calls.count(uplink), 3)
                 self.assertEqual(self.commands.calls[-7:], [
-                    *STRICT_LINK_CALLS, ADMIT_CALL, STATUS_CALL, ('tailscale', ('status', '--json')),
-                    ('route', ('-j', '-4', 'route', 'get', self.commands.address)),
+                    *STRICT_LINK_CALLS, ADMIT_CALL, ('tailscale', ('status', '--json')),
+                    ('route', ('-j', '-4', 'route', 'get', self.commands.address)), STATUS_CALL,
                 ])
                 self.assertIn(f'result=after-identity-verification:{reason}', self.diagnostics_text)
                 self.assertIn('attempt=2 settle=10.000s paused=15.000s result=ok', self.diagnostics_text)

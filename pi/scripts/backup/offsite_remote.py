@@ -29,6 +29,8 @@ ADMISSION_REFUSAL = ('Remote offsite admission denied or unknown; '
                      'retry explicitly after checking uplink and Tailscale')
 COMMAND_ERRORS = {CommandFailed: 'exit', CommandTimedOut: 'timeout', OSError: 'os-error',
                   RuntimeError: 'other-command-error'}
+ANTENNA_COMMAND_ERRORS = {strict.ProbeReason.ANTENNA_SSH_TIMEOUT: COMMAND_ERRORS[CommandTimedOut],
+                          strict.ProbeReason.ANTENNA_SSH_FAILED: COMMAND_ERRORS[CommandFailed]}
 # Only these refusals can retry without a stopped payload.
 RETRYABLE_ADMISSION_FAILURES = frozenset({(None, COMMAND_ERRORS[CommandTimedOut]),
                                          ('uplink', 'stale-evidence'),
@@ -174,6 +176,8 @@ def uplink_command_refusal(output, diagnostics):
         payload = strict.strict_json(output)
         if isinstance(payload, dict) and payload.get('error') == strict.PROBE_ERROR:
             reason = strict.ProbeReason(payload.get('reason'))
+            if reason in ANTENNA_COMMAND_ERRORS:
+                raise ValueError('antenna reason from router probe')
             refusal = f'uplink:{reason.value}'
             if strict.PAUSED_RETRY_ONLY in payload:
                 if (check is None and reason == strict.ProbeReason.CLIENTWAN_DISCONNECTING
@@ -190,6 +194,35 @@ def uplink_command_refusal(output, diagnostics):
     except (ValueError, RecursionError):
         pass
     return f'uplink:{COMMAND_ERRORS[CommandFailed]}'
+
+
+def antenna_command_failure(exc):
+    if isinstance(exc, CommandTimedOut):
+        return COMMAND_ERRORS[CommandTimedOut]
+    try:
+        payload = strict.strict_json(exc.output)
+        if payload.keys() == {'error', 'reason', 'checked_at'} and payload['error'] == strict.PROBE_ERROR:
+            return ANTENNA_COMMAND_ERRORS.get(strict.ProbeReason(payload['reason']))
+    except (ValueError, AttributeError, RecursionError):
+        pass  # Only the fixed transport failures may yield to an already known outage.
+    return None
+
+
+def metered_list_unchanged(status, evidence, previous):
+    # Ping and route can span an edit; shared admission only checks selected links.
+    # Both reads validate mode, offsite overrides, and the gateway. Unrelated
+    # approval expiry can advance the policy revision without changing admission.
+    current = strict.check_policy(status, evidence)
+    strict.reject_metered(evidence, current, {})  # Standby WAN already proved unassociated.
+    return current == previous
+
+
+def report_strict_refusal(exc, diagnostics):
+    if exc.check is not None:
+        diagnostics.append(strict.POLICY_CHECK_PREFIX + exc.check.value)
+    if exc.detail is not None:
+        diagnostics.append(exc.detail)
+    return strict_refusal(exc.reason, paused_retry_only=exc.paused_retry_only)
 
 
 def strict_refusal(reason, *, paused_retry_only=False):
@@ -404,7 +437,7 @@ class RemoteRepository(LocalRepository):
             flags = (strict.ROUTER_FLAG,) if unlimited else ()
             raw = self._run_probe(stages, stage, timeouts, 'uplink', *flags)
             if unlimited:
-                evidence, policy, reason = self._strict_uplink(raw, started, stages, diagnostics, timeouts)
+                evidence, metered, reason = self._strict_uplink(raw, started, stages, diagnostics, timeouts)
                 if reason is not None:
                     return reason
                 raw = json.dumps(evidence)
@@ -414,12 +447,6 @@ class RemoteRepository(LocalRepository):
             reason = metered_refusal(decode(response), unlimited)
             if reason:
                 return reason
-            if unlimited:
-                stage, failure = 'metered-status', None
-                response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
-                failure = 'invalid-response'
-                if not self._strict_policy_unchanged(response, evidence, policy):
-                    return 'metered-status:changed'
             stage, failure = 'tailscale-status', None
             response = self._run_probe(stages, stage, timeouts, 'tailscale', 'status', '--json')
             failure = 'invalid-response'
@@ -442,6 +469,11 @@ class RemoteRepository(LocalRepository):
             if reason:
                 return reason
             if unlimited:
+                stage, failure = 'metered-status', None
+                response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
+                failure = 'invalid-response'
+                if not metered_list_unchanged(decode(response), evidence, metered):
+                    return 'metered-status:changed'
                 stage, failure = 'schedule', 'reread-failed'
                 if not self._schedule_matches() or records(self.cfg)['repos'].get(self.label) != self.marker:
                     return 'schedule:changed'
@@ -452,6 +484,8 @@ class RemoteRepository(LocalRepository):
         except Interrupted:
             raise
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, OverflowError) as exc:
+            if isinstance(exc, strict.ProbeRefused):
+                return report_strict_refusal(exc, diagnostics)
             if failure is None and stage == 'uplink' and unlimited and isinstance(exc, CommandFailed):
                 return uplink_command_refusal(exc.output, diagnostics)
             if failure is None:
@@ -470,10 +504,9 @@ class RemoteRepository(LocalRepository):
             stage, failure = 'metered-status', None
             response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
             failure = 'invalid-response'
-            policy = strict.strict_json(response)
-            metered = strict.check_policy(policy, evidence)
+            metered = strict.check_policy(strict.strict_json(response), evidence)
             # A later probe can fail or age out; neither can undo a known denial.
-            strict.reject_metered(evidence, names, metered, {})
+            strict.reject_metered(evidence, metered, {})
             standby = {}
             if evidence['offsite']['wan_up']:
                 stage, failure = 'uplink', 'stale-evidence'
@@ -481,7 +514,13 @@ class RemoteRepository(LocalRepository):
                 stage, failure = 'antenna', None
                 selected = 'wan' in names
                 flag = strict.ANTENNA_MEMBER_FLAG if selected else strict.ANTENNA_FLAG
-                response = self._run_probe(stages, stage, timeouts, 'uplink', flag)
+                try:
+                    response = self._run_probe(stages, stage, timeouts, 'uplink', flag)
+                except (CommandFailed, CommandTimedOut) as exc:
+                    failure = antenna_command_failure(exc)
+                    if failure is not None and not selected:
+                        strict.check_station_links(evidence, names)
+                    raise
                 failure = 'invalid-response'
                 antenna = strict.strict_json(response)
                 if selected:
@@ -490,32 +529,21 @@ class RemoteRepository(LocalRepository):
                 else:
                     strict.check_standby_antenna(antenna)
                     standby = antenna
+                strict.reject_metered(evidence, metered, standby)
             stage, failure = 'uplink', 'stale-evidence'
             strict.check_fresh(evidence, started)
-            if not strict.check_links(evidence, names, metered, standby):
+            if not strict.check_links(evidence, names, standby):
                 return None, None, 'antenna:exit'
-            return evidence, policy, None
+            return evidence, metered, None
         except Interrupted:
             raise
         except strict.ProbeRefused as exc:
-            if exc.check is not None:
-                diagnostics.append(strict.POLICY_CHECK_PREFIX + exc.check.value)
-            if exc.detail is not None:
-                diagnostics.append(exc.detail)
-            return None, None, strict_refusal(exc.reason, paused_retry_only=exc.paused_retry_only)
+            return None, None, report_strict_refusal(exc, diagnostics)
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, OverflowError) as exc:
             if failure is None:
                 failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
                                'invalid-response')
             return None, None, f'{stage}:{failure}'
-
-    @staticmethod
-    def _strict_policy_unchanged(response, evidence, previous):
-        # Shared admission checks selected members only. A standby may have
-        # become metered since our first read; do not compare cached verdicts.
-        current = strict.strict_json(response)
-        strict.check_policy(current, evidence)
-        return all(current[key] == previous[key] for key in ('config', 'policy'))
 
     def _peer_ping_refusal(self, stages, timeouts, address, reason):
         # A tunnel loss can clear before the control flags recover. Keep the original

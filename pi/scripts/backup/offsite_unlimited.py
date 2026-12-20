@@ -43,6 +43,8 @@ class ProbeReason(str, Enum):
     ROUTER_SSH_TIMEOUT = 'router-ssh-timeout'
     ROUTER_SSH_FAILED = 'router-ssh-failed'
     REMOTE_QUERY_FAILED = 'remote-query-failed'
+    ANTENNA_SSH_TIMEOUT = 'antenna-ssh-timeout'
+    ANTENNA_SSH_FAILED = 'antenna-ssh-failed'
 
 
 POLICY_CHECK_PREFIX = 'offsite: router policy check failed: '
@@ -516,9 +518,8 @@ def reject_starwan(evidence, names):
         raise ProbeRefused(ProbeReason.METERED_UPLINK, check)
 
 
-def reject_metered(evidence, names, metered, standby):
+def reject_metered(evidence, metered, standby):
     """Check all known identities before treating a refused pass as an outage."""
-    reject_starwan(evidence, names)
     stations, extra, ubnt = evidence['wireless_uplinks'], evidence['offsite'], evidence['ubnt']
     trackers = extra['trackers']
     for name in STATION_ORDER:
@@ -531,12 +532,9 @@ def reject_metered(evidence, names, metered, standby):
         raise ProbeRefused(ProbeReason.METERED_UPLINK, detail=detail)
 
 
-def check_links(evidence, names, metered, standby):
-    reject_metered(evidence, names, metered, standby)
-    stations, extra, ubnt = evidence['wireless_uplinks'], evidence['offsite'], evidence['ubnt']
+def check_station_links(evidence, names):
+    stations, extra = evidence['wireless_uplinks'], evidence['offsite']
     trackers = extra['trackers']
-    if standby and standby.get('unassociated') is not True:
-        return False  # An up, associated, non-member WAN is never eligible.
     if not names:
         station_outage('clientwan', stations['clientwan'], trackers['clientwan'],
                        Radio(extra['radios']['clientwan']), evidence['router']['route_members'], extra['unreachable'])
@@ -545,6 +543,14 @@ def check_links(evidence, names, metered, standby):
         if name in names or station['up']:
             if radio != Radio.ASSOCIATED or (name in names and trackers[name] != 'online'):
                 station_outage(name, station, trackers[name], radio, evidence['router']['route_members'])
+
+
+def check_links(evidence, names, standby):
+    if standby and standby.get('unassociated') is not True:
+        return False  # An up, associated, non-member WAN is never eligible.
+    check_station_links(evidence, names)
+    extra, ubnt = evidence['offsite'], evidence['ubnt']
+    trackers = extra['trackers']
     if 'wan' in names and (not extra['wan_up'] or trackers['wan'] != 'online' or not ubnt['connected']):
         radio = (Radio.LINK_DOWN if not extra['wan_up'] else
                  Radio.ASSOCIATED if ubnt['connected'] else Radio.UNASSOCIATED)

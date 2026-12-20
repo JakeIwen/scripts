@@ -231,8 +231,13 @@ def collect_offsite(flag, command=run_probe_command, wall_clock=time.time):
         antenna = ssh_evidence_command(command, True, 'ath0 ')
         query = strict.ANTENNA_MEMBER_QUERY if selected else connectivity_status.UBNT_ASSOCIATION_COMMAND
         args = probe_ssh_args(connectivity_status.UBNT_TARGET, antenna_identity(True), as_pi=True)
-        result = antenna(args + [query], timeout=8)
-        result.check_returncode()
+        try:
+            result = antenna(args + [query], timeout=8)
+            result.check_returncode()
+        except subprocess.TimeoutExpired:
+            raise strict.ProbeRefused(strict.ProbeReason.ANTENNA_SSH_TIMEOUT) from None
+        except (OSError, subprocess.CalledProcessError):
+            raise strict.ProbeRefused(strict.ProbeReason.ANTENNA_SSH_FAILED) from None
         return strict.antenna_evidence(result.stdout, connectivity_status.MAC_ADDRESS, selected=selected)
     if flag != strict.ROUTER_FLAG:
         raise ValueError('unknown probe')

@@ -29,6 +29,10 @@ exemption. The native REST receiver is not a scheduled target.
   proven unassociated. Established flows can keep using an uplink outside the
   current policy, so an up standby station must also pass its identity check.
   None of the associated networks may be in the live metered SSID list.
+  The guard rechecks metering policy after the last network probe. An observed
+  association newly listed as metered stops the transfer. Other SSID list edits
+  during a pass stop it with `metered-status:changed`; unrelated approval expiry
+  does not invalidate the pass.
   Any unlisted SSID that passes these checks is treated as unmetered; add
   paid networks to the list with `vanpi-metered edit-ssids`.
 - Require fresh metering admission, automatic mode and no override for this
@@ -62,7 +66,9 @@ missing or invalid stamp runs the full check; it never bypasses admission.
 
 When no payload is active, the worker repeats the full admission check once immediately
 with fresh evidence and normal probe timeouts after a probe timeout or the strict
-guard's `uplink:stale-evidence`, unless a stop is requested. It also retries
+guard's `uplink:stale-evidence`, unless a stop is requested. An inner antenna SSH
+timeout counts as `antenna:timeout`; if standby antenna SSH fails while a
+station outage already rules out admission, that outage remains the reason. It also retries
 `uplink:clientwan-disconnecting` with `clientwan` at 100%, or with a connecting
 tracker and an `unreachable` policy. Other transition shapes,
 `uplink:clientwan-offline`, `uplink:uplink-offline`, other classified collector
@@ -104,7 +110,7 @@ stage/reason pairs are network waits:
 |---|---|
 | `uplink` | `timeout`, `stale-evidence`, `clientwan-disconnecting`, `clientwan-offline`, `uplink-offline`, `metered-uplink`, `policy-rejected`, `local-route-failed`, `router-ssh-timeout`, `router-ssh-failed` |
 | `metered` | `timeout`, `stale-evidence`, `incomplete-default-policy`, `uplink-offline`, `identity-unknown`, `policy-hold`, `incomplete-evidence`, `router-unreachable` |
-| `metered-status` | `timeout` |
+| `metered-status` | `timeout`, `changed` |
 | `tailscale-status` | `timeout`, `backend-not-running`, `peer-missing`, `peer-offline`, `self-offline`, `self-and-peer-offline` |
 | `tailscale-ping` | `timeout` |
 | `route` | `timeout`, `wrong-device` |
