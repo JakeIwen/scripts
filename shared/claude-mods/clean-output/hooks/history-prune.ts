@@ -10,30 +10,33 @@ const MAX_BYTES = 64 * 1024 * 1024
 const CLAIM = 'history-prune-at'
 
 type Folder = { name: string; newest: number; bytes: number }
+type Snapshot = Folder & { chunks: Map<string, FsEntry> }
 
 export function isSessionFolder(entry: FsEntry): boolean {
   return entry.kind === 'dir' && !entry.isLink && sessionId(entry.name) !== undefined
 }
 
-/** A recursive removal must never take an unexpected file or subtree with it. */
-function summarize(name: string, files: FsEntry[]): Folder | undefined {
+/** Keep an exact allowlist: a later compaction must never join a pending eviction. */
+function summarize(name: string, files: FsEntry[]): Snapshot | undefined {
   if (!files.length) return undefined
+  const chunks = new Map<string, FsEntry>()
   let newest = 0
   let bytes = 0
   for (const file of files) {
     if (file.kind !== 'file' || file.isLink || !CHUNK_NAME.test(file.name)) return undefined
+    chunks.set(file.name, file)
     newest = Math.max(newest, file.mtimeMs)
     bytes += file.size
   }
-  return { name, newest, bytes }
+  return { name, newest, bytes, chunks }
 }
 
 /** Expired folders first, then just enough of the oldest remaining sessions.
  * The open session counts toward the cap even though it cannot be evicted. */
-export function pruneOrder(folders: Folder[], current: string, now: number): Folder[] {
+export function pruneOrder<T extends Folder>(folders: T[], current: string, now: number): T[] {
   let bytes = folders.reduce((sum, folder) => sum + folder.bytes, 0)
   const others = folders.filter(folder => sessionId(folder.name) !== current)
-  const remove: Folder[] = []
+  const remove: T[] = []
   for (const folder of others.sort((a, b) => a.newest - b.newest)) {
     if (folder.newest >= now - MAX_AGE && bytes <= MAX_BYTES) break
     remove.push(folder)
@@ -42,16 +45,29 @@ export function pruneOrder(folders: Folder[], current: string, now: number): Fol
   return remove
 }
 
-async function removeUnchanged($: EngineInterface, root: string, folder: Folder): Promise<void> {
+function sameChunk(before: FsEntry | undefined, after: Omit<FsEntry, 'name'>): boolean {
+  return before !== undefined && after.kind === 'file' && !after.isLink &&
+    before.mtimeMs === after.mtimeMs && before.size === after.size
+}
+
+async function removeUnchanged($: EngineInterface, root: string, folder: Snapshot): Promise<void> {
   const path = `${root}/${folder.name}`
-  // A compaction or a change of session during the scan can spare this folder.
-  const latest = summarize(folder.name, await $.fs.list(path))
-  if (!latest || latest.newest !== folder.newest || latest.bytes !== folder.bytes) return
+  const latest = await $.fs.list(path)
+  if (latest.length !== folder.chunks.size || !latest.every(f => sameChunk(folder.chunks.get(f.name), f))) return
   const current = sessionId(await $.session.id())
   if (!current || current === sessionId(folder.name)) return
+  // Resolve each original name again: a link in a parent redirects even an unlink.
+  // A conditional remove takes one name, never a sibling created meanwhile.
+  for (const chunk of folder.chunks.values()) {
+    const file = `${path}/${chunk.name}`
+    const stat = await $.fs.stat(file, { resolve: true })
+    if (stat.realPath !== file || !stat.version || !sameChunk(chunk, stat)) return
+    if (!(await $.fs.remove(file, { ifVersion: stat.version })).isDeleted) return
+  }
+  // The engine refuses a nonempty directory even if a new file races this check.
   const stat = await $.fs.stat(path, { resolve: true })
-  if (stat.kind !== 'dir' || stat.isLink || stat.realPath !== path) return
-  await $.process.run(['rm', '-rf', '--', path], { cwd: root, env: { PATH: '/bin:/usr/bin' } })
+  if (stat.kind !== 'dir' || stat.isLink || stat.realPath !== path || !stat.version) return
+  if (!(await $.fs.list(path)).length) await $.fs.remove(path, { ifVersion: stat.version })
 }
 
 /** session.start is process-wide, not a subagent event. Never await this from it. */
@@ -71,7 +87,7 @@ export async function pruneHistory($: EngineInterface): Promise<void> {
   const stat = await $.fs.stat(root, { resolve: true })
   if (stat.kind !== 'dir' || stat.isLink || stat.realPath !== root) return
 
-  const folders: Folder[] = []
+  const folders: Snapshot[] = []
   for (const entry of (await $.fs.list(root)).filter(isSessionFolder)) {
     const files = await $.fs.list(`${root}/${entry.name}`).catch(() => [])
     const folder = summarize(entry.name, files)
