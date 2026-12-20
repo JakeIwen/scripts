@@ -276,7 +276,13 @@ what to check:
 - `uplink`, `metered`: check fresh uplink collection and the metered decision.
   `uplink-offline` and `identity-unknown` describe evidence gaps that can occur
   during handover; `policy-hold` means policy refused on a metered or unknown network.
-  The strict router collector reports `clientwan-disconnecting` for an active
+  A [scheduled target](OFFSITE_SCHEDULE.md) requires every usable uplink to
+  be freshly verified against the metered SSID list, and denies `starwan`
+  whether it is carrying a share or just up. `uplink:metered-uplink` identifies
+  that denial or a known metered association, including on an up standby;
+  it wins over another member's outage and never lets a paused transfer retry.
+  The required schedule SSID is rollback metadata. The strict collector reports
+  `uplink:uplink-offline` for a non-clientwan outage, and `clientwan-disconnecting` for an active
   connecting or disconnecting tracker with otherwise eligible router/radio
   evidence, and `clientwan-offline` for a confirmed offline tracker, down
   interface (also with a tracker disabled after an ifdown), zero-BSSID radio, or
@@ -285,8 +291,9 @@ what to check:
   policy may be empty, `unreachable`, or contain only a reduced `clientwan`
   share. None of these snapshots authorizes a transfer. `policy-rejected` is a
   hard refusal; the journal names the failed check without raw router data and,
-  once the clientwan rows were read, a `clientwan evidence` line naming the
-  interface state, tracker state and station shape or failed station field.
+  when available, a `clientwan evidence`, `lifiwan evidence`, or `wan evidence`
+  line naming the link state, tracker state and radio shape or failed radio field,
+  never an SSID or MAC address.
   `local-route-failed` means the Pi route commands did not yield usable evidence. `router-ssh-timeout`, `router-ssh-failed`
   and `remote-query-failed` distinguish a timed-out router SSH call, a failed SSH
   launch/connection and a router query that started but exited unsuccessfully.
@@ -322,9 +329,9 @@ up to 10 seconds for that proof so a thread blocked on disk I/O can finish its
 read and stop. An unproved pause stops the transfer without retrying. After
 proof they wait five seconds before the first fresh check and, if it still
 times out, finds stale uplink evidence or sees `uplink:clientwan-disconnecting`
-or `uplink:clientwan-offline`, ten seconds before the second, then 15 seconds
+or either strict offline reason, ten seconds before the second, then 15 seconds
 between checks while the latest refusal remains retryable. The transition
-shapes excluded from the idle retry and `uplink:clientwan-offline` are retryable
+shapes excluded from the idle retry and the strict offline reasons are retryable
 only during an identity-verified transfer with a proven pause. The paused checks allow up to 15 seconds
 each for metered admission, metered status and antenna; 10 each for Tailscale
 status and route; and the usual 35 for the uplink collector. All paused checks

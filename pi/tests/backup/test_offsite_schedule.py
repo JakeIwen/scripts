@@ -26,7 +26,7 @@ import offsite_schedule as schedule
 import offsite_schedule_state as state
 from offsite_unlimited import ProbeReason, ROUTER_FLAG
 from pi.tests.backup.offsite_schedule_fixtures import ScheduledCase
-from pi.tests.backup.test_offsite_unlimited import ACTIVE_MEMBER, ANTENNA, CONNECTING, DISCONNECTING, OFFLINE, PIN, ROUTER
+from pi.tests.backup.test_offsite_unlimited import ACTIVE_MEMBER, ANTENNA, CONNECTING, DISCONNECTING, METERED, OFFLINE, PIN, ROUTER, mixed_metered_rows
 
 
 def literal_tokens(function):
@@ -46,7 +46,8 @@ class RefusalInventoryTests(unittest.TestCase):
             remote.RemoteRepository._bounded_admission_refusal)
         collected = {(raw.split(':')[0], raw.split(':')[1]) for raw in fixed}
         # Also inventory the guard's two stage/failure assignments and the per-stage exception vocabulary.
-        tree = ast.parse(textwrap.dedent(inspect.getsource(guard)))
+        tree = ast.parse('\n'.join(textwrap.dedent(inspect.getsource(function))
+                                   for function in (guard, remote.RemoteRepository._strict_uplink)))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Assign):
                 continue
@@ -66,7 +67,7 @@ class RefusalInventoryTests(unittest.TestCase):
 
         network = {
             'uplink': 'timeout stale-evidence clientwan-disconnecting clientwan-offline policy-rejected '
-                      'local-route-failed router-ssh-timeout router-ssh-failed',
+                      'local-route-failed router-ssh-timeout router-ssh-failed metered-uplink uplink-offline',
             'metered': 'timeout stale-evidence incomplete-default-policy uplink-offline identity-unknown '
                        'policy-hold incomplete-evidence router-unreachable',
             'metered-status': 'timeout',
@@ -124,7 +125,7 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.probes.probes.router = OFFLINE
         detail = '[before-identity-verification:uplink:clientwan-offline]'
         self.assertIn(detail, self.ready(os.EX_TEMPFAIL))
-        self.assertEqual(self.named('uplink'), [(ROUTER_FLAG,)])
+        self.assertEqual(self.named('uplink').count((ROUTER_FLAG,)), 1)
         result = self.tick()
         self.assertIn(detail, result)
         self.assertIn('network-refused', result)
@@ -136,10 +137,9 @@ class ScheduleAdmissionTests(ScheduledCase):
         for stage, token, network, router, antenna, online, policy_override in (
             ('uplink', 'clientwan-disconnecting', True, DISCONNECTING, ANTENNA, True, False),
             ('uplink', 'clientwan-offline', True, OFFLINE, ANTENNA, True, False),
-            ('uplink', 'policy-rejected', True, ROUTER.replace('starwan {"up":false}', 'starwan {"up":true}'),
+            ('uplink', 'metered-uplink', True, ROUTER.replace('starwan {"up":false}', 'starwan {"up":true}'),
              ANTENNA, True, False),
             ('uplink', 'policy-rejected', True, 'malformed router report', ANTENNA, True, False),
-            ('uplink', 'invalid-response', False, ROUTER.replace(PIN, 'other-test-pin'), ANTENNA, True, False),
             ('metered-status', 'invalid-response', False, ROUTER, ANTENNA, True, True),
             ('antenna', 'exit', False, ROUTER, ANTENNA.replace('Not-Associated', '02:11:22:33:44:55'), True, False),
             ('tailscale-status', 'peer-offline', True, ROUTER, ANTENNA, False, False),
@@ -167,6 +167,33 @@ class ScheduleAdmissionTests(ScheduledCase):
                 self.assertEqual((progress['last_reason'], progress['failures'], progress['next_at']),
                                  (reason, 0 if network else 1, self.clock.time() + delay))
                 self.clock.advance(1)
+
+    def test_metered_selection_wins_over_offline_in_either_order_with_one_minute_floor(self):
+        self.probes.policy['config']['metered_ssids'] = [METERED]
+        self.probes.admit = {'allowed': False, 'reason': 'selected uplink is not online'}
+        for router in mixed_metered_rows():
+            with self.subTest(router=router):
+                self.calls.clear()
+                self.ledger.unlink(missing_ok=True)
+                self.probes.probes.router = router
+                self.assertIn('before-identity-verification:uplink:metered-uplink', self.ready(os.EX_TEMPFAIL))
+                self.assertIn('before-identity-verification:uplink:metered-uplink', self.tick())
+                self.assertEqual(self.named('metered'), [('status', '--json')] * 2)
+                self.assertFalse(self.named('restic'))
+                self.assertEqual(state.NETWORK_RETRY, 60)
+                progress = self.progress()
+                self.assertEqual((progress['last_reason'], progress['failures'], progress['next_at']),
+                                 (state.Reason.NETWORK, 0, self.clock.time() + 60))
+                self.clock.advance(60)
+
+    def test_valid_legacy_pin_is_rollback_metadata_not_an_admission_gate(self):
+        path = self.cfg.state / state.SCHEDULE
+        previous = path.read_bytes()
+        self.probes.probes.router = ROUTER.replace(PIN, 'another-unmetered-ssid')
+        self.probes.policy['config']['metered_ssids'] = [PIN]
+        self.ready()
+        self.assertEqual(state.load_schedule(self.cfg), self.opt)
+        self.assertEqual(path.read_bytes(), previous)
 
     def test_repository_lock_conflict_records_a_fault_and_backs_off(self):
         self.only_due('time-machine')
@@ -251,7 +278,7 @@ class ScheduleAdmissionTests(ScheduledCase):
 
     def test_readiness_only_retries_legacy_transition_shapes(self):
         def recover_on_second_sample(_commands, name, args):
-            if (name, args) == ('uplink', (ROUTER_FLAG,)) and len(self.named('uplink')) == 2:
+            if (name, args) == ('uplink', (ROUTER_FLAG,)) and self.named('uplink').count((ROUTER_FLAG,)) == 2:
                 self.probes.probes.router = ROUTER
 
         self.on_command = recover_on_second_sample
@@ -264,14 +291,14 @@ class ScheduleAdmissionTests(ScheduledCase):
                     result = self.ready(os.EX_TEMPFAIL)
                     self.assertIn('scheduled skip', result)
                     self.assertIn('before-identity-verification:uplink:clientwan-disconnecting', result)
-                    self.assertEqual(self.named('uplink'), [(ROUTER_FLAG,)])
+                    self.assertEqual(self.named('uplink').count((ROUTER_FLAG,)), 1)
                     self.assertFalse(self.named('restic'))
         for initial in (DISCONNECTING, CONNECTING, CONNECTING.replace(ACTIVE_MEMBER, ' unreachable\n')):
             with self.subTest(control=initial):
                 self.calls.clear()
                 self.probes.probes.router = initial
                 self.ready()
-                self.assertEqual(self.named('uplink')[:2], [(ROUTER_FLAG,)] * 2)
+                self.assertEqual(self.named('uplink').count((ROUTER_FLAG,)), 2)
                 self.assertFalse(self.named('restic'))
 
     def test_advisory_supervisor_clock_jump_does_not_start_a_second_pass(self):
@@ -285,7 +312,7 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.on_command = jump
         with patch('offsite_repository.time', self.clock):
             self.assertIn('uplink:timeout', self.ready(os.EX_TEMPFAIL))
-        self.assertEqual(self.named('uplink'), [(ROUTER_FLAG,)])
+        self.assertEqual(self.named('uplink').count((ROUTER_FLAG,)), 1)
         self.assertFalse(self.ledger.exists())
 
     def test_advisory_caps_a_second_pass_helper_to_the_remaining_shared_budget(self):
@@ -295,7 +322,7 @@ class ScheduleAdmissionTests(ScheduledCase):
         def stall(commands, name, args):
             if name != 'uplink':
                 return
-            timeout = 0.15 if len(self.named('uplink')) == 1 else 120
+            timeout = 0.15 if self.named('uplink').count((ROUTER_FLAG,)) == 1 else 120
             Commands.execute(commands, 'stall', '-c', 'import time; time.sleep(120)', accept=(0,),
                              input_text='e' * (256 * 1024), timeout=timeout)
 
@@ -566,8 +593,8 @@ class ScheduleAdmissionTests(ScheduledCase):
         self.assertEqual(self.status()['result'], 'ok')
         self.assertFalse(self.ledger.exists())
 
-    def test_malformed_or_mismatched_pin_fails_closed_even_for_manual_upload(self):
-        for row in ({**self.opt, 'enabled': 0}, {**self.opt, 'repo_id': 'f' * 64}, None):
+    def test_malformed_schedule_or_mismatched_repository_fails_closed_even_for_manual_upload(self):
+        for row in ({**self.opt, 'enabled': 0}, {**self.opt, 'ssid': ''}, {**self.opt, 'repo_id': 'f' * 64}, None):
             durable_json(self.cfg.state / state.SCHEDULE, row)
             self.cli('backup', '--remote', '--label', self.f.label, '--only', 'borg', expected=1)
             self.ready(1)

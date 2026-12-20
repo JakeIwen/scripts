@@ -168,7 +168,7 @@ def uplink_command_refusal(output, diagnostics):
         if output.startswith(strict.POLICY_CHECK_PREFIX):
             line, _, output = output.partition('\n')
             check = strict.PolicyCheck(line.removeprefix(strict.POLICY_CHECK_PREFIX))
-        if output.startswith(strict.EVIDENCE_DETAIL_PREFIX):
+        if output.startswith(tuple(strict.EVIDENCE_PREFIXES.values())):
             line, _, output = output.partition('\n')
             detail.append(strict.parse_evidence_detail(line))
         payload = strict.strict_json(output)
@@ -182,7 +182,7 @@ def uplink_command_refusal(output, diagnostics):
                     return PausedRetryOnly(refusal)
             elif check is None:
                 diagnostics.extend(detail)
-                return PausedRetryOnly(refusal) if reason == strict.ProbeReason.CLIENTWAN_OFFLINE else refusal
+                return strict_refusal(reason)
             elif reason == strict.ProbeReason.POLICY_REJECTED:
                 diagnostics.append(strict.POLICY_CHECK_PREFIX + check.value)
                 diagnostics.extend(detail)
@@ -190,6 +190,13 @@ def uplink_command_refusal(output, diagnostics):
     except (ValueError, RecursionError):
         pass
     return f'uplink:{COMMAND_ERRORS[CommandFailed]}'
+
+
+def strict_refusal(reason, *, paused_retry_only=False):
+    refusal = f'uplink:{reason.value}'
+    if paused_retry_only or reason in (strict.ProbeReason.CLIENTWAN_OFFLINE, strict.ProbeReason.UPLINK_OFFLINE):
+        return PausedRetryOnly(refusal)
+    return refusal
 
 
 def _retryable_admission(reason, *, allow_paused_only):
@@ -397,22 +404,17 @@ class RemoteRepository(LocalRepository):
             stage, failure = 'uplink', None
             flags = (strict.ROUTER_FLAG,) if unlimited else ()
             raw = self._run_probe(stages, stage, timeouts, 'uplink', *flags)
-            evidence, need_antenna = None, False
-            if schedule is not None:
-                failure = 'invalid-response'
-                evidence = decode(raw)
-                need_antenna = strict.check_evidence(evidence, schedule['ssid'])
+            evidence = None
+            if unlimited:
+                raw, evidence, reason = self._strict_uplink(raw, started, stages, diagnostics, timeouts)
+                if reason is not None:
+                    return reason
             stage, failure = 'metered', None
             response = self._run_probe(stages, stage, timeouts, 'metered', 'admit', REMOTE_CONSUMER, input_text=raw)
             failure = 'invalid-response'
             reason = metered_refusal(decode(response), unlimited)
             if reason:
                 return reason
-            if schedule is not None:
-                stage, failure = 'metered-status', None
-                response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
-                failure = 'invalid-response'
-                strict.check_policy(decode(response), schedule['ssid'], evidence)
             stage, failure = 'tailscale-status', None
             response = self._run_probe(stages, stage, timeouts, 'tailscale', 'status', '--json')
             failure = 'invalid-response'
@@ -435,13 +437,6 @@ class RemoteRepository(LocalRepository):
             if reason:
                 return reason
             if unlimited:
-                if need_antenna:
-                    stage, failure = 'uplink', 'stale-evidence'
-                    strict.check_fresh(evidence, started)
-                    stage, failure = 'antenna', None
-                    response = self._run_probe(stages, stage, timeouts, 'uplink', strict.ANTENNA_FLAG)
-                    failure = 'invalid-response'
-                    strict.require(decode(response).get('unassociated') is True)
                 stage, failure = 'schedule', 'reread-failed'
                 if not self._schedule_matches() or records(self.cfg)['repos'].get(self.label) != self.marker:
                     return 'schedule:changed'
@@ -458,6 +453,62 @@ class RemoteRepository(LocalRepository):
                 failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
                                'invalid-response')
             return f'{stage}:{failure}'
+
+    def _strict_uplink(self, raw, started, stages, diagnostics, timeouts):
+        stage, failure = 'uplink', 'invalid-response'
+        try:
+            evidence = strict.strict_json(raw)
+            names = strict.check_evidence(evidence)
+            stage, failure = 'uplink', 'stale-evidence'
+            strict.check_fresh(evidence, started)
+            stage, failure = 'metered-status', None
+            try:
+                response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
+            except CommandTimedOut:
+                strict.reject_starwan(evidence, names)  # This interface deny needs no SSID list.
+                raise
+            failure = 'invalid-response'
+            metered = strict.check_policy(strict.strict_json(response), evidence)
+            standby = {}
+            if evidence['offsite']['wan_up']:
+                stage, failure = 'uplink', 'stale-evidence'
+                strict.check_fresh(evidence, started)
+                stage, failure = 'antenna', None
+                selected = 'wan' in names
+                flag = strict.ANTENNA_MEMBER_FLAG if selected else strict.ANTENNA_FLAG
+                try:
+                    response = self._run_probe(stages, stage, timeouts, 'uplink', flag)
+                except CommandTimedOut:
+                    # Only fresh evidence can turn a retryable timeout into a known denial.
+                    if time.monotonic() - started <= strict.MAX_AGE:
+                        strict.reject_metered(evidence, names, metered, standby)
+                    raise
+                failure = 'invalid-response'
+                antenna = strict.strict_json(response)
+                if selected:
+                    strict.check_selected_antenna(antenna)
+                    evidence['ubnt'] = antenna
+                else:
+                    strict.check_standby_antenna(antenna)
+                    standby = antenna
+            stage, failure = 'uplink', 'stale-evidence'
+            strict.check_fresh(evidence, started)
+            if not strict.check_links(evidence, names, metered, standby):
+                return None, None, 'antenna:exit'
+            return json.dumps(evidence), evidence, None
+        except Interrupted:
+            raise
+        except strict.ProbeRefused as exc:
+            if exc.check is not None:
+                diagnostics.append(strict.POLICY_CHECK_PREFIX + exc.check.value)
+            if exc.detail is not None:
+                diagnostics.append(exc.detail)
+            return None, None, strict_refusal(exc.reason, paused_retry_only=exc.paused_retry_only)
+        except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, OverflowError) as exc:
+            if failure is None:
+                failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
+                               'invalid-response')
+            return None, None, f'{stage}:{failure}'
 
     def _peer_ping_refusal(self, stages, timeouts, address, reason):
         # A tunnel loss can clear before the control flags recover. Keep the original

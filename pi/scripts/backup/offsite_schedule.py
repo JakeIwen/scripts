@@ -19,6 +19,7 @@ from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_j
 from offsite_run import Backup
 from time_machine_store import atomic_json
 from offsite_samba import PAUSE_MESSAGE, handle_state
+from offsite_unlimited import ProbeReason
 from offsite_schedule_state import SCHEDULE, TICK, WEEK, Reason, begin, due_sources, finish
 from offsite_schedule_state import NETWORK_RETRY, latest_source, load_network, load_progress, load_schedule, private_record
 from offsite_schedule_state import save_network, save_progress, valid_id, validate_schedule
@@ -33,6 +34,7 @@ ADVISORY_BUDGET = 60
 # Scheduler only: do not use this to decide whether a stopped payload may resume.
 NETWORK_WAIT = frozenset({
     ('uplink', 'timeout'), ('uplink', 'stale-evidence'), ('uplink', 'clientwan-disconnecting'),
+    ('uplink', ProbeReason.METERED_UPLINK.value), ('uplink', ProbeReason.UPLINK_OFFLINE.value),
     ('uplink', 'clientwan-offline'), ('uplink', 'policy-rejected'), ('uplink', 'local-route-failed'),
     ('uplink', 'router-ssh-timeout'), ('uplink', 'router-ssh-failed'),
     ('metered', 'timeout'), ('metered', 'stale-evidence'), ('metered', 'incomplete-default-policy'),
@@ -334,7 +336,7 @@ def operator_lock(cfg):
 
 
 def enable(cfg, *, label, repo_id, ssid, receipt, source_sha256, restored_sha256):
-    """Operator supplies the independently checked pin, ID and both file digests, never argv."""
+    """Operator supplies rollback SSID, registration ID and both file digests, never argv."""
     with operator_lock(cfg) as existing:
         now = int(time.time())
         schedule = validate_schedule({'schema': SCHEMA, 'label': label, 'repo_id': repo_id, 'ssid': ssid,

@@ -1867,9 +1867,13 @@ The active design is represented by:
   resume of a held plan. `offsite_schedule_state.py` owns the private opt-in
   and per-repository progress, with `schedule-network.json` bounding sticky network retries.
   `offsite_ready.sh` uses `/run/vanpi-offsite/next-check` to skip unnecessary Python preflights.
-  `offsite_unlimited.py` adds strict uplink
-  checks for scheduled targets; neither a temporary approval nor Tailscale
-  reachability replaces them. `offsite_watchdog.py` checks the timer and
+  `offsite_unlimited.py` requires scheduled uplinks to be freshly verified against
+  the live metered SSID list or proven unable to carry traffic; it always denies
+  up or selected `starwan`. The strict `icloud_uplink.py` path collects selected
+  antenna driver/target evidence once for both checks; its ordinary collector
+  is unchanged. The schedule's required SSID is rollback metadata, not an
+  admission pin. Neither an approval nor Tailscale reachability replaces the
+  strict checks. `offsite_watchdog.py` checks the timer and
   overdue sources independently. See [scheduling](pi/docs/backup/OFFSITE_SCHEDULE.md).
   `remote.json` has a `kind` (`rest` default, `smb`). `offsite_smb.py` owns the smb
   runtime (repository string, rclone options and environment, obscure, version check,

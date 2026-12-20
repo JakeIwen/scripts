@@ -229,22 +229,22 @@ router's current iwinfo reports the station's own address as its BSSID, so a
 missing SSID is the only association signal there. Carrier off is link-down
 evidence; carrier on or unknown means a reassociating station whose identity is
 not established yet (seen mid-flap with carrier on). Neither can ever admit: with
-no SSID there is nothing to match against the pin. Each of these still
-requires `wan`, `lifiwan` and `starwan` to pass their usual checks and the IPv4
-`balanced` policy to hold nothing but `clientwan` (or no route), so no other
-uplink can carry traffic while the transfer waits, and each paused pass repeats
-the full admission, including the SSID pin. On a report that is otherwise
-eligible (tracker online, nonzero BSSID), an SSID that is present but not the
-pin (for example a metered network) stops at once with `uplink:invalid-response`;
-while the report is itself an offline or transitional shape the transfer stays
-paused, and the pin is compared only once the link reports eligible again.
+no SSID there is no verified association. While scheduled mode is enabled,
+each pass verifies every selected and up standby uplink against the current
+metered SSID list. A selected antenna must prove exact driver/target agreement;
+an up standby antenna requires an offline tracker and an unassociated radio.
+A valid association to a listed network or any up or selected `starwan` stops
+with `uplink:metered-uplink`, even when another member lacks identity. A fresh
+unmetered association can resume on a different uplink; `schedule.json` retains
+its required SSID for rollback only. See [admission and retries](OFFSITE_SCHEDULE.md).
 Outside the all-zero-BSSID shape, which accepts an empty SSID as offline, an
 empty or malformed SSID field is a hard `uplink:policy-rejected` refusal, as
 are a non-`Client` mode, a malformed row, and a disabled tracker while netifd
 still reports the interface up. The journal adds one
 `offsite: clientwan evidence: link=... tracker=... radio=...` line naming the
 interface, tracker and station shape (or the station field that failed), never
-an SSID or address. These refusals
+an SSID or address. `lifiwan evidence` and `wan evidence` carry the same safe
+fields, and `uplink:uplink-offline` covers non-clientwan outages. These refusals
 cannot retry without a proven pause, and only a fresh full admission can resume
 the payload. `metered:policy-hold` interrupts immediately. See the
 [retry limits](OFFSITE.md#dashboard-data). Guard polling uses

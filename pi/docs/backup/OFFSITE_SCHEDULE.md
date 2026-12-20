@@ -19,12 +19,18 @@ exemption. The native REST receiver is not a scheduled target.
   The existing job, upload slot and source locks apply. The readiness check
   can briefly contend for a lock; a busy resource defers work rather than
   waiting under the cloud lock. Borg yields to the local backup window.
-- Pin a single known unlimited hotspot. Require current router evidence that
-  the expected interface is carrying the full default policy, the associated
-  network matches the pin, and the other uplinks cannot carry traffic. An
-  antenna still connected to a metered network is not safe merely because the
-  hotspot has a higher priority. Established connections can keep using the
-  old uplink. Unrecognized interfaces or incomplete evidence mean wait.
+- Require fresh proof for every uplink that could carry traffic. IPv4
+  `balanced` can use any combination of `wan`, `clientwan`, and `lifiwan`
+  with positive shares totaling 100%. `starwan` must be down and unselected,
+  even if its network is not listed as metered. A selected antenna must report
+  one valid associated AP, with its driver SSID matching its configured target.
+  Every selected or up router station must be associated to a verified SSID.
+  A non-selected antenna may be up only with its tracker offline and its radio
+  proven unassociated. Established flows can keep using an uplink outside the
+  current policy, so an up standby station must also pass its identity check.
+  None of the associated networks may be in the live metered SSID list.
+  Any unlisted SSID that passes these checks is treated as unmetered; add
+  paid networks to the list with `vanpi-metered edit-ssids`.
 - Require fresh metering admission, automatic mode and no override for this
   consumer. An approval for a bounded restore or check cannot authorize an
   upload. While opted in, the same strict network rule applies to manual
@@ -59,7 +65,7 @@ with fresh evidence and normal probe timeouts after a probe timeout or the stric
 guard's `uplink:stale-evidence`, unless a stop is requested. It also retries
 `uplink:clientwan-disconnecting` with `clientwan` at 100%, or with a connecting
 tracker and an `unreachable` policy. Other transition shapes,
-`uplink:clientwan-offline`, other classified collector
+`uplink:clientwan-offline`, `uplink:uplink-offline`, other classified collector
 exits, and `metered:stale-evidence` are not retried. Readiness shares a 60-second
 budget across both passes and won't retry after it runs out.
 
@@ -67,7 +73,9 @@ Only an active transfer in the dedicated `vanpi-offsite-auto.service` or
 `vanpi-offsite.service` systemd cgroup can pause for fresh checks and resumes
 only on an in-budget pass. During an identity-verified transfer the same paused
 retry also covers the transition shapes excluded from the idle retry and
-`uplink:clientwan-offline`. The waits are five seconds before the first retry,
+`uplink:clientwan-offline` and `uplink:uplink-offline`. A known metered route
+(`uplink:metered-uplink`) stops the transfer, even during the first paused check
+and even if another member is offline. The waits are five seconds before the first retry,
 ten before the second, then 15 between checks while the latest refusal is still
 retryable. The [paused probe timeouts and 240-second window](OFFSITE.md#dashboard-data)
 bound the pause from before proof that the payload stopped. Stop requests are checked
@@ -94,7 +102,7 @@ stage/reason pairs are network waits:
 
 | Stage | Reasons |
 |---|---|
-| `uplink` | `timeout`, `stale-evidence`, `clientwan-disconnecting`, `clientwan-offline`, `policy-rejected`, `local-route-failed`, `router-ssh-timeout`, `router-ssh-failed` |
+| `uplink` | `timeout`, `stale-evidence`, `clientwan-disconnecting`, `clientwan-offline`, `uplink-offline`, `metered-uplink`, `policy-rejected`, `local-route-failed`, `router-ssh-timeout`, `router-ssh-failed` |
 | `metered` | `timeout`, `stale-evidence`, `incomplete-default-policy`, `uplink-offline`, `identity-unknown`, `policy-hold`, `incomplete-evidence`, `router-unreachable` |
 | `metered-status` | `timeout` |
 | `tailscale-status` | `timeout`, `backend-not-running`, `peer-missing`, `peer-offline`, `self-offline`, `self-and-peer-offline` |
@@ -103,9 +111,8 @@ stage/reason pairs are network waits:
 | `antenna` | `timeout` |
 
 A ping that exits unsuccessfully retains the corresponding Tailscale offline
-reason. Other bracketed refusals count as faults. In particular, an SSID pin
-mismatch (`uplink:invalid-response`), an enforced override
-(`metered-status:invalid-response`) or an associated standby antenna
+reason. Other bracketed refusals count as faults. In particular, an enforced
+override (`metered-status:invalid-response`) or an unlisted but associated standby antenna
 (`antenna:exit`) can wait through backoff. `metered:incomplete-evidence-or-invalid-policy`
 is a fault because it also covers unreadable or invalid local policy.
 `uplink:policy-rejected` is intentionally retried even when caused by a malformed
@@ -211,8 +218,9 @@ in memory, not command arguments, transcripts or shell history:
 - `offsite_schedule.enable(cfg, label=label, repo_id=repo_id, ssid=ssid, receipt=receipt, source_sha256=source_sha256, restored_sha256=restored_sha256)`
   checks the latest local evidence, including the receipt ID supplied, and
   binds the schedule to a registration. The operator must verify the two hashes
-  and the exact configured unlimited hotspot independently. Do not use the
-  current connection as a default. Never print `schedule.json`.
+  and the exact SSID of a known unmetered hotspot independently. Do not use the
+  current connection as a default. The required `ssid` field is retained for
+  rollback; it does not gate current admission. Never print `schedule.json`.
 - `offsite_schedule.disable(cfg)` after stopping the units above disables
   strict policy for manual backups and preserves progress. An invalid opt-in
   fails closed; investigate it rather than deleting state to force a run.

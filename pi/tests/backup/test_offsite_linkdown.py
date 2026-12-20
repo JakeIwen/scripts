@@ -8,15 +8,20 @@ the tracker disabled; only an interface netifd also reports down makes that
 link-down evidence. Every shape here is a refusal: none can admit a transfer,
 it can only keep one paused.
 """
+from dataclasses import replace
+import time
 import unittest
 from unittest.mock import patch
 
 import offsite_remote
 from offsite_remote import PausedRetryOnly, RemoteRepository, uplink_command_refusal
-from offsite_repository import Interrupted
-from offsite_unlimited import EVIDENCE_DETAIL_PREFIX, ROUTER_FLAG
+from offsite_repository import CommandTimedOut, Interrupted
+from offsite_unlimited import ANTENNA_END, ANTENNA_MEMBER_FLAG, EVIDENCE_DETAIL_PREFIX, ROUTER_FLAG
 from pi.tests.backup import test_offsite_unlimited as base
 from pi.tests.backup.offsite_remote_fixtures import RetryClock
+from shared.metered.admission import cloud_permits
+from shared.metered.config import first_run_config
+from shared.metered.records import HostPolicy
 
 ROUTER, LINK_DOWN, ACTIVE_MEMBER, PIN = base.ROUTER, base.LINK_DOWN, base.ACTIVE_MEMBER, base.PIN
 ONLINE_TRACKER = base.ONLINE_TRACKER
@@ -34,8 +39,8 @@ NO_IDENTITY = {
                                 NO_SSID_DOWN.replace('"carrier":false', '"carrier":0'),
                                 NO_SSID_DOWN.replace('"carrier":false', '"carrier":"false"')),
 }
-# Present but not the pinned SSID: a real network that is not the approved one.
-OTHER_SSID = ROUTER.replace(f'"ssid":"{PIN}"', '"ssid":"denlink"')
+OTHER_SSID = ROUTER.replace(PIN, base.SENSITIVE)
+METERED_SSID = ROUTER.replace(PIN, base.METERED)
 DISABLED = 'clientwan is disabled and tracking is paused (31)'
 DISABLED_DOWN = LINK_DOWN.replace(ONLINE_TRACKER, DISABLED)
 TRACKERS = {
@@ -76,21 +81,13 @@ class LinkDownShapeTests(unittest.TestCase):
                             self.probe(report.replace(ONLINE_TRACKER, line).replace(ACTIVE_MEMBER, member),
                                        'clientwan-offline', expected_detail=detail('up', tracker, radio))
 
-    def test_missing_ssid_with_carrier_on_never_lets_another_uplink_carry_traffic(self):
-        for old, new, check in (
-            (ACTIVE_MEMBER, ' wan (100%)\n', 'ipv4-policy'),
-            (ACTIVE_MEMBER, ' clientwan (50%)\n wan (50%)\n', 'ipv4-policy'),
-            (ACTIVE_MEMBER, ' unreachable\n lifiwan (100%)\n', 'ipv4-policy'),
-        ):
-            with self.subTest(new=new):
-                self.probe(NO_SSID_UP.replace(old, new), 'policy-rejected', check,
-                           expected_detail=detail('up', 'online', 'no-ssid-carrier-up'))
+    def test_up_non_member_without_identity_still_refuses(self):
+        report = base.with_lifiwan(NO_SSID_UP.replace(ACTIVE_MEMBER, ' lifiwan (100%)\n'), 'other-ssid')
+        self.probe(report, 'clientwan-offline', expected_detail=detail('up', 'online', 'no-ssid-carrier-up'))
         self.probe(NO_SSID_UP.replace(ONLINE_TRACKER, DISABLED), 'policy-rejected', 'trackers',
                    expected_detail=detail('up', 'disabled', 'no-ssid-carrier-up'))
-        for old, new, check in (('lifiwan {"up":false}', 'lifiwan {"up":true}', 'lifiwan-up'),
-                                ('starwan {"up":false}', 'starwan {"up":true}', 'starwan-up')):
-            with self.subTest(new=new):
-                self.probe(NO_SSID_UP.replace(old, new, 1), 'policy-rejected', check)
+        self.probe(NO_SSID_UP.replace('starwan {"up":false}', 'starwan {"up":true}'),
+                   'metered-uplink', 'starwan-up')
 
     def test_existing_zero_bssid_and_link_down_shapes_name_their_evidence(self):
         self.probe(base.ZERO_BSSID, 'clientwan-offline', expected_detail=detail('up', 'online', 'zero-bssid'))
@@ -103,21 +100,14 @@ class LinkDownShapeTests(unittest.TestCase):
                     report = DISABLED_DOWN.replace(ACTIVE_MEMBER, member).replace(' (31)', mask)
                     self.probe(report, 'clientwan-offline', expected_detail=detail('down', 'disabled', 'link-down'))
 
-    def test_disabled_tracker_never_lets_another_uplink_carry_traffic(self):
-        for old, new, check in (
-            (ACTIVE_MEMBER, ' wan (100%)\n', 'ipv4-policy'),
-            (ACTIVE_MEMBER, ' clientwan (50%)\n wan (50%)\n', 'ipv4-policy'),
-            (ACTIVE_MEMBER, ' unreachable\n lifiwan (100%)\n', 'ipv4-policy'),
-            (ACTIVE_MEMBER, ' clientwan (100%)\n starwan (0%)\n', 'ipv4-policy'),
-        ):
-            with self.subTest(new=new):
-                self.probe(DISABLED_DOWN.replace(old, new), 'policy-rejected', check,
-                           expected_detail=detail('down', 'disabled', 'link-down'))
-        for old, new, check in (('lifiwan {"up":false}', 'lifiwan {"up":true}', 'lifiwan-up'),
-                                ('starwan {"up":false}', 'starwan {"up":true}', 'starwan-up'),
-                                ('wan is offline', 'wan is disabled', 'wan-not-tracked-offline')):
-            with self.subTest(new=new):
-                self.probe(DISABLED_DOWN.replace(old, new, 1), 'policy-rejected', check)
+    def test_disabled_member_and_invalid_policy_still_refuse(self):
+        self.probe(DISABLED_DOWN.replace(ACTIVE_MEMBER, ' clientwan (50%)\n lifiwan (50%)\n'),
+                   'uplink-offline')
+        for members in (' unreachable\n lifiwan (100%)\n', ' clientwan (100%)\n starwan (0%)\n'):
+            self.probe(DISABLED_DOWN.replace(ACTIVE_MEMBER, members), 'policy-rejected', 'ipv4-policy',
+                       expected_detail=detail('down', 'disabled', 'link-down'))
+        self.probe(DISABLED_DOWN.replace('wan is offline', 'wan is disabled'), 'policy-rejected',
+                   'wan-not-tracked-offline')
 
     def test_disabled_tracker_needs_link_down_and_paused_tracking(self):
         self.probe(ROUTER.replace(ONLINE_TRACKER, DISABLED), 'policy-rejected', 'trackers',
@@ -217,7 +207,7 @@ class LinkDownRetryTests(RetryClock, unittest.TestCase):
                 clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', ROUTER))
                 self.repo.network_guard()
                 self.assertEqual(clock.events, ['paused', 'resumed'])
-                self.assertEqual(self.commands.calls[-1], ('uplink', (base.ANTENNA_FLAG,)))
+                self.assertEqual(self.commands.calls[-1][0], 'route')
                 self.assertEqual(self.lines[0], EVIDENCE_DETAIL_PREFIX + evidence)
                 self.assertIn('[after-identity-verification:uplink:clientwan-offline]', self.diagnostics_text)
                 self.assertNotIn(PIN, self.diagnostics_text)
@@ -229,7 +219,7 @@ class LinkDownRetryTests(RetryClock, unittest.TestCase):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
         self.assertEqual(sum(clock.sleeps), 225)
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 17)
+        self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS * 17)
 
     def test_link_down_at_start_stops_without_pausing(self):
         for report in (DISABLED_DOWN, NO_SSID_DOWN):
@@ -242,7 +232,7 @@ class LinkDownRetryTests(RetryClock, unittest.TestCase):
                 with self.assertRaisesRegex(Interrupted, r'\[before-identity-verification:uplink:clientwan-offline\]'):
                     self.repo.network_guard()
                 self.assertEqual(clock.events, [])
-                self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+                self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS)
                 self.assertFalse(self.commands.restic)
 
     def test_a_hard_station_refusal_logs_its_field_and_never_pauses(self):
@@ -260,11 +250,11 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
     setUp = base.GuardTests.setUp
     start = LinkDownRetryTests.start
 
-    def test_verified_transfer_pauses_through_no_identity_and_resumes_on_the_pinned_ssid(self):
+    def test_verified_transfer_pauses_through_no_identity_and_resumes_on_another_unmetered_ssid(self):
         # One report per collector run: the refusal that starts the pause, two
-        # paused passes still without an SSID, then the pinned SSID back.
+        # paused passes still without an SSID, then a different unmetered SSID.
         reports = iter([NO_SSID_UP.replace(ONLINE_TRACKER, TRACKERS['disconnecting']), NO_SSID_UP,
-                        NO_SSID_UP.replace(ONLINE_TRACKER, TRACKERS['connecting']), ROUTER])
+                        NO_SSID_UP.replace(ONLINE_TRACKER, TRACKERS['connecting']), OTHER_SSID])
         self.start(None)
         run = self.commands.run
 
@@ -279,7 +269,7 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(next(reports, 'done'), 'done')
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 4)
-        self.assertEqual(self.commands.calls[-1], ('uplink', (base.ANTENNA_FLAG,)))
+        self.assertEqual(self.commands.calls[-1][0], 'route')
         self.assertEqual(self.lines[:2], [
             EVIDENCE_DETAIL_PREFIX + detail('up', 'disconnecting', 'no-ssid-carrier-up'),
             'offsite: admission retry starting [after-identity-verification:uplink:clientwan-offline]'
@@ -298,26 +288,45 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
         self.assertEqual(sum(clock.sleeps), 225)
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 17)
+        self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS * 17)
         self.assertIn('admission retry gave up attempts=16', self.diagnostics_text)
 
-    def test_an_ssid_that_is_not_the_pin_gives_up_on_the_first_paused_pass(self):
+    def test_metered_ssid_gives_up_on_the_first_paused_pass(self):
         self.start(NO_SSID_UP)
-        clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', OTHER_SSID))
-        with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:invalid-response\]$'):
+        self.commands.policy['config']['metered_ssids'] = [base.METERED]
+        clock = self.fake_clock(after_pause=lambda _: setattr(self.commands.probes, 'router', METERED_SSID))
+        with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:metered-uplink\]$'):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))] * 2)
+        self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS * 2)
         self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
-        self.assertNotIn('denlink', self.diagnostics_text)
+        self.assertNotIn(base.METERED, self.diagnostics_text)
 
-    def test_an_ssid_that_is_not_the_pin_stops_a_verified_transfer_without_pausing(self):
-        self.start(OTHER_SSID)
+    def test_metered_ssid_stops_a_verified_transfer_without_pausing(self):
+        self.start(METERED_SSID)
+        self.commands.policy['config']['metered_ssids'] = [base.METERED]
         clock = self.fake_clock()
-        with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:invalid-response\]$'):
+        with self.assertRaisesRegex(Interrupted, r'\[after-identity-verification:uplink:metered-uplink\]$'):
             self.repo.network_guard()
         self.assertEqual(clock.events, [])
-        self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+        self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS)
+
+    def test_mixed_metered_and_offline_stops_at_first_paused_pass_in_both_member_orders(self):
+        for report in base.mixed_metered_rows():
+            with self.subTest(report=report):
+                self.commands.probes.router = ROUTER
+                self.start(NO_SSID_UP)
+                self.commands.policy['config']['metered_ssids'] = [base.METERED]
+                self.commands.admit = {'allowed': False, 'reason': 'selected uplink is not online'}
+                clock = self.fake_clock(after_pause=lambda _, mixed=report: setattr(self.commands.probes, 'router', mixed))
+                with self.assertRaisesRegex(Interrupted, r'uplink:metered-uplink\]$'):
+                    self.repo.network_guard()
+                self.assertEqual(clock.events, ['paused'])
+                self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS * 2)
+                self.assertIn('admission retry gave up attempts=1', self.diagnostics_text)
+                self.assertIn('offsite: lifiwan evidence: link=up tracker=online radio=associated', self.diagnostics_text)
+                self.assertNotIn(base.METERED, self.diagnostics_text)
+                self.commands.admit = {'allowed': True, 'reason': 'unmetered'}
 
     def test_no_identity_before_verification_refuses_without_retrying(self):
         for reports in NO_IDENTITY.values():
@@ -332,9 +341,122 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
                                                 r'\[before-identity-verification:uplink:clientwan-offline\]$'):
                         self.repo.network_guard()
                     self.assertEqual(clock.events, [])
-                    self.assertEqual(self.commands.calls, [('uplink', (ROUTER_FLAG,))])
+                    self.assertEqual(self.commands.calls, base.STRICT_LINK_CALLS)
                     self.assertFalse(self.commands.restic)
 
+
+
+class AlternateUplinkTests(unittest.TestCase):
+    setUp = base.GuardTests.setUp
+
+    def admit(self, report):
+        self.commands.probes.router = report
+        self.repo.network_guard()
+        evidence = self.commands.metering_inputs[-1]
+        config = replace(first_run_config(), metered_ssids=[base.METERED])
+        self.assertEqual(cloud_permits(evidence, config, HostPolicy(), None, time.time(), base.REMOTE_CONSUMER),
+                         (True, 'unmetered'))
+        return evidence
+
+    def refuse(self, report, reason='uplink:metered-uplink'):
+        self.commands.probes.router = report
+        self.commands.metering_inputs.clear()
+        with (patch.object(offsite_remote, '_write_diagnostics') as diagnostics,
+              self.assertRaisesRegex(Interrupted, rf'{reason}\]$')):
+            self.repo.network_guard()
+        self.assertFalse(self.commands.metering_inputs)
+        for private in (PIN, base.METERED, base.WAN_SSID, '02:00:00:00:00:02'):
+            self.assertNotIn(private, repr(diagnostics.call_args))
+        return diagnostics.call_args.args[0] if diagnostics.called else []
+
+    def test_wan_only_and_then_mixed_unmetered_admit_with_one_antenna_read_per_guard(self):
+        probes = self.commands.probes
+        self.commands.policy['config']['metered_ssids'] = [base.METERED]
+        for report, members in ((base.selected_wan(LINK_DOWN), [{'name': 'wan', 'percent': 100}]),
+                                (base.selected_wan(rows=' clientwan (50.1%)\n wan (49.9%)\n'),
+                                 [{'name': 'clientwan', 'percent': 50.1}, {'name': 'wan', 'percent': 49.9}])):
+            with self.subTest(members=members):
+                probes.calls.clear()
+                self.commands.calls.clear()
+                evidence = self.admit(report)
+                self.assertEqual(evidence['router']['route_members'], members)
+                self.assertEqual(evidence['ubnt'], {'reachable': True, 'connected': True,
+                                                    'ssid_configured': base.WAN_SSID,
+                                                    'ssid_verified': base.WAN_SSID})
+                self.assertEqual([name for name, _, _ in probes.calls], ['ipv4', 'ipv6', 'router', 'member_antenna'])
+                self.assertLess(self.commands.calls.index(('uplink', (ANTENNA_MEMBER_FLAG,))),
+                                self.commands.calls.index(base.ADMIT_CALL))
+
+    def test_antenna_metered_denial_beats_other_members_missing_identity(self):
+        c = self.commands
+        c.policy['config']['metered_ssids'] = [base.METERED]
+        c.probes.member_antenna = c.probes.member_antenna.replace(base.WAN_SSID, base.METERED)
+        wan_only = base.selected_wan(LINK_DOWN)
+        mixed = base.selected_wan(NO_SSID_UP, rows=' wan (20%)\n clientwan (80%)\n')
+        for report in (wan_only, mixed):
+            diagnostics = self.refuse(report)
+            self.assertIn('offsite: wan evidence: link=up tracker=online radio=associated', diagnostics)
+
+    def test_antenna_malformed_or_disagreeing_fields_never_admit(self):
+        c = self.commands
+        report = base.selected_wan(LINK_DOWN)
+        original = c.probes.member_antenna
+        ap = 'Access Point: 02:00:00:00:00:02'
+        cases = (('missing ESSID', original.replace(f'ESSID:"{base.WAN_SSID}"', '')),
+                 ('duplicate ESSID', original.replace('IEEE 802.11ng', 'ESSID:"duplicate"')),
+                 ('target missing', original.replace(f'\n{base.WAN_SSID}\n', '\n')),
+                 ('duplicate target', original.replace(ANTENNA_END, f'{base.WAN_SSID}\n{ANTENNA_END}')),
+                 ('target mismatch', original.replace(base.WAN_SSID, 'other-ssid', 1)),
+                 ('AP missing', original.replace(ap, '')),
+                 ('AP duplicate', original.replace(ap, f'{ap}\n {ap}')),
+                 ('AP truncated', original.replace(ap, 'Access Point: 02:00:00')),
+                 ('AP in SSID only', original.replace(ap, '').replace(base.WAN_SSID, ap)),
+                 ('AP in SSID and driver', original.replace(base.WAN_SSID, ap)),
+                 ('AP in a second interface stanza', original.replace(' Mode:', 'ath1\n Mode:')),
+                 ('broadcast AP', original.replace('02:00:00:00:00:02', 'ff:ff:ff:ff:ff:ff')),
+                 ('truncated output', original.removesuffix(f'{ANTENNA_END}\n')))
+        for name, output in cases:
+            with self.subTest(name=name):
+                c.probes.member_antenna = output
+                self.refuse(report, 'antenna:exit')
+        c.probes.member_antenna = original
+        c.probes.failed = 'member_antenna'
+        self.refuse(report, 'antenna:exit')
+
+    def test_lifiwan_verified_admits_and_missing_identity_refuses(self):
+        report = base.with_lifiwan(LINK_DOWN.replace(ACTIVE_MEMBER, ' lifiwan (100%)\n'), base.SENSITIVE)
+        self.admit(report)
+        self.refuse(report.replace(f'"ssid":"{base.SENSITIVE}",', ''), 'uplink:uplink-offline')
+
+    def test_metered_up_non_members_refuse_even_when_the_selected_uplink_is_unmetered(self):
+        self.commands.policy['config']['metered_ssids'] = [base.METERED]
+        lifi_only = base.with_lifiwan(ROUTER.replace(ACTIVE_MEMBER, ' lifiwan (100%)\n'), base.SENSITIVE)
+        client_only = base.with_lifiwan(ROUTER, base.SENSITIVE, tracker='offline')
+        for report in (lifi_only, client_only):
+            self.admit(report)
+        self.refuse(lifi_only.replace(PIN, base.METERED))
+        self.refuse(client_only.replace(base.SENSITIVE, base.METERED))
+        self.commands.probes.antenna = (base.ANTENNA.replace('Not-Associated', '02:00:00:00:00:02')
+                                       .replace(base.WAN_SSID, base.METERED))
+        self.refuse(ROUTER)
+
+    def test_known_metered_station_or_starwan_beats_secondary_probe_timeout(self):
+        self.commands.policy['config']['metered_ssids'] = [base.METERED]
+        original = self.commands.run
+        for probe, report in ((('uplink', (base.ANTENNA_FLAG,)), METERED_SSID),
+                              (base.STATUS_CALL, ROUTER.replace('starwan {"up":false}', 'starwan {"up":true}'))):
+            def timeout(name, *args, **kwargs):
+                if (name, args) == probe:
+                    raise CommandTimedOut(base.SENSITIVE)
+                return original(name, *args, **kwargs)
+
+            with self.subTest(probe=probe), patch.object(self.commands, 'run', timeout):
+                self.refuse(report)
+
+    def test_starwan_is_terminal_when_up_or_selected_without_an_ssid(self):
+        for report, check in ((ROUTER.replace('starwan {"up":false}', 'starwan {"up":true}'), 'starwan-up'),
+                              (ROUTER.replace(ACTIVE_MEMBER, ' starwan (100%)\n'), 'starwan-member')):
+            self.assertIn(f'{base.POLICY_DIAGNOSTIC}{check}', self.refuse(report))
 
 if __name__ == '__main__':
     unittest.main()

@@ -223,17 +223,17 @@ def local_routes(command, wall_clock, decode):
 
 
 def collect_offsite(flag, command=run_probe_command, wall_clock=time.time):
-    # The second phase is requested only after admission, pin, peer and route
-    # checks pass, and only when wan is up despite mwan3 reporting it offline.
     import offsite_unlimited as strict
     if os.geteuid() != 0:
         raise ValueError('offsite probes require the transfer identity')
-    if flag == strict.ANTENNA_FLAG:
+    if flag in (strict.ANTENNA_FLAG, strict.ANTENNA_MEMBER_FLAG):
+        selected = flag == strict.ANTENNA_MEMBER_FLAG
         antenna = ssh_evidence_command(command, True, 'ath0 ')
-        result, _ = connectivity_status.collect_ubnt_association(
-            antenna, probe_ssh_args(connectivity_status.UBNT_TARGET, antenna_identity(True), as_pi=True))
+        query = strict.ANTENNA_MEMBER_QUERY if selected else connectivity_status.UBNT_ASSOCIATION_COMMAND
+        args = probe_ssh_args(connectivity_status.UBNT_TARGET, antenna_identity(True), as_pi=True)
+        result = antenna(args + [query], timeout=8)
         result.check_returncode()
-        return strict.antenna_evidence(result.stdout)
+        return strict.antenna_evidence(result.stdout, connectivity_status.MAC_ADDRESS, selected=selected)
     if flag != strict.ROUTER_FLAG:
         raise ValueError('unknown probe')
     try:
@@ -319,7 +319,7 @@ def offsite_cli_evidence(flag):
         if exc.check is not None:
             print(strict.POLICY_CHECK_PREFIX + exc.check.value, file=sys.stderr, flush=True)
         if exc.detail is not None:
-            print(strict.EVIDENCE_DETAIL_PREFIX + exc.detail, file=sys.stderr, flush=True)
+            print(exc.detail, file=sys.stderr, flush=True)
         evidence = {'error': strict.PROBE_ERROR, 'checked_at': time.time(), 'reason': exc.reason.value}
         if exc.paused_retry_only:
             evidence[strict.PAUSED_RETRY_ONLY] = True

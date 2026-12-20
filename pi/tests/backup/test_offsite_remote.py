@@ -135,16 +135,16 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         status_reads = [call for call in run.call_args_list if call.args == ('metered', 'status', '--json')]
         self.assertEqual([call.kwargs['timeout'] for call in status_reads], [6, 6])
         admit_reads = [call for call in run.call_args_list if call.args[:2] == ('metered', 'admit')]
-        self.assertEqual([call.kwargs['timeout'] for call in admit_reads], [6, 6])
+        self.assertEqual([call.kwargs['timeout'] for call in admit_reads], [6])
         self.assertTrue(all(call.kwargs['probe_priority'] for call in run.call_args_list))
         self.assertEqual(self.commands.calls.count(('uplink', (ROUTER_FLAG,))), 2)
         self.assertEqual(clock.sleeps, [])
         self.assertEqual(self.lines, [
             'offsite: admission retry starting [after-identity-verification:metered-status:timeout] '
-            'elapsed=0.000s stages uplink=0.000s metered=0.000s metered-status=0.000s',
+            'elapsed=0.000s stages uplink=0.000s metered-status=0.000s',
             'offsite: payload pause idle',
             'offsite: admission retry attempt=1 settle=0.000s paused=0.000s result=ok stages '
-            'uplink=0.000s metered=0.000s metered-status=0.000s tailscale-status=0.000s route=0.000s antenna=0.000s',
+            'uplink=0.000s metered-status=0.000s antenna=0.000s metered=0.000s tailscale-status=0.000s route=0.000s',
             'offsite: admission check retried after [after-identity-verification:metered-status:timeout] (attempt 1)',
         ])
 
@@ -156,7 +156,7 @@ class AdmissionRetryTests(RetryClock, unittest.TestCase):
         self.assertEqual(clock.events, ['paused', 'resumed'])
         self.assertEqual(sum(clock.sleeps), 15)
         timeout_rows = [call.kwargs['timeout'] for call in run.call_args_list]
-        self.assertEqual(timeout_rows, [35, 6, 6, 5, 5, 12] + [35, 15, 15, 10, 10, 15] * 2)
+        self.assertEqual(timeout_rows, [35, 6, 12] + [35, 15, 15] + [35, 15, 15, 15, 10, 10])
         lines = self.lines
         self.assertEqual(lines[1], 'offsite: payload pause confirmed elapsed=0.000s')
         self.assertIn('attempt=1 settle=5.000s paused=5.000s result=before-identity-verification:antenna:timeout',

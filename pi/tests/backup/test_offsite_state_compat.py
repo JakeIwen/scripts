@@ -242,6 +242,18 @@ class ScheduleLedgerCompatibilityTests(ScheduledCase):
         self.assertEqual(watchdog.load_alert(path, allowed), expected)
         self.assertEqual(self.legacy_watchdog.load_alert(path, allowed), expected)
 
+    def test_both_revisions_round_trip_the_protected_schedule_byte_for_byte(self):
+        path = self.cfg.state / schedule_state.SCHEDULE
+        original = path.read_bytes()
+        for writer, reader in ((self.legacy, schedule_state), (schedule_state, self.legacy)):
+            with self.subTest(writer=writer.__name__):
+                row = writer.load_schedule(self.cfg)
+                self.assertEqual(set(row), {'schema', 'label', 'repo_id', 'ssid', 'enabled', 'enabled_at'})
+                writer.validate_schedule(row, self.clock.time())
+                durable_json(path, row)
+                self.assertEqual(reader.load_schedule(self.cfg), self.opt)
+                self.assertEqual(path.read_bytes(), original)
+
     def test_both_revisions_read_and_rewrite_each_others_real_ledger(self):
         for writer, reader in ((self.legacy, schedule_state), (schedule_state, self.legacy)):
             for failures in (0, 1, 2, 4):
