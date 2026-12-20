@@ -159,6 +159,14 @@ finally:
     def test_v2_readers_parse_state_written_by_the_newest_writer(self):
         f = self.fixture()
         results, failed = writes(f, int(time.time()) - 1000)
+        # status.json still holds the failed run, whose outcome and history carry the counter.
+        counted = readers(f)
+        self.assertEqual(counted['status']['sources']['movingparts']['packed_bytes_finished_items'], 4096)
+        history = counted['dashboard']['history'][f.label]
+        self.assertEqual(history['movingparts']['latest']['packed_bytes_finished_items'], 4096)
+        self.assertEqual(history['borg']['latest']['newly_added_packed_bytes'], 3000)
+        old = json.loads(self.v2_python(V2_READER, str(f.cfg.state)))
+        self.assertEqual({key: old[key] for key in ('status', 'dashboard', 'rates')}, legacy_sections(counted))
         # Finish on a run whose status carries the additive cleanup_notes field.
         f.reload()
         f.state['mounts'].pop(str(f.cfg.mount_root / 'bigboi'))

@@ -13,6 +13,10 @@ from offsite_repository import NOT_JSON, Interrupted, RepositoryLocked, durable_
 from offsite_repository import private_directory
 from offsite_samba import quiesced
 
+# restic's verbose_status actions for an item it has finished; scan_finished and
+# unknown actions are not items.
+FINISHED_ITEM_ACTIONS = ('new', 'modified', 'unchanged')
+
 
 class Deferred(Exception):
     """The Borg repository is busy now; retry the borg source after the others."""
@@ -33,7 +37,7 @@ class Backup:
         self.state: StatusRecord = {'schema': SCHEMA, 'pid': os.getpid(), 'label': repo.label,
                       'result': Result.RUNNING, 'source': None, 'bytes_done': 0,
                       'bytes_total': None, 'percent': None, 'rate': None, 'eta': None,
-                      'started': time.time(), 'last_result': None,
+                      'started': time.time(), 'last_result': None, 'packed_bytes_finished_items': None,
                       'sources': {name: {'result': Result.NOT_RUN} for name in selected},
                       'target_kind': TargetKind.REMOTE if self.remote else TargetKind.LOCAL,
                       # Known once the repository configures its transport (R11).
@@ -76,11 +80,36 @@ class Backup:
             if self.sampler is not None:
                 self.sampler.observe(self.cfg.state, done)
             self.save()
+        elif kind == 'verbose_status':
+            self.count_finished_item(event)
         elif kind == 'error':
             # Only whether restic reported one matters; the reader keeps its category.
             self.errors += 1
             if self.schedule_guard is None:
                 print(self.repo.redact(text), flush=True)
+
+    def count_finished_item(self, event):
+        """Add one finished item's packed bytes (data and metadata) to the source's total.
+
+        Only the action and the two sizes are read, never `item` (a path). A scan
+        event, an unknown action or a size that is not a non-negative int is skipped
+        and does not start the count. Nothing is saved, printed or checked here: one
+        such line arrives per file or directory, and the next status event's save
+        carries the total.
+        """
+        if event.get('action') not in FINISHED_ITEM_ACTIONS:
+            return
+        sizes = (event.get('data_size_in_repo'), event.get('metadata_size_in_repo'))
+        if all(type(size) is int and size >= 0 for size in sizes):
+            total = self.state.get('packed_bytes_finished_items') or 0
+            self.state['packed_bytes_finished_items'] = total + sum(sizes)
+
+    def with_packed_total(self, outcome):
+        """A non-success outcome plus the running source's packed total, once it counted an item."""
+        packed = self.state.get('packed_bytes_finished_items')
+        if packed is not None:
+            outcome['packed_bytes_finished_items'] = packed
+        return outcome
 
     def phase(self, name, source, wait):
         """One source under its own locks: disk shared, then Borg's repository.
@@ -94,7 +123,8 @@ class Backup:
         """
         self.summary, self.errors = None, 0
         self.sampler = rate_sampler(self.cfg, name)
-        self.state.update(source=name, bytes_done=0, bytes_total=None, percent=None, rate=None, eta=None)
+        self.state.update(source=name, bytes_done=0, bytes_total=None, percent=None, rate=None, eta=None,
+                          packed_bytes_finished_items=None)
         self.save()
         mounted, stopping = [], False
         try:
@@ -153,7 +183,9 @@ class Backup:
             actual = self.commands.run('findmnt', '-rn', '-T', path, '-o', 'SOURCE').strip()
             if actual != self.repo.exact_mount(source.label):
                 raise RuntimeError(f'Source is on an unexpected nested filesystem: {path}')
-        args = ['backup', '--json', '--host', HOST, '--tag', name, '--tag', INCOMPLETE_TAG,
+        # --verbose=2 adds restic's per-item verbose_status lines (count_finished_item).
+        # The reader never retains JSON messages, so their paths stay out of failure text.
+        args = ['backup', '--json', '--verbose=2', '--host', HOST, '--tag', name, '--tag', INCOMPLETE_TAG,
                 '--one-file-system', '--compression', source.compression]
         for exclude in source.excludes:
             args.extend(('--exclude', exclude))
@@ -203,12 +235,12 @@ class Backup:
             return False
         except (Interrupted, RepositoryLocked) as exc:
             result = Result.INTERRUPTED if isinstance(exc, Interrupted) else Result.FAILED
-            self.state['sources'][name] = {'result': result, 'cause': persisted_cause(exc),
-                                           'duration_seconds': time.monotonic() - started}
+            self.state['sources'][name] = self.with_packed_total({
+                'result': result, 'cause': persisted_cause(exc), 'duration_seconds': time.monotonic() - started})
             self.record_history(name, self.state['sources'][name])
             raise
         except (OSError, ValueError, RuntimeError) as exc:
-            outcome = {'result': Result.FAILED, 'cause': persisted_cause(exc)}
+            outcome = self.with_packed_total({'result': Result.FAILED, 'cause': persisted_cause(exc)})
         outcome['duration_seconds'] = time.monotonic() - started
         self.state['sources'][name] = outcome
         self.state['last_result'] = outcome
@@ -291,8 +323,12 @@ class Backup:
             result = Result.INTERRUPTED if isinstance(exc, Interrupted) else Result.FAILED
             cause = persisted_cause(exc)
             outcome = {'result': result, 'cause': cause}
-            self.state.update(result=result, cause=cause, last_result=outcome)
             source = self.state['source']
+            # The total belongs to the source that was running; a source that already
+            # succeeded reported its summary instead.
+            if source is not None and self.state['sources'][source]['result'] != Result.OK:
+                self.with_packed_total(outcome)
+            self.state.update(result=result, cause=cause, last_result=outcome)
             # An exclusive lock can refuse identity verification before a source is selected.
             blocked = self.sources if source is None and isinstance(exc, RepositoryLocked) else (source,)
             for name in blocked:

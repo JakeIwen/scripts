@@ -468,7 +468,7 @@ class Commands:
                 if self._probe_cleanup_deadline is not None:
                     grace = max(0, min(grace, self._probe_cleanup_deadline - time.monotonic()))
                 try:
-                    child.wait(timeout=grace)
+                    self._wait_discarding_output(child, grace)
                 except subprocess.TimeoutExpired:
                     signal_group(child, signal.SIGKILL)
                     child.wait()
@@ -483,6 +483,46 @@ class Commands:
                     payload.close()
                 if stopped:
                     _write_diagnostics(['offsite: restic:paused-payload-killed-lock-may-remain'])
+
+    @staticmethod
+    def _wait_discarding_output(child, grace):
+        """wait(timeout=grace) that keeps reading the child's pipe and throws the bytes away.
+
+        restic's TERM handler writes its notice to this same pipe before it
+        cancels and unlocks; with per-item output and nobody reading, a full pipe
+        would block it there until the SIGKILL. Nothing read is parsed or kept.
+        Ends when the child exits or the deadline passes, never waiting for EOF
+        (an rclone grandchild can hold the write end); reads are non-blocking.
+        Draining is best effort: if the selector or the pipe fails (OSError, or
+        ValueError for an unusable descriptor), a plain wait finishes the same
+        deadline, so the caller's timed SIGKILL still runs and no grace restarts.
+        """
+        deadline = time.monotonic() + grace
+        try:
+            stream = child.stdout
+            fd = None if stream is None or stream.closed else stream.fileno()
+            if fd is not None:
+                os.set_blocking(fd, False)
+            with selectors.DefaultSelector() as selector:
+                if fd is not None:
+                    selector.register(fd, selectors.EVENT_READ)
+                while child.poll() is None:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise subprocess.TimeoutExpired(child.args, grace)
+                    if fd is None:
+                        child.wait(timeout=left)
+                        break
+                    if not selector.select(min(left, 0.05)):
+                        continue
+                    try:
+                        if not os.read(fd, 65536):
+                            selector.unregister(fd)
+                            fd = None  # EOF: nothing left to drain, just wait out the rest.
+                    except BlockingIOError:
+                        pass
+        except (OSError, ValueError):
+            child.wait(timeout=max(0, deadline - time.monotonic()))
 
     def _environment(self, name, holds, rest_auth, rclone_env):
         # Every held job/disk/data/slot descriptor is inherited (holds=False:

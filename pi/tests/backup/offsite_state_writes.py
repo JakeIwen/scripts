@@ -56,9 +56,14 @@ def assert_stdin_consumed(f, name):
 def writes(f, now):
     """One history row per outcome kind, rates for two sources, and remote check evidence."""
     f.reload()
+    # Each run also packs one finished item (4096 bytes), so the newest writer leaves
+    # a nonzero counter on the failed run and a packed summary on the successes.
     f.state['progress_events'] = [
         {'message_type': 'status', 'bytes_done': 0, 'total_bytes': 61000, 'seconds_elapsed': 0},
+        {'message_type': 'verbose_status', 'action': 'new', 'item': '/compat/item', 'data_size_in_repo': 4000,
+         'metadata_size_in_repo': 96},
         {'message_type': 'status', 'bytes_done': 61000, 'total_bytes': 61000, 'seconds_elapsed': 61}]
+    f.state['summary_packed'] = 3000
     f.state['sample_times'] = [now, now, now + 61, now + 100, now + 100, now + 161]
     f.save()
     results = [f.run('backup', '--label', f.label, '--only', 'borg', '--only', 'exfat512')]

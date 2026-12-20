@@ -187,6 +187,21 @@ snapshot confirmation. A stopped/killed process does not make old progress live:
 check `updated`, `finished` and the unit state. One final ntfy reports each source
 and real errors; notification failures also appear in status/journal.
 
+`packed_bytes_finished_items` (int, or null until the running source's first counted
+item) is the number of bytes restic has packed for the files and folders it has
+finished in that source: data and metadata, as stored in the repository (a format 2
+repository always compresses metadata and compresses data only where the source does,
+which Time Machine's does not; a format 1 repository, which `--adopt` can register,
+compresses neither). It is read from restic's per-item
+`verbose_status` lines (`backup --verbose=2`), never their paths, and saved with the
+next progress update. It is not delivered or uploaded bytes: restic can count an item
+before its pack is queued or uploaded (a partial pack waits for a flush), and a
+stopped run may never have stored them.
+Nor is 0 or null proof that nothing is uploading, since a large unfinished file
+uploads while its count is still zero. A source that ends any way other than success
+keeps the figure in its outcome, `last_result` and history entry; a success carries
+the summary's `newly_added_packed_bytes` instead.
+
 ### Failure causes
 
 Every failure text that is stored or sent (`cause`, `last_result`, source outcomes,

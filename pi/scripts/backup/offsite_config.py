@@ -270,6 +270,9 @@ class SourceOutcome(TypedDict, total=False):
     receipt: str
     logical_bytes_processed: int
     newly_added_packed_bytes: int | None
+    # Additive, non-success outcomes only: bytes restic packed for the items it had
+    # finished before the source stopped (OFFSITE.md "Run detached, with journal logging").
+    packed_bytes_finished_items: int
     duration_seconds: float
 
 
@@ -329,6 +332,8 @@ class StatusRecord(TypedDict, total=False):
     percent: float | None
     rate: float | None
     eta: float | None
+    # Additive: the running source's packed bytes for finished items; None until its first.
+    packed_bytes_finished_items: int | None
     started: float
     updated: float
     finished: float

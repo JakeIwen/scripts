@@ -245,13 +245,12 @@ def restic(state, args):
     elif 'dump' in args:
         print(Path(state['mount_root']).parent.joinpath('receipt.json').read_text())
     elif 'backup' in args:
-        Path(state['mount_root']).parent.joinpath('snapshot-source').write_text(args[args.index('--tag') + 1])
+        tag = args[args.index('--tag') + 1]
+        Path(state['mount_root']).parent.joinpath('snapshot-source').write_text(tag)
         live = state.get('move_live')
         if live and Path(live).exists():
             os.rename(live, live + '.moved')  # A deployment replaced the whole live tree mid-run.
-        events = state.get('progress_events', [{'message_type': 'status', 'bytes_done': 25,
-                                              'total_bytes': 100, 'seconds_elapsed': 5}])
-        for event in events:
+        for event in backup_events(state, tag):
             print(json.dumps(event), flush=True)
         if state.get('orphan'):
             spawn_orphan(Path(state['orphan']))
@@ -271,8 +270,7 @@ def restic(state, args):
             return 3
         if state.get('fail_restic') == 'backup':
             return scripted_failure(state)
-        print(json.dumps({'message_type': 'summary', 'snapshot_id': 'b' * 64,
-                          'total_bytes_processed': 100}))
+        print(json.dumps(backup_summary(state)))
     elif 'tag' in args:
         print(json.dumps({'message_type': 'changed', 'old_snapshot_id': 'b' * 64,
                           'new_snapshot_id': 'c' * 64}))
@@ -288,6 +286,22 @@ def restic(state, args):
         restored.parent.mkdir(parents=True, exist_ok=True)
         restored.write_text('content')
         print('restored 1 file')
+
+
+def backup_events(state, tag):
+    """progress_events (one status line by default); progress_events_by_tag overrides it per source."""
+    events = state.get('progress_events', [{'message_type': 'status', 'bytes_done': 25,
+                                          'total_bytes': 100, 'seconds_elapsed': 5}])
+    return state.get('progress_events_by_tag', {}).get(tag, events)
+
+
+def backup_summary(state):
+    """The completed backup's summary; data_added_packed only when summary_packed asks for it."""
+    summary = {'message_type': 'summary', 'snapshot_id': 'b' * 64, 'total_bytes_processed': 100}
+    if 'summary_packed' in state:
+        # Off by default: a missing data_added_packed is a reader case of its own.
+        summary['data_added_packed'] = state['summary_packed']
+    return summary
 
 
 def scripted_failure(state):
