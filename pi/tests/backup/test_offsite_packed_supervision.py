@@ -19,7 +19,7 @@ from offsite_remote import RemoteRepository
 from offsite_remote_fixtures import RemoteFixture
 from offsite_repository import Commands, Interrupted, records
 from offsite_run import Backup
-from test_offsite_unlimited import GuardCommands
+from offsite_unlimited_fixtures import GuardCommands
 
 
 SOURCE = 'exfat512'

@@ -18,7 +18,8 @@ import offsite_remote
 from offsite_remote import PausedRetryOnly, RemoteRepository, uplink_command_refusal
 from offsite_repository import Interrupted
 from offsite_unlimited import ANTENNA_END, ANTENNA_MEMBER_FLAG, EVIDENCE_DETAIL_PREFIX, ROUTER_FLAG
-from pi.tests.backup import test_offsite_unlimited as base
+from pi.tests.backup import offsite_unlimited_fixtures as base
+from pi.tests.backup.test_offsite_unlimited import CollectorTests
 from pi.tests.backup.offsite_remote_fixtures import RetryClock
 from shared.metered.admission import cloud_permits
 from shared.metered.config import first_run_config
@@ -58,7 +59,7 @@ def detail(link, tracker, radio):
 
 
 class LinkDownShapeTests(unittest.TestCase):
-    assert_probe_reason = base.CollectorTests.assert_probe_reason
+    assert_probe_reason = CollectorTests.assert_probe_reason
 
     def probe(self, report, reason, check=None, *, expected_detail=None):
         probes = base.Probes()
@@ -187,7 +188,7 @@ class RelayTests(unittest.TestCase):
 
 
 class LinkDownRetryTests(RetryClock, unittest.TestCase):
-    setUp = base.GuardTests.setUp
+    setUp = base.StrictGuardSetup.setUp
 
     def start(self, report):
         self.repo.verify()
@@ -248,7 +249,7 @@ class LinkDownRetryTests(RetryClock, unittest.TestCase):
 
 class NoIdentityRetryTests(RetryClock, unittest.TestCase):
     """A station reporting no SSID with carrier on is reassociating: wait while paused, never admit."""
-    setUp = base.GuardTests.setUp
+    setUp = base.StrictGuardSetup.setUp
     start = LinkDownRetryTests.start
 
     def test_verified_transfer_pauses_through_no_identity_and_resumes_on_another_unmetered_ssid(self):
@@ -348,7 +349,7 @@ class NoIdentityRetryTests(RetryClock, unittest.TestCase):
 
 
 class AlternateUplinkTests(unittest.TestCase):
-    setUp = base.GuardTests.setUp
+    setUp = base.StrictGuardSetup.setUp
 
     def admit(self, report):
         self.commands.probes.router = report
@@ -454,7 +455,7 @@ class AlternateUplinkTests(unittest.TestCase):
 
 
 class LateAdmissionTests(RetryClock, unittest.TestCase):
-    setUp = base.GuardTests.setUp
+    setUp = base.StrictGuardSetup.setUp
     start = LinkDownRetryTests.start
 
     def test_metered_antenna_is_terminal_even_if_its_probe_ages_router_evidence(self):

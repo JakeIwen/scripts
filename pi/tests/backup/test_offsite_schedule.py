@@ -26,7 +26,7 @@ import offsite_schedule as schedule
 import offsite_schedule_state as state
 from offsite_unlimited import ProbeReason, ROUTER_FLAG
 from pi.tests.backup.offsite_schedule_fixtures import ScheduledCase
-from pi.tests.backup.test_offsite_unlimited import ACTIVE_MEMBER, ANTENNA, CONNECTING, DISCONNECTING, METERED, OFFLINE, PIN, ROUTER, mixed_metered_rows
+from pi.tests.backup.offsite_unlimited_fixtures import ACTIVE_MEMBER, ANTENNA, CONNECTING, DISCONNECTING, METERED, OFFLINE, PIN, ROUTER, mixed_metered_rows
 
 
 def literal_tokens(function):

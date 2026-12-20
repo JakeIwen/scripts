@@ -18,7 +18,7 @@ from offsite_repository import Commands, durable_json
 import offsite_schedule as schedule
 import offsite_schedule_state as state
 from pi.tests.backup.offsite_remote_fixtures import SmbFixture
-from pi.tests.backup.test_offsite_unlimited import GuardCommands, PIN
+from pi.tests.backup.offsite_unlimited_fixtures import GuardCommands, PIN
 
 
 class Clock:
