@@ -6,8 +6,8 @@ import re
 MONITOR_NAME = "Q24h-10"
 MONITOR_VENDOR = 12462
 MONITOR_MODEL = 26280
-# EDID AlphanumericSerialNumber of Jacob's own Q24h-10: only this unit dims the
-# cab, not any monitor of the same model. Its numeric EDID serial is 0.
+# Both cab display paths report this alphanumeric serial. The numeric serial
+# is 0, and the model alone would let unrelated Q24h-10s dim the lights.
 MONITOR_SERIAL = "U5HFC5NF"
 MIRROR_NAME = "mirror"
 WAKE_SETTLE_SECONDS = 5.0
@@ -75,26 +75,23 @@ def display_name_matches(name: str) -> bool:
 
 def with_edid_serials(displays: list[DisplayInfo],
                       edids: list[EdidIdentity]) -> list[DisplayInfo]:
-    """Give each external display the EDID serial of the one EDID with its model.
+    """Pair serials only when every possible pairing gives the same answer.
 
-    IOKit's EDID records carry no CoreGraphics display id, so a serial is paired
-    only when exactly one external display and one EDID share a vendor and model.
-    Otherwise (no EDID yet, or identical-model monitors) the serial is None:
-    unknown, which is not the same as a different unit.
+    IOKit has no CoreGraphics display id. For each vendor/model we need one
+    EDID per external display and the same readable serial on every record;
+    otherwise keep the identity unknown rather than guessing by port order.
     """
-    def count(pairs, wanted):
-        return sum(1 for pair in pairs if pair == wanted)
-
     external = [(d.vendor, d.model) for d in displays if not d.built_in]
-    edid_models = [(vendor, model) for vendor, model, _serial in edids]
     paired = []
     for display in displays:
-        wanted = (display.vendor, display.model)
         serial: str | None = ""
         if not display.built_in:
+            wanted = (display.vendor, display.model)
+            serials = [s for v, m, s in edids if (v, m) == wanted]
             serial = None
-            if count(external, wanted) == 1 and count(edid_models, wanted) == 1:
-                serial = next(s for v, m, s in edids if (v, m) == wanted)
+            if len(serials) == external.count(wanted) and len(set(serials)) == 1:
+                if serials[0].strip():
+                    serial = serials[0]
         paired.append(replace(display, edid_serial=serial))
     return paired
 

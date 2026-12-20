@@ -110,7 +110,7 @@ class DisplayMatchingTests(unittest.TestCase):
         self.assertEqual([d.edid_serial for d in paired], ["", SERIAL, None])
         self.assertEqual(dimmer.matching_snapshot(paired), frozenset({bare.key}))
 
-    def test_identical_models_stay_unpaired(self):
+    def test_identical_models_with_different_serials_stay_unpaired(self):
         first = dimmer.DisplayInfo(3, "Q24h-10 (1)", False, 12462, 26280, 2)
         second = dimmer.DisplayInfo(4, "Q24h-10 (2)", False, 12462, 26280, 3)
         paired = dimmer.with_edid_serials(
