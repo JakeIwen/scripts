@@ -12,7 +12,7 @@ import offsite_schedule as scheduler
 import offsite_schedule_state as ledger
 import offsite_tm_state as stage
 from offsite_tm_state import Mode, StagePhase
-from offsite_watchdog import check_capacity
+from offsite_watchdog import check_staging
 from pi.tests.backup.offsite_source_fixtures import SourceCase
 
 
@@ -61,6 +61,35 @@ class ScheduledStage(SourceCase):
         self.assertIn('checkpoint unavailable', self.tick())
         self.assertEqual(self.status()['source'], 'exfat512')
         self.assertEqual(stage.load_stage(self.cfg), checkpoint)
+
+    def test_store_fault_gives_an_eligible_peer_one_turn_then_retries_same_checkpoint(self):
+        checkpoint = self.seal()
+        with patch('offsite_tm_store.open_store', side_effect=RuntimeError('fixture unavailable')):
+            self.tick()
+            self.assertEqual(self.status()['source'], TM)
+            self.assertEqual(self.status()['tm_stage']['captured_at'], checkpoint.captured_at)
+            self.assertEqual(self.progress()['last_reason'], ledger.Reason.FAILED)
+            self.clock.advance(ledger.BACKOFF[0])
+            self.tick()
+            self.assertEqual(self.status()['source'], 'exfat512')
+            self.assertEqual(self.status()['result'], Result.OK)
+            self.clock.advance(ledger.TICK)
+            self.tick()
+            self.assertEqual(self.status()['source'], TM)
+            self.assertEqual(stage.load_stage(self.cfg), checkpoint)
+
+    def test_invalid_checkpoint_alone_delays_managed_preflight_and_alerts_promptly(self):
+        self.only_due(TM)
+        self.seal()
+        durable_json(self.cfg.state / stage.STATE, {'broken': True})
+        self.condition(expected=1)
+        self.assertEqual(int(self.stamp.read_text()), self.clock.time() + ledger.TICK)
+        notices = []
+        for elapsed in (0, 3600):
+            check_staging(self.cfg, notices.append, self.clock.time() + elapsed)
+        self.assertEqual(len(notices), 1)
+        self.assertIn('checkpoint', notices[0])
+        self.assertFalse(self.named('restic'))
 
     def test_only_sealed_copy_can_skip_live_handles_but_not_store_or_pause(self):
         self.only_due(TM)
@@ -160,7 +189,7 @@ class ScheduledStage(SourceCase):
         self.assertEqual(self.mode(), Mode.DIRECT)
         notices = []
         for elapsed in (0, 1, ledger.WEEK - 1, ledger.WEEK):
-            check_capacity(self.cfg, notices.append, now + elapsed)
+            check_staging(self.cfg, notices.append, now + elapsed)
         self.assertEqual(len(notices), 2)
         self.clock.advance(ledger.BACKOFF[0])
         self.tick()

@@ -28,6 +28,12 @@ OBJECT_ID = re.compile(REPO_ID_PATTERN)
 REPO_CONFIG_NAME = 'config'
 OBJECT_DIRS = frozenset({'index', 'keys', 'locks', 'snapshots'})
 HEX_SHARD = re.compile(r'[0-9a-f]{2}')
+BOOTSTRAP_BYTE_LIMIT = 64 * 1024
+BOOTSTRAP_FILES_LIMIT = 4
+# Restic's local backend publishes config and the initial key by atomic rename.
+BOOTSTRAP_TEMP_SUFFIX = r'-tmp-[0-9]{1,20}'
+CONFIG_TEMP = re.compile(REPO_CONFIG_NAME + BOOTSTRAP_TEMP_SUFFIX)
+KEY_TEMP = re.compile(REPO_ID_PATTERN + BOOTSTRAP_TEMP_SUFFIX)
 
 
 @contextmanager
@@ -77,15 +83,28 @@ def entry_kind(path, is_directory):
             or (path[0] == 'data' and len(path) == 3 and path[-1].startswith(path[1])))
 
 
+def bootstrap_kind(path, is_directory, *, incomplete):
+    if is_directory:
+        return entry_kind(path, True)
+    if len(path) == 1:
+        return path[0] == REPO_CONFIG_NAME or (incomplete and bool(CONFIG_TEMP.fullmatch(path[0])))
+    return (len(path) == 2 and path[0] == 'keys'
+            and (bool(OBJECT_ID.fullmatch(path[1])) or (incomplete and bool(KEY_TEMP.fullmatch(path[1])))))
+
+
+def metadata_signature(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink, info.st_size, info.st_ctime_ns
+
+
 class RepoWalk:
     """Prove ownership and layout without letting a mounted child or symlink redirect I/O."""
 
-    def __init__(self, store, *, sync=False):
+    def __init__(self, store, *, sync=False, bootstrap=False, incomplete=False):
         self.store = store
-        self.sync = sync
+        self.sync, self.bootstrap, self.incomplete = sync, bootstrap, incomplete
         self.bytes = self.count = self.packs = 0
         self.snapshots = set()
-        self.child_names = set()
+        self.bootstrap_files = {}
 
     def run(self):
         self.store.guard()
@@ -101,7 +120,9 @@ class RepoWalk:
                 info = entry.stat(follow_symlinks=False)
                 is_dir = stat.S_ISDIR(info.st_mode)
                 child = (*path, entry.name)
-                if (not is_dir and not stat.S_ISREG(info.st_mode)) or not entry_kind(child, is_dir):
+                accepted = (bootstrap_kind(child, is_dir, incomplete=self.incomplete) if self.bootstrap
+                            else entry_kind(child, is_dir))
+                if (not is_dir and not stat.S_ISREG(info.st_mode)) or not accepted:
                     raise RuntimeError('Unexpected entry in Time Machine staging repository')
                 with descriptor(entry.name, DIR_FLAGS if is_dir else FILE_FLAGS, parent=fd) as opened:
                     opened_info = os.fstat(opened)
@@ -127,14 +148,49 @@ class RepoWalk:
                 self.next_guard = time.monotonic() + GUARD_SECONDS
         info = require_entry(fd, self.store.boundary, self.store.cfg.owner, directory=directory)
         self.bytes += info.st_blocks * 512
-        if len(path) == 1:
-            self.child_names.add(path[0])
+        if self.bootstrap and not directory:
+            if info.st_size > BOOTSTRAP_BYTE_LIMIT or len(self.bootstrap_files) >= BOOTSTRAP_FILES_LIMIT:
+                raise RuntimeError('Unexpected Time Machine bootstrap metadata size or count')
+            self.bootstrap_files[path] = metadata_signature(info)
         if len(path) == 2 and path[0] == 'snapshots':
             self.snapshots.add(path[1])
         if len(path) == 3 and path[0] == 'data':
             self.packs += 1
         if self.sync and not directory:
             os.fsync(fd)
+
+
+def clear_bootstrap(store):
+    """Erase only uncommitted init metadata after checking the entire nonce-owned tree."""
+    if not store.is_bootstrap or store.stage.local_id is not None:
+        raise RuntimeError('Refusing to clear a published Time Machine staging repository')
+    checked = RepoWalk(store, bootstrap=True, incomplete=True).run()
+    # No directory (or pack/index/snapshot) is deleted. Restic init accepts its
+    # pre-existing empty layout directories, including after interrupted cleanup.
+    for path, expected in sorted(checked.bootstrap_files.items()):
+        store.guard()
+        if len(path) == 1:
+            remove_bootstrap_file(store, store.repo_fd, path[0], expected)
+        else:
+            with descriptor('keys', parent=store.repo_fd) as fd:
+                require_entry(fd, store.boundary, store.cfg.owner, directory=True)
+                remove_bootstrap_file(store, fd, path[1], expected)
+    store.guard()
+    if RepoWalk(store, bootstrap=True, incomplete=True).run().bootstrap_files:
+        raise RuntimeError('Unexpected metadata appeared during Time Machine bootstrap cleanup')
+
+
+def remove_bootstrap_file(store, parent, name, expected):
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or metadata_signature(info) != expected:
+        raise RuntimeError('Time Machine bootstrap entry changed before removal')
+    with descriptor(name, FILE_FLAGS, parent=parent) as fd:
+        opened = require_entry(fd, store.boundary, store.cfg.owner, directory=False)
+        if metadata_signature(opened) != expected:
+            raise RuntimeError('Time Machine bootstrap entry changed before removal')
+        store.commands.allowed()
+        os.unlink(name, dir_fd=parent)
+    os.fsync(parent)
 
 
 class Space:

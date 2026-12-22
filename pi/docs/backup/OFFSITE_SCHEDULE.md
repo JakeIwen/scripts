@@ -21,7 +21,7 @@ registered remote schedule. They do not control a local seed or a restore.
   eligible opportunity. It skips the weekly wait, including a successful
   Time Machine capture's weekly reservation, **not** the crash reservation,
   deadline gap, suspension, global retry floor or any admission check below.
-  It never interrupts a peer or starts a second upload. Eligible Time Machine
+  It never interrupts a peer or starts a second upload. Except for the staged fault rotation below, eligible Time Machine
   comes first, then requests awaiting their first attempt, then the normal
   rotation. Repeated requests coalesce until the scheduled worker saves a new
   verified receipt. After the first attempt, an unfulfilled request stays due
@@ -203,7 +203,9 @@ after a network interruption or ignition stop; harmless cleanup notes do not
 change the result.
 These classifications never decide whether a paused payload can resume.
 
-Time Machine goes first when eligible. Within each priority group of other
+Time Machine normally goes first when eligible. After a staged failure, stall
+or crash, the next check after backoff prefers a due peer for one turn.
+If no peer is available it still retries the stage. Within each priority group of other
 sources, the next eligible tick prefers the uniquely most recently attempted
 source if it is due and has either stalled (`no-progress`) with one or two
 failures, or had no more than two consecutive network refusals for that source.
@@ -247,8 +249,8 @@ Run Now. Manual one-shots and local seeds retain their direct path. Initial
 admission still requires the normal locks, ignition, network policy and verified
 remote identity; the remote is checked again before copying. Local maintenance
 runs before quiescing the image. The worker captures a verified, quiesced image
-into a private local restic repository on `bigboi`, seals it, releases the Samba
-gate and source disk, then copies that exact snapshot to the NAS. A verified
+into a private local restic repository on `bigboi`, releases the Samba gate
+and source disk, syncs and seals the snapshot, then copies it to the NAS. A verified
 remote snapshot and read-back receipt are required for success. A retry after
 sealing uses that same capture; an interrupted unsealed capture must be made
 again. Copy retries reuse indexed data, not a byte offset, and may resend data.
@@ -278,8 +280,12 @@ includes Time Machine for that label. Check the scheduled stage before using
 `offsite_tm_refresh.zsh --remote`, which detaches the Mac first. Target Resume
 still verifies and clears its hold, but a matching pending staged capture is
 left to the next eligible scheduled check rather than launching a direct pass.
-Other manual selections and Resume without a pending stage retain their normal
-behavior.
+A disabled or retargeted schedule with a retained active stage blocks manual
+Time Machine and target Resume plans containing it until the original schedule
+is restored or the operator resolves the stage. Other manual selections are
+unaffected. Pausing a source cancels Run Now even after sealing. On resume,
+weekly timing applies again; use Run Now again to finish early. A copy-phase
+deadline keeps the same two-hour gap even though the Mac is no longer gated.
 
 ### Staging opt-in and recovery
 
@@ -289,11 +295,28 @@ to call `offsite_schedule.enable_tm_stage(cfg)` against the enabled registered
 schedule. It only sets the bound flag; a direct worker already running may
 finish normally. It does not itself start or convert a capture.
 
-Initialization fails closed if interrupted before the local repository identity
-is durably recorded: a nonempty unidentified repository or an unmarked stage
-is not adopted or automatically deleted. Mismatched, malformed or resetting
-state also refuses automatic use. Preserve it and investigate; do not rename,
-remove or adopt files to force a retry.
+First initialization uses a private `bootstrap.<nonce>` inside the marked
+staging directory. Before the local ID is recorded, retry or confirmed reset
+can remove only the checked init config and key files there (including restic
+init temporaries), never snapshot, index or pack data. After the ID is durable,
+retry verifies and publishes the same empty repository instead of starting over.
+A published repository with no recorded identity, foreign entries, an unmarked
+root or inconsistent state fails closed; other due sources remain eligible.
+The daily watchdog flags an unreadable or inconsistent private JSON checkpoint
+separately. It does not mount or inspect the staging disk: on-disk faults such
+as foreign files appear in failed attempts and the ordinary overdue alert.
+If the clock moves behind the capture timestamp, verification refuses until
+the clock catches up; do not change the saved time.
+
+Power loss or SIGKILL during the first directory creation can leave no valid
+owner marker. Do not adopt it. With explicit operator approval, parked, paused,
+under the same maintenance and disk locks as reset, check the exact `bigboi`
+mount, no nested mounts, a preparing checkpoint with no local ID, and a real
+root-owned mode-0700 `.vanpi-tm-stage` on that mount. Only if verified empty
+may the directory be removed with `rmdir` before retry. If the sole entry is
+a partial private `owner.json`, preserve the directory by moving it aside to
+a new, unused sibling on the verified mount without overwriting anything.
+With a valid marker or any other contents, stop and investigate instead.
 
 Reset discards the local staged payload and pending capture, not NAS backups,
 receipts, the schedule ledger or iCloud data. It requires an explicit operator

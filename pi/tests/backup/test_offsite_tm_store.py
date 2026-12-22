@@ -4,6 +4,8 @@ import errno
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -31,7 +33,8 @@ class StageCommands:
         self.locks = self
         self.claims, self.calls, self.snapshots = set(), [], {}
         self.mounted = True
-        self.wrong_device = self.stopped = self.break_prune = self.break_init = False
+        self.wrong_device = self.stopped = self.break_prune = False
+        self.break_init = None
         self.listing = None
 
     @property
@@ -74,19 +77,27 @@ class StageCommands:
         assert name == 'restic'
         assert args[:1] == ('--repo',) and args[2:5] == ('--password-file', self.cfg.password, '--no-cache')
         fd = kwargs['stage_fd']
-        assert args[1] == Path(f'/proc/self/fd/{fd}/repo')
-        assert os.fstat(fd).st_ino == self.local.parent.stat().st_ino
+        assert args[1].parent == Path(f'/proc/self/fd/{fd}')
+        local = self.local.parent / args[1].name
+        assert os.fstat(fd).st_ino == local.parent.stat().st_ino
         kwargs['guard']()
         tail = args[5:]
         self.calls.append((tail, kwargs.copy()))
         if 'init' in tail:
+            assert local.name.startswith('bootstrap.') and not self.local.exists()
+            assert not (local / 'config').exists()
             for directory in ('data', 'index', 'keys', 'locks', 'snapshots'):
-                (self.local / directory).mkdir(mode=0o700)
-            (self.local / 'config').write_text(json.dumps({'id': LOCAL, 'chunker_polynomial': POLY}))
-            if self.break_init:
-                raise Interrupted('init interrupted')
-        elif tail == ('cat', 'config'):
-            return (self.local / 'config').read_text()
+                (local / directory).mkdir(mode=0o700, exist_ok=True)
+            if self.break_init == 'partial':
+                (local / 'keys' / f'{TREE}-tmp-148619').write_bytes(b'partial key')
+                (local / 'config-tmp-81224').write_bytes(b'partial config')
+                raise Interrupted('init interrupted before config publication')
+            (local / 'keys' / TREE).write_bytes(b'fixture key')
+            (local / 'config').write_text(json.dumps({'id': LOCAL, 'chunker_polynomial': POLY}))
+            if self.break_init == 'complete':
+                raise Interrupted('init interrupted after config publication')
+        elif tail == ('cat', 'config', '--no-lock'):
+            return (local / 'config').read_text()
         elif tail == ('snapshots', '--json'):
             return json.dumps(list(self.snapshots.values()) if self.listing is None else self.listing)
         elif tail[0] == 'forget':
@@ -196,19 +207,147 @@ class StoreTests(unittest.TestCase):
             self.provision()
         self.assertEqual(self.actions(), [])
 
-    def test_no_adoption_after_an_interrupted_initialization(self):
-        self.commands.break_init = True
+    def failed_init(self, phase):
+        self.commands.break_init = phase
         with self.assertRaises(Interrupted):
             self.provision()
+        self.commands.break_init = None
         self.assertIsNone(load_stage(self.cfg).local_id)
-        with self.assertRaisesRegex(RuntimeError, 'not empty'):
+        self.assertFalse(self.commands.local.exists())
+        return self.root / f'bootstrap.{self.stage.nonce}'
+
+    def test_retry_after_interrupted_init_removes_only_never_used_metadata_then_reinitializes(self):
+        scratch = self.failed_init('complete')
+        self.assertTrue((scratch / 'config').is_file())
+        self.provision()
+        self.assertEqual(load_stage(self.cfg).local_id, LOCAL)
+        self.assertFalse(scratch.exists())
+        self.assertTrue((self.commands.local / 'config').is_file())
+        self.assertEqual(sum('init' in argv for argv, _ in self.commands.calls), 2)
+        self.assertEqual(self.actions(), [])
+
+    def test_local_reset_after_partial_init_clears_only_recognized_init_metadata(self):
+        scratch = self.failed_init('partial')
+        self.assertTrue((scratch / 'config-tmp-81224').is_file())
+        self.phase(StagePhase.RESETTING)
+        self.repo.access.clear()
+        reset_stage(self.cfg, self.commands, self.stage)
+        self.assertEqual(list((scratch / 'keys').iterdir()), [])
+        self.assertFalse((scratch / 'config-tmp-81224').exists())
+        self.assertTrue((self.root / 'owner.json').exists())
+        self.assertEqual(self.actions(), [])
+        self.assertEqual(self.repo.access, [])
+        self.assertEqual(self.commands.claims, set())
+
+    def test_bootstrap_with_payload_or_foreign_objects_is_not_cleaned(self):
+        scratch = self.failed_init('complete')
+        for foreign in (scratch / 'snapshots' / SCRATCH, scratch / 'keys' / 'foreign-file'):
+            with self.subTest(foreign=foreign):
+                foreign.write_bytes(b'keep')
+                with self.assertRaisesRegex(RuntimeError, 'Unexpected entry'):
+                    self.provision()
+                self.phase(StagePhase.RESETTING)
+                with self.assertRaisesRegex(RuntimeError, 'Unexpected entry'):
+                    reset_stage(self.cfg, self.commands, self.stage)
+                self.assertEqual(foreign.read_bytes(), b'keep')
+                self.assertTrue((scratch / 'config').exists())
+                foreign.unlink()
+                self.phase(StagePhase.PREPARING)
+        self.assertEqual(self.actions(), [])
+
+    def test_retry_publishes_journaled_bootstrap_without_reinitializing(self):
+        with patch('offsite_tm_store.os.rename', side_effect=Interrupted('before publication')):
+            with self.assertRaises(Interrupted):
+                self.provision()
+        self.stage = load_stage(self.cfg)
+        self.assertEqual(self.stage.local_id, LOCAL)
+        self.assertFalse(self.commands.local.exists())
+        self.provision()
+        self.assertTrue((self.commands.local / 'config').is_file())
+        self.assertEqual(sum('init' in argv for argv, _ in self.commands.calls), 1)
+
+    def test_reset_publishes_the_journaled_empty_bootstrap_without_remote_access(self):
+        with patch('offsite_tm_store.os.rename', side_effect=Interrupted('before publication')):
+            with self.assertRaises(Interrupted):
+                self.provision()
+        self.stage = load_stage(self.cfg)
+        self.assertEqual(self.stage.local_id, LOCAL)
+        self.phase(StagePhase.RESETTING)
+        self.repo.access.clear()
+        reset_stage(self.cfg, self.commands, self.stage)
+        self.assertTrue((self.commands.local / 'config').is_file())
+        self.assertEqual(self.repo.access, [])
+        self.assertEqual(self.actions(), [])
+
+    @unittest.skipUnless(sys.platform == 'linux' and os.environ.get('OFFSITE_RESTIC'),
+                         'needs the Linux lane pinned restic and inherited /proc descriptor')
+    def test_real_init_retry_accepts_the_cleaned_local_layout(self):
+        restic = os.environ['OFFSITE_RESTIC']
+        origin = self.mount / 'test-origin'
+        base = [restic, '--repo', str(origin), '--password-file', str(self.cfg.password), '--no-cache']
+        isolated = {'PATH': os.defpath, 'HOME': str(self.mount)}
+        subprocess.run([*base, 'init'], check=True, capture_output=True, env=isolated)
+        config = subprocess.check_output([*base, 'cat', 'config'], text=True, env=isolated)
+        repo_id = json.loads(config)['id']
+        self.stage = save_stage(self.cfg, replace(self.stage, repo_id=repo_id))
+        self.repo.marker = {'repo_id': repo_id}
+        self.repo.path = str(origin)
+        self.repo.options, self.repo.rclone_env = (), None
+        original = self.commands.run
+        interrupt_first_init = True
+
+        def command(name, *args, **kwargs):
+            nonlocal interrupt_first_init
+            if name != 'restic':
+                return original(name, *args, **kwargs)
+            kwargs['guard']()
+            output = subprocess.check_output([restic, *map(str, args)], text=True, env=isolated,
+                                             pass_fds=(kwargs['stage_fd'],))
+            if 'init' in args and interrupt_first_init:
+                interrupt_first_init = False
+                raise Interrupted('fixture stop after restic init')
+            return output
+
+        def read_origin(*args, guard):
+            self.assertEqual(args, ('cat', 'config'))
+            guard()
+            return config
+
+        with patch.object(self.commands, 'run', side_effect=command), patch.object(self.repo, 'restic', read_origin):
+            with self.assertRaises(Interrupted):
+                self.provision()
+            scratch = self.root / f'bootstrap.{self.stage.nonce}'
+            self.assertTrue((scratch / 'config').is_file())
+            self.provision()
+        self.assertNotEqual(self.stage.local_id, repo_id)
+        self.assertTrue((self.commands.local / 'config').is_file())
+        self.assertFalse(scratch.exists())
+
+    def test_cooperative_stop_after_mkdir_leaves_durable_root_marker_for_retry(self):
+        original = os.mkdir
+
+        def mkdir(name, mode=0o777, *, dir_fd=None):
+            original(name, mode, dir_fd=dir_fd)
+            if name == STAGE_DIR:
+                self.commands.stopped = True
+
+        with patch('offsite_tm_store.os.mkdir', side_effect=mkdir), self.assertRaises(Interrupted):
+            self.provision()
+        self.assertEqual([item.name for item in self.root.iterdir()], ['owner.json'])
+        self.commands.stopped = False
+        self.provision()
+        self.assertEqual(load_stage(self.cfg).local_id, LOCAL)
+
+    def test_unjournaled_final_repository_is_never_adopted_or_removed(self):
+        scratch = self.failed_init('complete')
+        scratch.rename(self.commands.local)
+        with self.assertRaisesRegex(RuntimeError, 'unjournaled'):
             self.provision()
         self.phase(StagePhase.RESETTING)
-        with self.assertRaisesRegex(RuntimeError, 'not empty'):
+        with self.assertRaisesRegex(RuntimeError, 'unjournaled'):
             reset_stage(self.cfg, self.commands, self.stage)
         self.assertTrue((self.commands.local / 'config').is_file())
         self.assertEqual(self.actions(), [])
-        self.assertEqual(self.commands.claims, set())
 
     def test_stage_root_symlink_or_unmarked_root_is_never_adopted(self):
         foreign = self.mount / 'foreign'

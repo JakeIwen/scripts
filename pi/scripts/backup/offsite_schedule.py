@@ -182,7 +182,7 @@ def skip(reason, advisory, managed, *, next_at=0):
     return os.EX_TEMPFAIL if advisory else 0
 
 
-def eligible_source(commands, candidates, schedule, progress):
+def eligible_source(commands, candidates, schedule, progress, *, managed=False):
     mode = staging.Mode.DIRECT
     if TIME_MACHINE in candidates:
         try:
@@ -191,8 +191,15 @@ def eligible_source(commands, candidates, schedule, progress):
             # Never bypass a broken checkpoint, nor block unrelated due sources behind it.
             candidates = [name for name in candidates if name != TIME_MACHINE]
             if not candidates:
+                if managed:
+                    stamp_next_check(int(time.time()) + TICK)
                 raise
             print('offsite: Time Machine checkpoint unavailable; considering other sources', file=sys.stderr)
+        # A failed stage may need operator attention. Give a due peer one turn
+        # after a fault/crash rather than retry the same broken store forever.
+        if (mode != staging.Mode.DIRECT and latest_source(progress) == TIME_MACHINE
+                and progress['last_reason'] in (Reason.STARTED, Reason.FAILED, Reason.STALLED)):
+            candidates = sorted(candidates, key=lambda name: name == TIME_MACHINE)
     return choose_source(commands, candidates, mode)
 
 
@@ -231,7 +238,7 @@ def tick(cfg, locks=None, *, managed=False, policy=None):
                     pass
             else:
                 locks.hold_policy_locks(policy)
-            name = eligible_source(commands, candidates, schedule, progress)
+            name = eligible_source(commands, candidates, schedule, progress, managed=managed)
             if name is None:
                 return skip('source busy, Time Machine image open or local Borg window', advisory, managed)
             repo = RemoteRepository(cfg, commands, schedule['label'])

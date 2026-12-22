@@ -12,7 +12,8 @@ from offsite_config import REPO_ID_PATTERN
 from offsite_repository import CommandFailed, LocalRepository, block_device_number, password
 from offsite_snapshot import mount_points
 from offsite_tm_maintenance import (FILE_FLAGS, REPO_CONFIG_NAME, RepoWalk, Space, check_capture,
-                                    descriptor, identity, maintain, require_entry)
+                                    clear_bootstrap, descriptor, identity, maintain, metadata_signature,
+                                    require_entry)
 from offsite_tm_state import STAGE_DIR, STAGE_LABEL, StagePhase, load_stage, save_stage
 
 MARKER = 'owner.json'
@@ -42,8 +43,12 @@ def repo_config(output):
     return repo_id, poly
 
 
-def config_signature(info):
-    return info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink, info.st_size, info.st_ctime_ns
+def present(parent, name):
+    try:
+        os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 class Store:
@@ -56,6 +61,12 @@ class Store:
         self.mount_fd = stack.enter_context(descriptor(self.mount))
         self.boundary = identity(self.mount_fd)[0]
         self.fd = self.repo_fd = self.path = self.space = self._config_signature = None
+        self.bootstrap = f'bootstrap.{stage.nonce}'
+        self._repo_name = None
+
+    @property
+    def is_bootstrap(self):
+        return self._repo_name == self.bootstrap
 
     def _checkpoint(self):
         current = load_stage(self.cfg)
@@ -96,11 +107,11 @@ class Store:
             os.mkdir(STAGE_DIR, mode=0o700, dir_fd=self.mount_fd)
             self.fd = self.stack.enter_context(descriptor(STAGE_DIR, parent=self.mount_fd))
             self._write_marker()
-        self.path = Path(f'/proc/self/fd/{self.fd}') / REPO
         self.guard()
 
     def _write_marker(self):
-        self._mount_guard()
+        # No cancellable probe between mkdir and marker durability. The held
+        # mount descriptor still bounds both writes; the full guard follows.
         require_entry(self.fd, self.boundary, self.cfg.owner, directory=True, private=True)
         names_within(self.fd, ())
         fd = os.open(MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -112,18 +123,42 @@ class Store:
         os.fsync(self.fd)
         os.fsync(self.mount_fd)
 
-    def _open_repo(self, *, create):
+    def _open_repo(self, *, create=False):
         if self.fd is None:
             return
+        published = present(self.fd, REPO)
+        if published and self.stage.local_id is None:
+            raise RuntimeError('Refusing to adopt an unjournaled Time Machine repository')
+        name = REPO if published else self.bootstrap
         try:
-            self.repo_fd = self.stack.enter_context(descriptor(REPO, parent=self.fd))
+            self.repo_fd = self.stack.enter_context(descriptor(name, parent=self.fd))
         except FileNotFoundError:
             if not create:
                 return
+            if self.stage.local_id is not None:
+                raise RuntimeError('Confirmed Time Machine staging repository is missing')
             self.guard()
-            os.mkdir(REPO, mode=0o700, dir_fd=self.fd)
+            os.mkdir(name, mode=0o700, dir_fd=self.fd)
             os.fsync(self.fd)
-            self.repo_fd = self.stack.enter_context(descriptor(REPO, parent=self.fd))
+            self.repo_fd = self.stack.enter_context(descriptor(name, parent=self.fd))
+        self._set_repo_name(name)
+        self.guard()
+
+    def _set_repo_name(self, name):
+        self._repo_name = name
+        self.path = Path(f'/proc/self/fd/{self.fd}') / name
+
+    def publish_bootstrap(self):
+        if not self.is_bootstrap or self.stage.local_id is None:
+            raise RuntimeError('Time Machine bootstrap identity is not journaled')
+        self.guard()
+        if present(self.fd, REPO):
+            raise RuntimeError('Time Machine staging publication target already exists')
+        # Both names are in the same private directory under the same job lock.
+        # A crash leaves either name, and neither is trusted without the saved ID.
+        os.rename(self.bootstrap, REPO, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        self._set_repo_name(REPO)
+        os.fsync(self.fd)
         self.guard()
 
     def guard(self):
@@ -144,7 +179,9 @@ class Store:
             require_entry(current, self.boundary, self.cfg.owner, directory=True, private=True)
             if identity(current) != identity(self.fd):
                 raise RuntimeError('Time Machine staging root changed')
-        names_within(self.fd, (MARKER, REPO))
+        names_within(self.fd, (MARKER, REPO, self.bootstrap))
+        if present(self.fd, REPO) and present(self.fd, self.bootstrap):
+            raise RuntimeError('Both published and bootstrap Time Machine repositories exist')
         wanted = marker_data(self.stage)
         info = os.stat(MARKER, dir_fd=self.fd, follow_symlinks=False)
         if not stat.S_ISREG(info.st_mode):
@@ -156,7 +193,7 @@ class Store:
                 raise RuntimeError('Time Machine staging marker does not match checkpoint')
 
     def _guard_repo(self):
-        with descriptor(REPO, parent=self.fd) as current:
+        with descriptor(self._repo_name, parent=self.fd) as current:
             require_entry(current, self.boundary, self.cfg.owner, directory=True, private=True)
             if identity(current) != identity(self.repo_fd):
                 raise RuntimeError('Time Machine staging repository directory changed')
@@ -165,13 +202,13 @@ class Store:
 
     @staticmethod
     def _stat_config(fd):
-        return config_signature(os.stat(REPO_CONFIG_NAME, dir_fd=fd, follow_symlinks=False))
+        return metadata_signature(os.stat(REPO_CONFIG_NAME, dir_fd=fd, follow_symlinks=False))
 
     def _read_local_config(self):
         # The tree walk established ownership and the config is immutable once
         # restic has initialized it. Detect replacement between destructive calls.
         self._config_signature = self._stat_config(self.repo_fd)
-        return repo_config(self.local('cat', 'config'))
+        return repo_config(self.local('cat', 'config', '--no-lock'))
 
     def local(self, *args, guard=None, **kwargs):
         """Run restic on the pinned local directory; no transport credentials enter its environment."""
@@ -208,21 +245,28 @@ class Store:
                           rest_auth=self.repo.auth, rclone_env=self.repo.rclone_env, redact=self.repo.secrets,
                           stage_fd=self.fd, guard=allowed)
         allowed()
-        self.sync()
+        self._check_bootstrap(sync=True)
         actual_id, actual_poly = self._read_local_config()
         if actual_id == self.stage.repo_id or actual_poly != remote_polynomial:
             raise RuntimeError('Initialized Time Machine store does not match its intended identity')
         self.stage = save_stage(self.cfg, replace(self.stage, local_id=actual_id))
+        self.publish_bootstrap()
+
+    def _check_bootstrap(self, *, sync=False):
+        checked = RepoWalk(self, bootstrap=True, sync=sync).run()
+        if len(checked.bootstrap_files) != 2 or (REPO_CONFIG_NAME,) not in checked.bootstrap_files:
+            raise RuntimeError('Incomplete journaled Time Machine bootstrap repository')
+        if sync:
+            os.fsync(self.fd)
+            os.fsync(self.mount_fd)
 
     def verify_local(self):
-        checked = RepoWalk(self).run()
         if self.stage.local_id is None:
-            if checked.child_names:
-                # Initialization never publishes a local ID before the repository
-                # is durable. A nonempty store with no committed ID needs inspection,
-                # not adoption or pruning, even if its polynomial happens to match.
-                raise RuntimeError('Unidentified Time Machine staging repository is not empty')
-            return None
+            raise RuntimeError('Time Machine staging repository identity has not been journaled')
+        if self.is_bootstrap:
+            self._check_bootstrap()
+        else:
+            RepoWalk(self).run()
         password(self.cfg)
         actual_id, actual_poly = self._read_local_config()
         if actual_id != self.stage.local_id or actual_id == self.stage.repo_id:
@@ -262,10 +306,12 @@ def open_store(repo, stage, *, heartbeat=None):
         store.heartbeat = heartbeat
         new = stage.local_id is None
         store._open_root(create=new)
-        store._open_repo(create=False)
+        store._open_repo()
         if store.repo_fd is None and not new:
             raise RuntimeError('Time Machine staging repository is missing')
-        local_poly = store.verify_local() if store.repo_fd is not None else None
+        if new and store.repo_fd is not None:
+            clear_bootstrap(store)
+        local_poly = None if new else store.verify_local()
         remote_id, remote_poly = repo_config(repo.restic('cat', 'config', guard=store.guard))
         if remote_id != stage.repo_id:
             raise RuntimeError('Remote chunker config does not match the verified Time Machine stage target')
@@ -273,10 +319,11 @@ def open_store(repo, stage, *, heartbeat=None):
             Space(store.fd, 0).require()
             if store.repo_fd is None:
                 store._open_repo(create=True)
-                store.verify_local()
             store._init(remote_poly)
         elif local_poly != remote_poly:
             raise RuntimeError('Time Machine staging chunker does not match the remote repository')
+        elif store.is_bootstrap:
+            store.publish_bootstrap()
         yield store
 
 
@@ -293,16 +340,23 @@ def reset_stage(cfg, commands, stage):
         with ExitStack() as stack:
             store = Store(repo, stage, stack)
             store._open_root(create=False)
-            store._open_repo(create=False)
+            store._open_repo()
             store.guard()
             if store.repo_fd is None:
                 if stage.local_id is not None:
                     raise RuntimeError('Confirmed Time Machine staging repository is missing')
                 return  # Numeric refusal before init can leave no root or only the marker.
-            store.verify_local()
-            if stage.local_id is not None:
-                maintain(store, reset=True)
-                store.sync()
+            if stage.local_id is None:
+                clear_bootstrap(store)
+            else:
+                store.verify_local()
+                if store.is_bootstrap:
+                    # The ID was durable, and the checked bootstrap has no payload.
+                    # Keep the verified empty shell at its normal name for re-enable.
+                    store.publish_bootstrap()
+                else:
+                    maintain(store, reset=True)
+                    store.sync()
     finally:
         commands.locks.close(LockClass.DISK, STAGE_LABEL)
         if mounted:

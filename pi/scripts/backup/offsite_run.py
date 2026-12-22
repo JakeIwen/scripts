@@ -140,10 +140,11 @@ class Backup:
         self.state.pop('tm_stage', None)
         self.state.update(source=name, bytes_done=0, bytes_total=None, percent=None, rate=None, eta=None,
                           packed_bytes_finished_items=None)
-        self.save()
         if staged:
+            # Publish the phase and counters together, never a transient direct check.
             from offsite_tm_stage import staged_snapshot
             return staged_snapshot(self, source)
+        self.save()
         mounted, stopping = [], False
         try:
             # A stop that arrived since the last phase (during its release, say) takes no new lock.
