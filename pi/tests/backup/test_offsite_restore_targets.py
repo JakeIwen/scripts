@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from offsite_config import Config, REPO_PATH
 from offsite_receipts import restore_test
+from offsite_tm_state import STAGE_DIR, STAGE_LABEL
 
 
 class RestoreDestinationTests(unittest.TestCase):
@@ -33,7 +34,8 @@ class RestoreDestinationTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
     def test_empty_directories_under_live_paths_are_not_scratch_space(self):
-        paths = [self.cfg.state, self.cfg.mount_root / 'FORT-MPLS-5TB' / REPO_PATH]
+        paths = [self.cfg.state, self.cfg.mount_root / 'FORT-MPLS-5TB' / REPO_PATH,
+                 self.cfg.mount_root / STAGE_LABEL / STAGE_DIR]
         for source in self.cfg.sources().values():
             paths.extend(source.paths)
         for path in paths:

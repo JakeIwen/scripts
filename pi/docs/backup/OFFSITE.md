@@ -155,7 +155,10 @@ starting the detached run. It reloads the agent when the Pi gate is up or the
 run ends, including on exit. `sudo tmutil disable` does not pause this agent.
 The Pi refuses open image handles rather than forcing them closed.
 Add `--remote` to copy to the label's registered NAS target instead of the local
-drive; the Pi then applies the [remote admission rules](OFFSITE_NAS.md).
+drive; the Pi then applies the [remote admission rules](OFFSITE_NAS.md). Before
+using it, check for a pending [scheduled Time Machine stage](OFFSITE_SCHEDULE.md#staged-time-machine-capture):
+the helper detaches the Mac first, and the Pi refuses a direct selection containing
+Time Machine while that stage is pending.
 
 For the other sources, on the Pi, select `exfat512`, `movingparts` or `borg`:
 
@@ -420,7 +423,7 @@ Samba gate and resource descriptors, and records interrupted source history. The
 control never signals the PID in status and never stops another cloud/local job.
 A saved hold means **stop requested**, not proof cleanup has finished.
 
-Resume launches one transient `vanpi-offsite-resume.service` with `KillMode=mixed`,
+Resume normally launches one transient `vanpi-offsite-resume.service` with `KillMode=mixed`,
 using the normal launcher and its `resume-run --remote` worker boundary. Resume
 itself creates no timer. The [separate schedule](OFFSITE_SCHEDULE.md) respects
 manual holds and never clears one. The worker must acquire `job-offsite`,
@@ -433,6 +436,9 @@ after resolving the cause. Later source/Samba failures keep normal failed-attemp
 bookkeeping and also require an explicit retry. Restic may reread unfinished sources.
 Local seeds and check/receipt/restore commands are intentionally not paused here.
 Mac Time Machine settings and existing iCloud policies are never changed.
+For a matching pending scheduled Time Machine stage, Resume verifies and clears
+the hold but leaves the staged transfer to the next eligible scheduled check;
+it does not launch a direct Time Machine pass.
 
 The dashboard sends form POSTs to `/api/backups/offsite/pause` or `/resume` with exactly
 `label` and `revision`, behind the existing origin/header guards. Accepted requests

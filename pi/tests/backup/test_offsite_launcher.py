@@ -33,6 +33,7 @@ RUN_BUSY = 'Another offsite run is active.'
 SMB_FIELDS = ('--address=100.64.0.10', '--share=Jake_Share', '--path=vanpi-restic', '--user=jake', '--port=445')
 # Every frozen route: (command, its arguments, what the launcher asks the snapshot for).
 FROZEN_ROUTES = (
+    ('tm-stage-reset', ('--confirm', 'a' * 32), ['create']),
     ('backup', ('--label', 'FORT-MPLS-5TB'), ['create']),
     ('backup', ('--remote', '--label', 'FORT-MPLS-5TB'), ['create', '--remote']),
     ('check', ('--label', 'FORT-MPLS-5TB'), ['create']),

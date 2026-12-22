@@ -380,7 +380,7 @@ class Commands:
         return self.execute(name, *args, accept=accept, **kwargs)[0]
 
     def execute(self, name, *args, accept, timeout=60, input_text=None, line=None, guard=None, cleanup=False,
-                rest_auth=None, rclone_env=None, redact=(), holds=True, on_stop=None, probe_priority=False):
+                rest_auth=None, rclone_env=None, redact=(), holds=True, on_stop=None, probe_priority=False, stage_fd=None):
         """Run one fixed command; returns (exit code, output).
 
         The output and every `line` are the command's raw text, so parsed JSON is
@@ -400,10 +400,15 @@ class Commands:
         argv = [self.cfg.commands[name], *map(str, args)]
         environment = self._environment(name, holds, rest_auth, rclone_env)
         hidden = (*redact, *(rest_auth[1:] if rest_auth else ()))
+        fds = self.locks.fds(resources=holds)
+        if stage_fd is not None:
+            if name != 'restic' or not holds or guard is None or not stat.S_ISDIR(os.fstat(stage_fd).st_mode):
+                raise ValueError('A staging directory can only accompany a guarded restic command')
+            fds = (*fds, stage_fd)
         with _spawn_command(name, argv, probe_priority=probe_priority, env=environment,
                             stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            pass_fds=self.locks.fds(resources=holds), start_new_session=True) as child:
+                            pass_fds=fds, start_new_session=True) as child:
             payload = None
             previous_payload, previous_pause = self._payload, self._paused_seconds
             self._paused_seconds = 0.0
@@ -607,11 +612,12 @@ class Commands:
         """
         body = text[:-1] if text.endswith('\n') else text
         event = parse_line(body)
-        line(body, event)
+        consumed = line(body, event)
         category = line_category(body, event)
         if category:
             categories.add(category)
-        if isinstance(event, dict) and 'message_type' in event:
+        # A copy consumer also suppresses rclone statistics and verbose path lines.
+        if consumed is True or (isinstance(event, dict) and 'message_type' in event):
             return output
         return (output + text)[-65536:]
 

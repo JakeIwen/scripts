@@ -579,7 +579,7 @@ class RemoteRepository(LocalRepository):
     def unmount(self):
         return None
 
-    def restic(self, *args, **kwargs):
+    def restic(self, *args, copy_stats=False, **kwargs):
         command = tuple(map(str, args))
         if self.registering and command not in REGISTERING_COMMANDS:
             raise RuntimeError('Registering a remote repository runs only restic init and cat config')
@@ -592,8 +592,14 @@ class RemoteRepository(LocalRepository):
         if (self.transport_kind == TransportKind.SMB and not self.registering and not self.verified
                 and command != VERIFY_COMMAND):
             raise RuntimeError('Shared-folder repository identity must be verified before any other restic command')
+        options = self.options
+        if copy_stats:
+            if (self.transport_kind != TransportKind.SMB or not self.verified or self.schedule is None
+                    or command[:1] != ('copy',) or source_guard is None or kwargs.get('line') is None):
+                raise RuntimeError('Transfer telemetry requires a guarded scheduled SMB copy')
+            options = offsite_smb.restic_options(self.commands.cfg.commands['rclone'], copy_stats=True)
         result = self.commands.run('restic', '--repo', self.path, '--password-file',
-                                   self.cfg.password, '--no-cache', *self.options, *args,
+                                   self.cfg.password, '--no-cache', *options, *args,
                                    rest_auth=self.auth, rclone_env=self.rclone_env, redact=self.secrets,
                                    guard=guard, **kwargs)
         guard()
@@ -602,13 +608,16 @@ class RemoteRepository(LocalRepository):
     def redact(self, text):
         return redacted(text, self.secrets)
 
-    def verify(self):
+    def verify(self, *, guard=None, expected_chunker=None):
         if self.registering:
             raise RuntimeError('A repository being registered has no recorded identity to verify')
         password(self.cfg)
-        actual = json.loads(self.restic(*VERIFY_COMMAND)).get('id')
-        if self.marker is None or actual != self.marker['repo_id']:
+        options = {'guard': guard} if guard is not None else {}
+        actual = json.loads(self.restic(*VERIFY_COMMAND, **options))
+        if not isinstance(actual, dict) or self.marker is None or actual.get('id') != self.marker['repo_id']:
             raise RuntimeError('Unknown repository ID: remote decrypted config does not match registration')
+        if expected_chunker is not None and actual.get('chunker_polynomial') != expected_chunker:
+            raise RuntimeError('Remote repository chunker does not match staging repository')
         self.verified = True
         return self.marker
 

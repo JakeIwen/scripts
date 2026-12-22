@@ -27,6 +27,9 @@ from offsite_repository import no_core_dumps
 SERVE_ARGS = ('serve', 'restic', '--stdio', '--append-only')
 # A lingering server is recognised by its program path followed by these arguments.
 SERVE_PREFIX = SERVE_ARGS[:3]
+COPY_STATS_INTERVAL = 10
+COPY_STATS_ARGS = ('--stats', f'{COPY_STATS_INTERVAL}s', '--stats-one-line',
+                   '--stats-log-level', 'NOTICE', '--use-json-log')
 CHILD_SECONDS = 10
 REAP_SECONDS = 5
 AMBIENT_PREFIXES = ('RCLONE_', 'RESTIC_')
@@ -45,8 +48,9 @@ def restic_repository(transport):
     return 'rclone::smb:{}/{}'.format(transport['share'], transport['path'])
 
 
-def restic_options(rclone_path):
-    return ['-o', 'rclone.program=' + checked_program(rclone_path), '-o', 'rclone.args=' + ' '.join(SERVE_ARGS)]
+def restic_options(rclone_path, *, copy_stats=False):
+    args = (*SERVE_ARGS, *COPY_STATS_ARGS) if copy_stats else SERVE_ARGS
+    return ['-o', 'rclone.program=' + checked_program(rclone_path), '-o', 'rclone.args=' + ' '.join(args)]
 
 
 def minimal_environment():

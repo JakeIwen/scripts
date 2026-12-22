@@ -153,7 +153,8 @@ ROOTFS_PATH_BUDGETS_MIB=(
   /var/lib/van-telemetry:3584
   /var/lib/vanpi-monitor:1229
   # At most two frozen workers (one per offsite lane, including restic and rclone),
-  # plus schedule and progress records.
+  # plus schedule and progress records and four fixed tm-stage JSON files
+  # (each <=4 KiB). The encrypted staging repository lives on bigboi only.
   /var/lib/vanpi-offsite:256
   /var/log:1024
   /var/cache/apt:1024

@@ -40,6 +40,9 @@ def parser(cfg):
     restore.add_argument('--receipt', required=True)
     restore.add_argument('--path', required=True)
     restore.add_argument('--target', required=True, help='absolute path to a separate empty directory')
+    reset = sub.add_parser('tm-stage-reset', allow_abbrev=False,
+                           help='discard only the dedicated local staging snapshots and disable staging')
+    reset.add_argument('--confirm', required=True, help='exact private staging nonce; target must be paused')
     shared_folder(sub)
     sub.add_parser('schedule-ready', help='read-only automatic backup preflight')
     sub.add_parser('schedule-condition', help='systemd-only backup preflight and next-check stamp')
@@ -101,6 +104,12 @@ def repository(cfg, args, commands):
     return LocalRepository(cfg, commands, args.label)
 
 
+def retained_capture(repo, selected):
+    from backup_locks import TIME_MACHINE
+    from offsite_tm_state import pending_for
+    return TIME_MACHINE in selected and pending_for(repo.cfg, repo.label)
+
+
 def mutate(cfg, args, commands, policy):
     if args.command == 'configure-smb-run':
         # Config changes must not overlap a reader using the old registration.
@@ -114,6 +123,10 @@ def mutate(cfg, args, commands, policy):
             prepare(repository(cfg, args, commands), args.device, args.erase_confirm, args.priority)
             return 0
         commands.locks.hold_policy_locks(policy)
+        if args.command == 'tm-stage-reset':
+            from offsite_tm_state import reset
+            reset(cfg, commands, args.confirm)
+            return 0
         if args.command == 'init-remote':
             from offsite_remote_init import init_remote
             print(json.dumps(init_remote(cfg, commands, label=args.label, priority=args.priority, adopt=args.adopt),
@@ -126,10 +139,19 @@ def mutate(cfg, args, commands, policy):
                 from offsite_schedule import bind_manual
                 bind_manual(repo)
             if args.command == 'resume-run':
+                from offsite_control import checked_plan
+                # Validate retained state before unpausing. resume_backup rechecks
+                # this same revision under the control lock after remote verification.
+                pending = retained_capture(repo, checked_plan(cfg, repo.label, args.revision)['sources'])
                 selected = resume_backup(repo, args.revision)
+                if pending:
+                    print('Hold released; staged Time Machine continues at the next eligible scheduled check.')
+                    return 0
             else:
                 selected = list(dict.fromkeys(args.only or cfg.sources()))
                 if getattr(repo, 'remote', False):
+                    if retained_capture(repo, selected):
+                        raise RuntimeError('Time Machine has a staged transfer; use scheduled Run Now instead')
                     admit_backup(repo, selected)
             return Backup(repo, selected).run()
         elif args.command == 'check':

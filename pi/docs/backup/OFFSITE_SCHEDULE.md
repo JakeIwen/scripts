@@ -6,7 +6,7 @@ last **scheduled** success. A source needs a completed backup and a verified
 encrypted receipt to advance. A manual command, a locally seeded snapshot,
 `systemctl` success, or a partial upload does not advance the schedule.
 
-The timer does not initialize repositories, prune, unlock, repair indexes,
+The timer does not initialize remote repositories, prune them, unlock, repair indexes,
 change iCloud settings or restart Tailscale. The existing [on-demand commands](OFFSITE.md)
 remain available. The consumer registry's on-demand description predates the
 optional timer; the timer uses the same `pi.offsite_backup` consumer, never an
@@ -37,7 +37,8 @@ registered remote schedule. They do not control a local seed or a restore.
   backoff of 30 minutes to four hours instead.
 - **Resume schedule** or **Cancel request** returns the source to normal timing.
   Neither clears the target-wide hold. Target Resume cannot launch a selection
-  that contains a held source. It runs the last plan, not the scheduler.
+  that contains a held source. Ordinarily it runs the last plan, not the scheduler;
+  a pending staged Time Machine capture is an exception described below.
 
 The schedule has one bounded, private `schedule-controls.json` in the offsite
 state directory, not a growing queue. It holds four records and their shared
@@ -165,7 +166,8 @@ has not been verified.
 
 A non-retryable refusal or exhausted retries stop the transfer and release
 resources; the next eligible tick starts from a new code snapshot and rechecks
-everything. A Tailscale control connection may take 15–17 minutes to
+everything. A sealed staged Time Machine capture is retained for that retry;
+it does not need a new live-image capture. A Tailscale control connection may take 15–17 minutes to
 recover. The job does not reset unrelated connections to speed this up.
 
 A crash retains the backoff recorded when the attempt began. Faults back off
@@ -224,10 +226,11 @@ watchdog alerts apply; see
 A scheduled transfer stops after an hour without increasing processed bytes
 or files. The service has a 48-hour outer limit. Time Machine has tighter
 limits: the Mac must release its image naturally. The Pi never forces a detach
-or disables the Mac's hourly backups. Once capture starts, the existing Samba
-gate keeps the share unavailable during the copy. Capture reserves the week
-in case the worker crashes without recording an outcome. A verified success
-keeps the weekly cadence; a recorded early stop releases the reservation and
+or disables the Mac's hourly backups. For the direct path, the Samba gate
+keeps the share unavailable throughout the copy and capture reserves the week
+in case the worker crashes without recording an outcome. For the staged path,
+the gate is held only for the local capture; a two-hour crash floor replaces
+the weekly reservation and is cleared after sealing. A recorded early stop
 uses the one-minute network or ignition floor, or the ordinary fault backoff.
 An attempt that reaches the 18-hour deadline waits at least two hours so the
 Mac can run its own hourly backups. Only deadlines without increasing processed bytes or files count
@@ -236,6 +239,81 @@ operator resets the count; a verified Time Machine success also clears it.
 If handles never close, this source cannot start.
 After an unclean shutdown, follow [the gate recovery procedure](OFFSITE.md)
 before attempting another capture. Never delete a gate just because it is old.
+
+## Staged Time Machine capture
+
+Staging is a separate opt-in for the registered scheduled SMB target, including
+Run Now. Manual one-shots and local seeds retain their direct path. Initial
+admission still requires the normal locks, ignition, network policy and verified
+remote identity; the remote is checked again before copying. Local maintenance
+runs before quiescing the image. The worker captures a verified, quiesced image
+into a private local restic repository on `bigboi`, seals it, releases the Samba
+gate and source disk, then copies that exact snapshot to the NAS. A verified
+remote snapshot and read-back receipt are required for success. A retry after
+sealing uses that same capture; an interrupted unsealed capture must be made
+again. Copy retries reuse indexed data, not a byte offset, and may resend data.
+The retained successful local snapshot is the next capture's parent.
+
+Capture, copy and receipt are separate phases. Copy's initial and per-attempt
+missing-byte estimates may be unavailable or rounded; transfer bytes measure
+transport activity, not verified delivery. Processed logical bytes are not NAS
+bytes added. The 18-hour attempt limit, two-hour deadline gap and one-hour
+no-progress rule still apply. After verified receipt, weekly due age is measured
+from the capture start, not receipt time; a delayed receipt can leave another
+capture due at the next normal tick. Receipt and history retain completion time.
+Run Now is satisfied by the pending capture's new receipt, not a second capture.
+
+The image inventory is limited to 900 GiB; the local store is limited to
+980 GiB, with 200 GiB free reserved and additional safety and repack headroom.
+Space is checked before and during capture. A proven numeric capacity refusal
+in unsealed preparation or capture ends the attempt with ordinary fault backoff
+and records a persistent capacity warning. After that, eligible scheduled work
+uses the direct path until an explicitly approved reset; it must hold the live
+image gate for the transfer again. Missing or unsafe disks, I/O failures, policy
+refusals and corrupt state do not authorize fallback, and a sealed pending
+capture is never bypassed. The watchdog repeats the capacity warning weekly.
+
+A pending staged capture blocks an entire direct remote manual selection that
+includes Time Machine for that label. Check the scheduled stage before using
+`offsite_tm_refresh.zsh --remote`, which detaches the Mac first. Target Resume
+still verifies and clears its hold, but a matching pending staged capture is
+left to the next eligible scheduled check rather than launching a direct pass.
+Other manual selections and Resume without a pending stage retain their normal
+behavior.
+
+### Staging opt-in and recovery
+
+After the guarded provider and dashboard releases are installed, use the same
+root operator Python session and `cfg` described in [Opt in](#opt-in-disable-or-reset)
+to call `offsite_schedule.enable_tm_stage(cfg)` against the enabled registered
+schedule. It only sets the bound flag; a direct worker already running may
+finish normally. It does not itself start or convert a capture.
+
+Initialization fails closed if interrupted before the local repository identity
+is durably recorded: a nonempty unidentified repository or an unmarked stage
+is not adopted or automatically deleted. Mismatched, malformed or resetting
+state also refuses automatic use. Preserve it and investigate; do not rename,
+remove or adopt files to force a retry.
+
+Reset discards the local staged payload and pending capture, not NAS backups,
+receipts, the schedule ledger or iCloud data. It requires an explicit operator
+decision and approval. Stop automatic starts, pause the original target (or
+disable the schedule), quiesce workers and verify both job locks are idle.
+Read the current store nonce from the root-private `tm-stage.json`; do not use
+a stale or guessed value. The guarded command is
+`offsite_backup.sh tm-stage-reset --confirm <store nonce>` as root, through the
+normal launcher. It checks the nonce, parking, locks, original binding and exact
+mounted store, journals reset, and prunes only the verified local repository.
+An interrupted reset remains fail-closed; wrong identity or corrupt state needs
+investigation, not manual deletion. Reset clears the opt-in and capacity flag;
+re-enable staging deliberately after resolving capacity and verifying the same
+binding. For a changed target, keep the schedule paused and arrange a reviewed
+move of the verified empty stage aside before enabling against the new target.
+
+Before downgrading, pause and quiesce, decide explicitly whether a pending
+capture may be discarded, and perform the approved reset on the current guarded
+release before installing the predecessor. Older code cannot understand a
+retained stage. Never reset or downgrade merely to bypass an unsafe state.
 
 ## Check the result
 
@@ -263,7 +341,8 @@ grouped; persisting problems get weekly reminders. Normal skips and recorded
 interruptions do not trigger per-tick alarms.
 
 Use [manual pause and resume](OFFSITE.md#manual-remote-pause-and-resume) for a
-hold across ticks. Resume is an explicit fresh worker, not a timer restart.
+hold across ticks. Resume ordinarily starts a fresh worker, not a timer restart;
+a pending staged capture instead waits for the next eligible scheduled check.
 To stop automatic starts and then stop a running automatic attempt gracefully:
 
 ```sh
@@ -308,7 +387,9 @@ in memory, not command arguments, transcripts or shell history:
   only the exhausted deadline count. Use it after resolving the cause. It
   does not clear a hold or change the retry floor.
 
-These operations require both offsite job locks to be idle. Do not race an installer.
+Schedule enable, disable and deadline reset require both offsite job locks to be
+idle; the staging enable above is flag-only and may coexist with a running direct
+worker. Do not race an installer.
 After opt-in, or after a reset with the opt-in still enabled, run
 `sudo systemctl enable --now vanpi-offsite-auto.timer`. Check the next trigger
 and the service journal, not just the enable symlink. `offsite_backup.sh

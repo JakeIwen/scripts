@@ -1876,6 +1876,15 @@ The active design is represented by:
   `offsite_schedule.py` for readiness and one fresh attempt, never automatic
   resume of a held plan. `offsite_schedule_state.py` owns the private opt-in
   and per-repository progress, with `schedule-network.json` bounding sticky network retries.
+  Scheduled SMB Time Machine has a separate opt-in (`enable_tm_stage` in
+  `offsite_schedule.py`). `offsite_tm_state.py` owns the private checkpoint,
+  capture-age credit and guarded `offsite_backup.sh tm-stage-reset` operation.
+  `offsite_tm_store.py` pins the private encrypted repository on bigboi;
+  `offsite_tm_maintenance.py` verifies its contents, space and local retention.
+  `offsite_tm_stage.py` seals a coherent capture and releases the source before
+  `offsite_tm_copy.py` copies it and verifies its NAS receipt. Only a measured
+  unsealed capacity refusal permits sticky direct fallback; never bypass or
+  discard pending work. See OFFSITE_SCHEDULE.md before reset or downgrade.
   `offsite_ready.sh` uses `/run/vanpi-offsite/next-check` to skip unnecessary Python preflights.
   `offsite_unlimited.py` requires scheduled uplinks to be freshly verified against
   the live metered SSID list or proven unable to carry traffic; it always denies

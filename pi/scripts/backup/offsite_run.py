@@ -5,7 +5,7 @@ import os
 import re
 import time
 
-from backup_locks import LockBusy, LockClass
+from backup_locks import LockBusy, LockClass, TIME_MACHINE
 from offsite_config import BORG_REPOSITORY_LOCK, BORG_SOURCE, HOST, INCOMPLETE_TAG, Result, SCHEMA
 from offsite_config import StatusRecord, TargetKind
 from offsite_dashboard import rate_sampler, record_outcome
@@ -16,6 +16,19 @@ from offsite_samba import quiesced
 # restic's verbose_status actions for an item it has finished; scan_finished and
 # unknown actions are not items.
 FINISHED_ITEM_ACTIONS = ('new', 'modified', 'unchanged')
+
+
+def backup_arguments(name, source, *, verbose):
+    args = ['backup', '--json', '--host', HOST, '--tag', name, '--tag', INCOMPLETE_TAG,
+            '--one-file-system', '--compression', source.compression]
+    if verbose:
+        # The legacy reader needs finished-item lines for its packed bytes counter.
+        args.insert(2, '--verbose=2')
+    for exclude in source.excludes:
+        args.extend(('--exclude', exclude))
+    if source.ignore_inode:
+        args.append('--ignore-inode')
+    return args
 
 
 class Deferred(Exception):
@@ -80,7 +93,7 @@ class Backup:
             if self.sampler is not None:
                 self.sampler.observe(self.cfg.state, done)
             self.save()
-        elif kind == 'verbose_status':
+        elif kind == 'verbose_status' and 'tm_stage' not in self.state:
             self.count_finished_item(event)
         elif kind == 'error':
             # Only whether restic reported one matters; the reader keeps its category.
@@ -122,10 +135,15 @@ class Backup:
         waits only briefly for the target, and an unmount can stall.
         """
         self.summary, self.errors = None, 0
-        self.sampler = rate_sampler(self.cfg, name)
+        staged = name == TIME_MACHINE and getattr(self.schedule_guard, 'staged', False)
+        self.sampler = None if staged else rate_sampler(self.cfg, name)
+        self.state.pop('tm_stage', None)
         self.state.update(source=name, bytes_done=0, bytes_total=None, percent=None, rate=None, eta=None,
                           packed_bytes_finished_items=None)
         self.save()
+        if staged:
+            from offsite_tm_stage import staged_snapshot
+            return staged_snapshot(self, source)
         mounted, stopping = [], False
         try:
             # A stop that arrived since the last phase (during its release, say) takes no new lock.
@@ -183,17 +201,11 @@ class Backup:
             actual = self.commands.run('findmnt', '-rn', '-T', path, '-o', 'SOURCE').strip()
             if actual != self.repo.exact_mount(source.label):
                 raise RuntimeError(f'Source is on an unexpected nested filesystem: {path}')
-        # --verbose=2 adds restic's per-item verbose_status lines (count_finished_item).
         # The reader never retains JSON messages, so their paths stay out of failure text.
-        args = ['backup', '--json', '--verbose=2', '--host', HOST, '--tag', name, '--tag', INCOMPLETE_TAG,
-                '--one-file-system', '--compression', source.compression]
-        for exclude in source.excludes:
-            args.extend(('--exclude', exclude))
-        if source.ignore_inode:
-            args.append('--ignore-inode')
-        if name == 'time-machine' and self.schedule_guard is not None:
+        args = backup_arguments(name, source, verbose=True)
+        if name == TIME_MACHINE and self.schedule_guard is not None:
             self.schedule_guard.reserve_capture(self.commands, source.paths[0])
-        context = quiesced(self.repo, source.paths[0]) if name == 'time-machine' else nullcontext(None)
+        context = quiesced(self.repo, source.paths[0]) if name == TIME_MACHINE else nullcontext(None)
         with context as source_guard:
             def guard():
                 self.repo.exact_mount()

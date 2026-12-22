@@ -87,7 +87,7 @@ still independently asserts its job hold before planning or deleting objects.
 | Mac cloud | `time_machine_icloud.sh --run` | shared | `time-machine` | `mbp2tbkup` whole run | capture gate (unchanged Samba drain handshake) | upload + download, whole run |
 | Mac staging GC | `time_machine_icloud.sh --staging-gc-*` | shared | `time-machine` | `mbp2tbkup` | none | no |
 | Hotspare clone | `clone_now.sh` | shared | `clone` | none (cards use the existing per-device `lock_disk`) | none | no |
-| Remote offsite backup (manual, scheduled, resumed) | `offsite_backup.sh` | shared during copy | `offsite` | each source during its phase | `borg-repo` for Borg; Samba gate for Time Machine | upload |
+| Remote offsite backup (manual, scheduled, resumed) | `offsite_backup.sh` | shared during copy | `offsite` | each source during its phase; staged Time Machine also holds `bigboi` through copy | `borg-repo` for Borg; Samba gate for Time Machine capture (whole direct pass, local capture only when staged) | upload |
 | Remote receipts / restore-test | `offsite_backup.sh` | shared during copy | `offsite-read` | restore destination disk, if managed | empty, isolated restore destination | download |
 | Offsite maintenance | `offsite_backup.sh` | shared during copy | `offsite` plus `offsite-read` without a second PID | local target and sources as applicable | same source protections as remote backup | download for remote check; upload by policy for local backup/check and init-remote; none for configure-smb-run |
 | Offsite prepare-disk | `offsite_backup.sh prepare-disk` | exclusive, whole command | both offsite jobs, exclusive without a PID record (via `acquire_job_lock`) | all (implied) | all (implied) | no |

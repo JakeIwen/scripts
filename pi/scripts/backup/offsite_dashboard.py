@@ -23,7 +23,8 @@ def status(cfg):
     return read_record(path) if path.exists() or path.is_symlink() else {'result': Result.NOT_RUN}
 
 
-def validate_entry(entry, *, successful=False):
+def validate_entry(entry, *, source=None, successful=False):
+    from backup_locks import TIME_MACHINE
     if (not isinstance(entry, dict) or entry.get('result') not in
             ((Result.OK,) if successful else (Result.OK, Result.FAILED, Result.INTERRUPTED)) or
             entry.get('target_kind') not in (TargetKind.LOCAL, TargetKind.REMOTE)):
@@ -34,6 +35,10 @@ def validate_entry(entry, *, successful=False):
         value = entry.get(field)
         if type(value) not in (int, float) or not 0 <= value < float('inf'):
             raise ValueError('Invalid offsite history timestamp or duration')
+    if 'captured_at' in entry and (source != TIME_MACHINE or entry['target_kind'] != TargetKind.REMOTE
+            or entry['result'] != Result.OK or type(entry['captured_at']) is not int
+            or not 0 < entry['captured_at'] <= entry['finished']):
+        raise ValueError('Invalid Time Machine capture date in offsite history')
     for field in ('cause', 'snapshot', 'receipt'):
         if field in entry and not isinstance(entry[field], str):
             raise ValueError('Invalid offsite history text field')
@@ -54,9 +59,9 @@ def history(cfg) -> HistoryRecord:
         for source, row in sources.items():
             if source not in cfg.sources() or not isinstance(row, dict) or not {'latest', 'last_ok'} <= row.keys():
                 raise ValueError('Invalid offsite source history')
-            validate_entry(row['latest'])
+            validate_entry(row['latest'], source=source)
             if row['last_ok'] is not None:
-                validate_entry(row['last_ok'], successful=True)
+                validate_entry(row['last_ok'], source=source, successful=True)
     return value
 
 
@@ -65,7 +70,7 @@ def record_outcome(cfg, label, source, outcome, target_kind):
     # unreadable/malformed history rather than erase another drive's recovery point.
     value = history(cfg)
     entry: HistoryEntry = {**outcome, 'finished': time.time(), 'target_kind': target_kind}
-    validate_entry(entry)
+    validate_entry(entry, source=source)
     sources = value.setdefault(label, {})
     previous = sources.get(source, {}).get('last_ok')
     sources[source] = {'latest': entry, 'last_ok': entry if outcome['result'] == Result.OK else previous}

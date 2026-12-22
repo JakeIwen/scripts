@@ -2,57 +2,87 @@
 import json
 import re
 import time
+from math import isfinite
 from pathlib import Path
 
-from backup_locks import DISK_LABELS, LockClass
+from backup_locks import DISK_LABELS, LockClass, TIME_MACHINE
 from offsite_config import (CompletionReceipt, HOST, INCOMPLETE_TAG, RECEIPT_FILE, RECEIPT_TAG,
                             REPO_ID_PATTERN, REPO_PATH, SCHEMA)
 from offsite_repository import durable_json, persisted_cause, private_directory
 
 
-def full_snapshot(repo, snapshot):
-    rows = json.loads(repo.restic('snapshots', '--json', snapshot))
-    if not isinstance(rows, list) or len(rows) != 1 or not re.fullmatch(REPO_ID_PATTERN, rows[0].get('id', '')):
+def full_snapshot(repo, snapshot, *, guard=None):
+    options = {'guard': guard} if guard is not None else {}
+    rows = json.loads(repo.restic('snapshots', '--json', snapshot, **options))
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RuntimeError('Cannot resolve exact snapshot identity')
+    actual = rows[0].get('id')
+    if (not isinstance(actual, str) or not re.fullmatch(REPO_ID_PATTERN, actual)
+            or (re.fullmatch(r'[0-9a-f]{8,64}', snapshot) and not actual.startswith(snapshot))):
         raise RuntimeError('Cannot resolve exact snapshot identity')
     return rows[0]
 
 
-def complete(repo, source, snapshot, summary):
-    row = full_snapshot(repo, snapshot)
-    if row.get('hostname') != HOST or not {source, INCOMPLETE_TAG} <= set(row.get('tags', [])):
+def _check_capture_time(record):
+    if 'captured_at' not in record:
+        return
+    captured, completed = record['captured_at'], record['completed']
+    if (record['source'] != TIME_MACHINE or type(captured) is not int or not 0 < captured <= completed
+            or (type(completed) is float and not isfinite(completed))):
+        raise ValueError('Invalid Time Machine capture timestamp in completion receipt')
+
+
+def _has_tags(row, *required):
+    tags = row.get('tags')
+    return row.get('hostname') == HOST and isinstance(tags, list) and all(tag in tags for tag in required)
+
+
+def complete(repo, source, snapshot, summary, *, captured_at=None, guard=None):
+    options = {'guard': guard} if guard is not None else {}
+    row = full_snapshot(repo, snapshot, **options)
+    if not _has_tags(row, source, INCOMPLETE_TAG):
         raise RuntimeError('Unexpected source snapshot metadata')
     receipt: CompletionReceipt = {'schema': SCHEMA, 'repo_id': repo.marker['repo_id'], 'source': source,
                'snapshot': row['id'], 'completed': time.time(),
                'logical_bytes_processed': summary.get('total_bytes_processed'),
                'newly_added_packed_bytes': summary.get('data_added_packed')}
+    if captured_at is not None:
+        receipt['captured_at'] = captured_at
+        _check_capture_time(receipt)
     text = repo.restic('backup', '--json', '--host', HOST, '--tag', RECEIPT_TAG,
                        '--stdin', '--stdin-filename', RECEIPT_FILE,
-                       input_text=json.dumps(receipt), timeout=None)
+                       input_text=json.dumps(receipt), timeout=None, **options)
     summaries = [value for value in map(json.loads, text.splitlines())
-                 if value.get('message_type') == 'summary']
+                 if isinstance(value, dict) and value.get('message_type') == 'summary']
     if len(summaries) != 1:
         raise RuntimeError('Completion receipt did not finish')
-    saved = full_snapshot(repo, summaries[0].get('snapshot_id', ''))
-    actual = read_receipt(repo, saved['id'])
+    snapshot_id = summaries[0].get('snapshot_id')
+    if not isinstance(snapshot_id, str) or not re.fullmatch(r'[0-9a-f]{8,64}', snapshot_id):
+        raise RuntimeError('Completion receipt did not identify its snapshot')
+    saved = full_snapshot(repo, snapshot_id, **options)
+    actual = read_receipt(repo, saved['id'], **options)
     if actual != receipt:
         raise RuntimeError('Completion receipt readback differs')
     return {'snapshot': row['id'], 'receipt': saved['id']}
 
 
-def read_receipt(repo, receipt_id):
+def read_receipt(repo, receipt_id, *, guard=None):
+    options = {'guard': guard} if guard is not None else {}
     if not re.fullmatch(REPO_ID_PATTERN, receipt_id):
         raise ValueError('Receipt must be a full snapshot ID')
-    row = full_snapshot(repo, receipt_id)
-    if row.get('hostname') != HOST or RECEIPT_TAG not in row.get('tags', []):
+    row = full_snapshot(repo, receipt_id, **options)
+    if not _has_tags(row, RECEIPT_TAG):
         raise ValueError('Not an offsite completion receipt')
-    record = json.loads(repo.restic('dump', receipt_id, '/' + RECEIPT_FILE, timeout=None))
+    record = json.loads(repo.restic('dump', receipt_id, '/' + RECEIPT_FILE, timeout=None, **options))
     if (not isinstance(record, dict) or type(record.get('schema')) is not int or record['schema'] != SCHEMA
-            or record.get('repo_id') != repo.marker['repo_id'] or record.get('source') not in repo.cfg.sources()
-            or not re.fullmatch(REPO_ID_PATTERN, str(record.get('snapshot', '')))
+            or record.get('repo_id') != repo.marker['repo_id'] or not isinstance(record.get('source'), str)
+            or record['source'] not in repo.cfg.sources() or not isinstance(record.get('snapshot'), str)
+            or not re.fullmatch(REPO_ID_PATTERN, record['snapshot'])
             or type(record.get('completed')) not in (int, float)):
         raise ValueError('Invalid completion receipt')
-    source = full_snapshot(repo, record['snapshot'])
-    if source.get('hostname') != HOST or not {record['source'], INCOMPLETE_TAG} <= set(source.get('tags', [])):
+    _check_capture_time(record)
+    source = full_snapshot(repo, record['snapshot'], **options)
+    if not _has_tags(source, record['source'], INCOMPLETE_TAG):
         raise ValueError('Receipt references an unexpected source snapshot')
     return record
 
@@ -102,7 +132,9 @@ def restore_destination(cfg, target):
     # Shared disk locks prevent unmount, not a concurrent backup of our own output.
     if not target.is_absolute() or not target.is_dir() or target.resolve(strict=True) != target:
         raise ValueError('Restore test needs a separate empty real directory')
-    protected = [cfg.state, *(cfg.mount_root / label / REPO_PATH for label in DISK_LABELS)]
+    from offsite_tm_state import STAGE_DIR, STAGE_LABEL
+    protected = [cfg.state, cfg.mount_root / STAGE_LABEL / STAGE_DIR,
+                 *(cfg.mount_root / label / REPO_PATH for label in DISK_LABELS)]
     for source in cfg.sources().values():
         protected.extend(source.paths)
     if any(target.is_relative_to(path) or path.is_relative_to(target) for path in protected):

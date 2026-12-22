@@ -11,7 +11,8 @@ from offsite_config import Config, SCHEMA
 from offsite_control import load_intent, read_control
 from offsite_repository import durable_json, private_directory
 from offsite_schedule_state import INDEFINITE, BACKOFF, ORDER, TICK, TM_LIMIT, WEEK, Reason, active_hold
-from offsite_schedule_state import load_progress, load_schedule
+from offsite_schedule_state import load_progress, load_schedule, private_record
+from offsite_tm_state import CAPACITY_ALERT, capacity_warning
 from protected_json import MISSING, read_protected_json
 
 UNIT = 'vanpi-offsite-auto'
@@ -122,8 +123,8 @@ def source_problems(schedule, progress, now, *, paused, intent=None):
         elif hold is None and not paused:
             message = f'Offsite {name} is overdue: no verified scheduled backup in more than 8 days.'
             if name == TIME_MACHINE:
-                message += (f' The backup image must close naturally; a started attempt reserves this source for '
-                            f'{WEEK // 86400} days.')
+                message += (' For a new capture the image must close naturally. A saved capture can upload '
+                            'while the Mac is using the image. Freshness follows the capture date.')
                 if row['retry_at'] > now and row['tm_deadlines'] < TM_LIMIT:
                     hours = (row['retry_at'] - now + 3599) // 3600
                     message += f' The current reservation has about {hours} hour(s) left.'
@@ -190,12 +191,32 @@ def alert(cfg, problems, notify, now):
         durable_json(path, {'schema': SCHEMA, 'keys': sorted(keys), 'sent_at': sent_at})
 
 
+def check_capacity(cfg, notify, now):
+    # The legacy watchdog rejects unknown alert keys; preserve rollback compatibility.
+    schedule = load_schedule(cfg)
+    if not schedule or not schedule['enabled'] or not capacity_warning(cfg, schedule):
+        return
+    message = ('Time Machine staging ran short of space on bigboi. Direct NAS backup remains enabled; '
+               'it can restart checking after a drive. Review free space and reset staging before re-enabling it.')
+    print('  offsite: ' + message)
+    with alert_directory(cfg) as locked:
+        if not locked:
+            return
+        sent = private_record(cfg, CAPACITY_ALERT, max_bytes=128)
+        if type(sent) is int and 0 <= now - sent < WEEK:
+            return
+        notify(message)
+        durable_json(cfg.state / CAPACITY_ALERT, now)
+
+
 def check(cfg, notify, *, now, unit_properties=systemd_properties):
     problems, participate = inspect(cfg, now, unit_properties)
     for message in problems.values():
         print(f'  offsite: {message}')
     if participate:
         alert(cfg, problems, notify, now)
+        if 'schedule-invalid' not in problems:
+            check_capacity(cfg, notify, now)
 
 
 def main(notifier):

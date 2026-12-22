@@ -85,7 +85,7 @@ case "${1:-}" in
     unset OFFSITE_CODE_ROOT
     export VANPI_BACKUP_LOCK_DIR="$BACKUP_LOCK_DIR"
     ;;
-  backup|check|receipts|restore-test|resume-run|init-remote|configure-smb-run|scheduled)
+  backup|check|receipts|restore-test|resume-run|init-remote|configure-smb-run|scheduled|tm-stage-reset)
     require_root
     case "$command_name" in
       receipts|restore-test) offsite_job_kind=offsite-read ;;

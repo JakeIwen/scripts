@@ -152,7 +152,8 @@ FROZEN_IMPLEMENTATION = (
     'backup/offsite_repository.py',
     'backup/offsite_run.py', 'backup/offsite_samba.py', 'backup/offsite_schedule.py',
     'backup/offsite_schedule_state.py', 'backup/offsite_smb.py', 'backup/offsite_snapshot.py',
-    'backup/offsite_unlimited.py',
+    'backup/offsite_tm_state.py', 'backup/offsite_tm_store.py', 'backup/offsite_tm_stage.py',
+    'backup/offsite_tm_copy.py', 'backup/offsite_tm_maintenance.py', 'backup/offsite_unlimited.py',
     'backup/protected_json.py', 'backup/stale_mount_recovery.sh', 'backup/time_machine_store.py',
     'backup/upload_speed_log.py', 'connectivity_status.py', 'disk_policy.sh', 'fix_hfs_fs.sh',
     'mount_disks.sh', 'ntfy_send.sh', 'samba_share_control.sh',
@@ -263,7 +264,25 @@ class RepositoryRecords(TypedDict):
     repos: dict[str, MarkerRecord]
 
 
-class SourceOutcome(TypedDict, total=False):
+class TmPhase(str, Enum):
+    CAPTURE = 'capture'
+    COPY = 'copy'
+    RECEIPT = 'receipt'
+
+
+class TmStageStatus(TypedDict):
+    phase: TmPhase
+    captured_at: int | None
+    initial_missing_bytes: int | None
+    attempt_missing_bytes: int | None
+    transfer_bytes: int | None
+
+
+class CaptureTime(TypedDict, total=False):
+    captured_at: int
+
+
+class SourceOutcome(CaptureTime, total=False):
     result: Result
     cause: str
     snapshot: str
@@ -289,7 +308,7 @@ class SourceHistory(TypedDict):
 HistoryRecord = dict[str, dict[str, SourceHistory]]
 
 
-class CompletionReceipt(TypedDict):
+class CompletionReceipt(CaptureTime):
     schema: int
     repo_id: str
     source: str
@@ -322,6 +341,7 @@ class SmbTransportConfig(TypedDict):
 
 
 class StatusRecord(TypedDict, total=False):
+    tm_stage: TmStageStatus
     schema: int
     pid: int
     label: str

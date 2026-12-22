@@ -47,6 +47,7 @@ _UPLOAD = OperationPolicy(JOB_KIND, (locks.CLOUD_SLOT,))
 _READER = OperationPolicy(locks.OFFSITE_READ, (locks.DOWNLOAD_SLOT,))
 OPERATIONS = {
     ('prepare-disk', False): OperationPolicy(None, exclude_local_jobs=False),
+    ('tm-stage-reset', False): OperationPolicy(JOB_KIND, exclude_reader=True),
     ('backup', False): _LOCAL_EXCLUSIVE,
     ('backup', True): _UPLOAD,
     ('resume-run', True): _UPLOAD,

@@ -19,10 +19,11 @@ from offsite_control import check_schedule_identity, load_intent, registered_sch
 from offsite_remote import ADMISSION_REFUSAL, RemoteRepository, transport_config
 from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json
 from offsite_run import Backup
+import offsite_tm_state as staging
 from time_machine_store import atomic_json
 from offsite_samba import PAUSE_MESSAGE, handle_state
 from offsite_unlimited import ProbeReason
-from offsite_schedule_state import SCHEDULE, TICK, WEEK, Reason, begin, due_sources, finish
+from offsite_schedule_state import SCHEDULE, TICK, WEEK, TM_DEADLINE_GAP, Reason, begin, due_sources, finish
 from offsite_schedule_state import NETWORK_RETRY, latest_source, load_network, load_progress, load_schedule, private_record
 from offsite_schedule_state import save_network, save_progress, valid_id, validate_schedule
 
@@ -112,12 +113,16 @@ def handles_busy(commands, source):
     return False
 
 
-def choose_source(commands, candidates):
+def choose_source(commands, candidates, tm_mode=staging.Mode.DIRECT):
     for name in candidates:
         source = commands.cfg.sources()[name]
         if name == BORG_SOURCE and borg_window():
             continue
         try:
+            if name == TIME_MACHINE and tm_mode != staging.Mode.DIRECT:
+                with held(LockClass.DISK, staging.STAGE_LABEL, exclusive=False):
+                    if tm_mode == staging.Mode.RESUME:
+                        return name
             with held(LockClass.DISK, source.label, exclusive=False):
                 if name == BORG_SOURCE:
                     with held(LockClass.DATA, BORG_REPOSITORY_LOCK):
@@ -177,6 +182,20 @@ def skip(reason, advisory, managed, *, next_at=0):
     return os.EX_TEMPFAIL if advisory else 0
 
 
+def eligible_source(commands, candidates, schedule, progress):
+    mode = staging.Mode.DIRECT
+    if TIME_MACHINE in candidates:
+        try:
+            mode = staging.mode(commands.cfg, schedule, progress)
+        except STATE_ERRORS:
+            # Never bypass a broken checkpoint, nor block unrelated due sources behind it.
+            candidates = [name for name in candidates if name != TIME_MACHINE]
+            if not candidates:
+                raise
+            print('offsite: Time Machine checkpoint unavailable; considering other sources', file=sys.stderr)
+    return choose_source(commands, candidates, mode)
+
+
 def tick(cfg, locks=None, *, managed=False, policy=None):
     """The advisory owns no resources across probes; only the frozen worker writes the ledger."""
     if os.geteuid() != cfg.owner:
@@ -212,7 +231,7 @@ def tick(cfg, locks=None, *, managed=False, policy=None):
                     pass
             else:
                 locks.hold_policy_locks(policy)
-            name = choose_source(commands, candidates)
+            name = eligible_source(commands, candidates, schedule, progress)
             if name is None:
                 return skip('source busy, Time Machine image open or local Borg window', advisory, managed)
             repo = RemoteRepository(cfg, commands, schedule['label'])
@@ -241,13 +260,16 @@ def tick(cfg, locks=None, *, managed=False, policy=None):
 
 
 class Attempt:
-    def __init__(self, name, schedule, progress):
+    def __init__(self, name, schedule, progress, *, cfg=None):
+        self.cfg = cfg
         self.name, self.schedule, self.progress = name, schedule, progress
         self.prior_failures = progress['failures']
         self.previous_attempt = progress['sources'][name]['attempt']
         self.started = self.advanced = time.monotonic()
         self.maxima = {'bytes_done': 0, 'files_done': 0}
         self.reason = None
+        self.staged = False
+        self.copy_bytes = 0
 
     def stop_cause(self):
         if self.reason is None:
@@ -282,9 +304,23 @@ class Attempt:
         if busy:
             self.reason = Reason.HANDLES
             raise Interrupted('Time Machine image or drain in use')
-        self.progress['sources'][TIME_MACHINE]['retry_at'] = int(time.time()) + WEEK
+        # A crash before sealing should not take the Mac offline repeatedly or block a week.
+        floor = TM_DEADLINE_GAP if self.staged else WEEK
+        self.progress['sources'][TIME_MACHINE]['retry_at'] = int(time.time()) + floor
         save_progress(commands.cfg, self.schedule, self.progress)
         commands.allowed()
+
+    def sealed(self):
+        self.progress['sources'][TIME_MACHINE]['retry_at'] = 0
+        save_progress(self.cfg, self.schedule, self.progress)
+        self.advanced = time.monotonic()
+
+    def copy_progress(self, n):
+        if type(n) is not int or not 0 <= n < 2**63:
+            raise ValueError('Invalid copy activity counter')
+        if n > self.copy_bytes:
+            self.copy_bytes = n
+            self.advanced = time.monotonic()
 
     def outcome(self, backup, rc):
         result = backup.state['result']
@@ -307,7 +343,9 @@ class Attempt:
 
 
 def run_attempt(repo, name, schedule, progress, network):
-    attempt = Attempt(name, schedule, progress)
+    attempt = Attempt(name, schedule, progress, cfg=repo.cfg)
+    if name == TIME_MACHINE:
+        attempt.staged = staging.mode(repo.cfg, schedule, progress) != staging.Mode.DIRECT
     repo.commands.schedule_guard = attempt
     if progress['last_reason'] != Reason.NETWORK or (network is not None and latest_source(progress) != name):
         network = None
@@ -320,8 +358,10 @@ def run_attempt(repo, name, schedule, progress, network):
     if reason == Reason.OK and row['result'] != Result.OK:
         raise RuntimeError('Missing completed source')
     finish(progress, name, int(time.time()), Reason.PAUSE if reason == SOURCE_PAUSE else reason, row.get('receipt'),
-           prior_failures=attempt.prior_failures, made_progress=any(attempt.maxima.values()),
+           prior_failures=attempt.prior_failures, made_progress=bool(attempt.copy_bytes or any(attempt.maxima.values())),
            source_paused=reason == SOURCE_PAUSE)
+    if attempt.staged and reason == Reason.OK:
+        staging.credit_capture(repo.cfg, schedule, progress, row, int(time.time()))
     save_progress(repo.cfg, schedule, progress)
     save_network(repo.cfg, progress, name, attempt.previous_attempt, network)
     print(f"offsite: scheduled {name}: {progress['last_reason']}; next eligible tick at or after "
@@ -366,6 +406,29 @@ def enable(cfg, *, label, repo_id, ssid, receipt, source_sha256, restored_sha256
         load_progress(cfg, schedule)
         if existing != schedule:
             durable_json(cfg.state / SCHEDULE, schedule)
+
+
+def enable_tm_stage(cfg):
+    """Opt in once, without touching a running worker, the schedule or its ledger."""
+    if os.geteuid() != cfg.owner:
+        raise RuntimeError('Run offsite scheduling as root')
+    # This flag can only turn on. A direct worker already past mode selection
+    # finishes normally. Only a job-locked reset can turn the flag back off.
+    with control_lock(cfg):
+        schedule = load_schedule(cfg)
+        if not schedule or not schedule['enabled'] or not clock_synchronized():
+            raise ValueError('Time Machine staging needs an enabled schedule and synchronized clock')
+        registered_schedule_control(cfg, schedule)
+        load_intent(cfg, schedule)
+        if transport_config(cfg.state / REMOTE_CONFIG).get('kind') != TransportKind.SMB:
+            raise ValueError('Only a registered SMB target can stage Time Machine')
+        mode = staging.mode(cfg, schedule, load_progress(cfg, schedule))
+        previous = staging.load_stage(cfg)
+        if mode != staging.Mode.DIRECT or staging.capacity_warning(cfg, schedule) or (previous and (
+                previous.phase != staging.StagePhase.DISABLED or previous.label != schedule['label']
+                or previous.repo_id != schedule['repo_id'])):
+            raise ValueError('Time Machine staging already configured or retained for another target')
+        durable_json(cfg.state / staging.ENABLED, staging.binding(schedule))
 
 
 def disable(cfg):
