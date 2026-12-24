@@ -1,6 +1,6 @@
 # Network flight recorder
 
-[Pi documentation index](../../README.md) · [Verification report](NETWORK_FLIGHT_RECORDER_VERIFICATION.md)
+[Pi documentation index](../../README.md) · [Measurements](NETWORK_FLIGHT_RECORDER_VERIFICATION.md)
 
 The recorder turns the existing router, antenna and Pi observations into a
 durable incident timeline. Open **Network History** in the dashboard at
@@ -65,13 +65,6 @@ quoted ID below with that ID and choose an unused output filename:
 ssh pi@vanpi 'python3 /home/pi/scripts/network_flight_recorder.py export --incident INCIDENT_ID_FROM_REPORT --limit 500 --json' > /private/tmp/van-network-incident.json
 ```
 
-This observed antenna incident was verified during installation; the command
-is runnable while that incident remains within retention:
-
-```bash
-ssh pi@vanpi 'python3 /home/pi/scripts/network_flight_recorder.py export --incident 6e549b26183cdfab1308525b --limit 500 --json'
-```
-
 Exports contain schema version, clock semantics, source coverage, limitations,
 the incident, and observations from its interval plus 120 seconds on either
 side. Boundary evidence is prioritized when the 500-row cap is reached.
@@ -81,11 +74,10 @@ full-range counts do not depend on the displayed row limit.
 
 ## Evidence coverage
 
-This foundation map comes from the initial read-only live inspection on
-2026-09-30 UTC and comparison with the checkout. The legacy persistence paths
-in the table describe the pre-migration sources; active storage paths are
-documented below. Freshness is evaluated anew in every report. See the
-verification report for deployment status and remaining gaps.
+Inspected live on 2026-09-30 UTC. The OpenWrt syslog persistence path in the
+table is the frozen SD source; active storage paths are documented below.
+Freshness is evaluated anew in every report. See the
+[measurements](NETWORK_FLIGHT_RECORDER_VERIFICATION.md) for known gaps.
 
 | Source reused | Persistence and cadence | What it establishes; limits |
 | --- | --- | --- |
