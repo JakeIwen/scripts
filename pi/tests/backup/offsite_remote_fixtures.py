@@ -241,7 +241,9 @@ class RetryClock:
         return sizes
 
     def fake_clock(self, *, after_sleep=None, after_pause=None, paused=True):
-        clock = SimpleNamespace(now=time.monotonic(), wall_offset=0, sleeps=[], events=[])
+        # A fractional host uptime can lose a fraction of a second at a power-of-two
+        # boundary. Keep whole-second retry sleeps exact on young Linux VMs too.
+        clock = SimpleNamespace(now=float(int(time.monotonic())), wall_offset=0, sleeps=[], events=[])
 
         def sleep(seconds):
             self.assertGreater(seconds, 0)
