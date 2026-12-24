@@ -20,6 +20,7 @@ from offsite_repository import CommandFailed, CommandTimedOut, Interrupted, Loca
 from offsite_repository import _write_diagnostics, no_core_dumps, password, records, redacted
 import offsite_smb
 import offsite_unlimited as strict
+from offsite_schedule_state import UploadWindow
 from protected_json import read_protected_json
 
 # The only restic commands a repository being registered (init-remote) may run.
@@ -64,12 +65,13 @@ PAUSED_RETRY_WINDOW = 240
 PAUSED_RETRY_SLICE = 1
 # Exact public reasons from the live metering CLI and shared evaluator. Other text,
 # including joined unsupported-evidence details, must stay out of diagnostics.
+COST_HOLD = 'held on a metered or unknown network'
 METERED_DENIAL_REASONS = {
     'stale uplink evidence': 'stale-evidence',
     'incomplete default-policy evidence': 'incomplete-default-policy',
     'selected uplink is not online': 'uplink-offline',
     'selected uplink identity is unknown': 'identity-unknown',
-    'held on a metered or unknown network': 'policy-hold',
+    COST_HOLD: 'policy-hold',
     'incomplete uplink evidence': 'incomplete-evidence',
     'incomplete uplink evidence or invalid metering policy': 'incomplete-evidence-or-invalid-policy',
     'router is unreachable': 'router-unreachable',
@@ -111,8 +113,22 @@ def tailscale_status_reason(status: object, address: str) -> Optional[str]:
     return None if peer_online else 'peer-offline'
 
 
-def metered_refusal(verdict, unlimited):
+def metered_refusal(verdict, unlimited, *, policy=None):
     allowed = verdict.get('allowed')
+    if policy and policy.paid and not policy.selected_paid:
+        # The controller evaluates selected routes only. A paid standby alone
+        # must not produce a cost hold or override any other refusal.
+        if allowed is True and verdict == {'allowed': True, 'reason': 'unmetered'}:
+            return None
+        if allowed is not False:
+            return 'metered:invalid-response'
+    if policy and policy.selected_paid:
+        # cloud_permits returns unknown evidence BEFORE evaluating cost. Require
+        # exactly its cost hold, never an approval or an unexpected positive vote.
+        if allowed is False and verdict == {'allowed': False, 'reason': COST_HOLD}:
+            return None
+        if allowed is not False or verdict.get('reason') == COST_HOLD:
+            return 'metered:invalid-response'
     reason = verdict.get('reason')
     if allowed is False:
         denial = METERED_DENIAL_REASONS.get(reason, 'denied') if isinstance(reason, str) else 'denied'
@@ -208,13 +224,28 @@ def antenna_command_failure(exc):
     return None
 
 
-def metered_list_unchanged(status, evidence, previous):
-    # Ping and route can span an edit; shared admission only checks selected links.
-    # Both reads validate mode, offsite overrides, and the gateway. Unrelated
-    # approval expiry can advance the policy revision without changing admission.
-    current = strict.check_policy(status, evidence)
-    strict.reject_metered(evidence, current, {})  # Standby WAN already proved unassociated.
-    return current == previous
+@dataclass(frozen=True)
+class UploadPolicy:
+    """One admission pass, never cached across probes or paused retries."""
+    metered: frozenset[str]
+    window: UploadWindow | None
+    paid: frozenset[str]
+    selected_paid: bool
+
+    @classmethod
+    def check(cls, evidence, metered, standby, window):
+        paid = strict.paid_starlink(evidence, metered) if window is not None else frozenset()
+        strict.reject_metered(evidence, metered, standby, paid=paid)
+        selected_paid = any(row['name'] in paid for row in evidence['router']['route_members'])
+        return cls(metered, window, paid, selected_paid)
+
+    def unchanged(self, status, evidence, read_window):
+        # Ping and route can span edits; compare the FULL list even on a paid pass.
+        current = strict.check_policy(status, evidence)
+        if self.paid and read_window() != self.window:
+            raise strict.ProbeRefused(strict.ProbeReason.METERED_UPLINK)
+        strict.reject_metered(evidence, current, {}, paid=self.paid)
+        return current == self.metered
 
 
 def report_strict_refusal(exc, diagnostics):
@@ -262,9 +293,9 @@ class RemoteRepository(LocalRepository):
         self.registering = registering
         self.marker = self.transport = self.auth = self.rclone_env = self.transport_kind = None
         self.options, self.secrets, self.verified = (), (), False
-        self.schedule = None
+        self.schedule = self.upload_window = None
 
-    def require_unlimited(self, schedule):
+    def require_unlimited(self, schedule, *, upload_window=None):
         """Pin this run, including manual resume, to its original private opt-in."""
         from offsite_schedule_state import validate_schedule
         expected = validate_schedule(schedule, time.time())
@@ -272,6 +303,7 @@ class RemoteRepository(LocalRepository):
                 or (self.schedule is not None and self.schedule != expected)):
             raise Interrupted('Invalid offsite schedule binding')
         self.schedule = expected.copy()
+        self.upload_window = upload_window  # Only scheduled workers and their readiness check opt in.
 
     def _schedule_matches(self):
         from offsite_schedule_state import load_schedule
@@ -412,6 +444,12 @@ class RemoteRepository(LocalRepository):
             return 'advisory:timeout'
         return reason
 
+    def _router_request(self):
+        if self.schedule is None:
+            return None, ()
+        window = self.upload_window() if self.upload_window else None
+        return window, (strict.WINDOW_ROUTER_FLAG if window is not None else strict.ROUTER_FLAG,)
+
     def _admission_refusal(self, stages, diagnostics, timeouts=ADMISSION_TIMEOUTS, *, require_fresh=False):
         # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
         stage, failure = 'transport', 'reread-failed'
@@ -434,17 +472,17 @@ class RemoteRepository(LocalRepository):
             # cached verdict, even when a previous guard succeeded seconds ago.
             started = time.monotonic()
             stage, failure = 'uplink', None
-            flags = (strict.ROUTER_FLAG,) if unlimited else ()
+            window, flags = self._router_request()
             raw = self._run_probe(stages, stage, timeouts, 'uplink', *flags)
             if unlimited:
-                evidence, metered, reason = self._strict_uplink(raw, started, stages, diagnostics, timeouts)
+                evidence, policy, reason = self._strict_uplink(raw, started, stages, diagnostics, timeouts, window)
                 if reason is not None:
                     return reason
                 raw = json.dumps(evidence)
             stage, failure = 'metered', None
             response = self._run_probe(stages, stage, timeouts, 'metered', 'admit', REMOTE_CONSUMER, input_text=raw)
             failure = 'invalid-response'
-            reason = metered_refusal(decode(response), unlimited)
+            reason = metered_refusal(decode(response), unlimited, policy=policy if unlimited else None)
             if reason:
                 return reason
             stage, failure = 'tailscale-status', None
@@ -472,7 +510,7 @@ class RemoteRepository(LocalRepository):
                 stage, failure = 'metered-status', None
                 response = self._run_probe(stages, stage, timeouts, 'metered', 'status', '--json')
                 failure = 'invalid-response'
-                if not metered_list_unchanged(decode(response), evidence, metered):
+                if not policy.unchanged(decode(response), evidence, self.upload_window):
                     return 'metered-status:changed'
                 stage, failure = 'schedule', 'reread-failed'
                 if not self._schedule_matches() or records(self.cfg)['repos'].get(self.label) != self.marker:
@@ -493,11 +531,11 @@ class RemoteRepository(LocalRepository):
                                'invalid-response')
             return f'{stage}:{failure}'
 
-    def _strict_uplink(self, raw, started, stages, diagnostics, timeouts):
+    def _strict_uplink(self, raw, started, stages, diagnostics, timeouts, window):
         stage, failure = 'uplink', 'invalid-response'
         try:
             evidence = strict.strict_json(raw)
-            names = strict.check_evidence(evidence)
+            names = strict.check_evidence(evidence, allow_online_wan=window is not None)
             stage, failure = 'uplink', 'stale-evidence'
             strict.check_fresh(evidence, started)
             strict.reject_starwan(evidence, names)
@@ -506,35 +544,45 @@ class RemoteRepository(LocalRepository):
             failure = 'invalid-response'
             metered = strict.check_policy(strict.strict_json(response), evidence)
             # A later probe can fail or age out; neither can undo a known denial.
-            strict.reject_metered(evidence, metered, {})
+            policy = UploadPolicy.check(evidence, metered, {}, window)
             standby = {}
             if evidence['offsite']['wan_up']:
                 stage, failure = 'uplink', 'stale-evidence'
                 strict.check_fresh(evidence, started)
                 stage, failure = 'antenna', None
                 selected = 'wan' in names
-                flag = strict.ANTENNA_MEMBER_FLAG if selected else strict.ANTENNA_FLAG
+                online_standby = strict.online_standby(evidence, names)
+                flag = strict.ANTENNA_MEMBER_FLAG if selected or online_standby else strict.ANTENNA_FLAG
                 try:
                     response = self._run_probe(stages, stage, timeouts, 'uplink', flag)
                 except (CommandFailed, CommandTimedOut) as exc:
                     failure = antenna_command_failure(exc)
                     if failure is not None and not selected:
                         strict.check_station_links(evidence, names)
+                    if online_standby:
+                        diagnostics.append('offsite: standby antenna probe failed')
+                        raise strict.standby_refusal() from None
                     raise
                 failure = 'invalid-response'
-                antenna = strict.strict_json(response)
-                if selected:
-                    strict.check_selected_antenna(antenna)
-                    evidence['ubnt'] = antenna
-                else:
-                    strict.check_standby_antenna(antenna)
-                    standby = antenna
-                strict.reject_metered(evidence, metered, standby)
+                try:
+                    antenna = strict.strict_json(response)
+                    if selected or online_standby:
+                        strict.check_selected_antenna(antenna)
+                        evidence['ubnt'] = antenna
+                    else:
+                        strict.check_standby_antenna(antenna)
+                        standby = antenna
+                except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                    if online_standby:
+                        diagnostics.append('offsite: invalid standby antenna proof')
+                        raise strict.standby_refusal() from None
+                    raise
+                policy = UploadPolicy.check(evidence, metered, standby, window)
             stage, failure = 'uplink', 'stale-evidence'
             strict.check_fresh(evidence, started)
-            if not strict.check_links(evidence, names, standby):
+            if not strict.check_links(evidence, names, standby, paid=policy.paid):
                 return None, None, 'antenna:exit'
-            return evidence, metered, None
+            return evidence, policy, None
         except Interrupted:
             raise
         except strict.ProbeRefused as exc:

@@ -1,4 +1,4 @@
-"""Positive evidence for every usable offsite uplink, never a metering override.
+"""Positive evidence for every usable offsite uplink, including paid upload windows.
 
 The dashboard parsers deliberately tolerate partial reports. Here a skipped row
 could be a second uplink. Parse the complete reports inside the frozen collector;
@@ -16,6 +16,7 @@ import time
 from offsite_config import REMOTE_CONSUMER
 
 ROUTER_FLAG = '--offsite-unlimited'
+WINDOW_ROUTER_FLAG = '--offsite-upload-window'
 ANTENNA_FLAG = '--offsite-unlimited-antenna'
 ANTENNA_MEMBER_FLAG = '--offsite-unlimited-antenna-member'
 MAX_AGE = 30  # Match the live metering evidence TTL; include subsequent guards too.
@@ -341,7 +342,17 @@ def station_radio(rows, link, mac_address):
         raise RadioRejected(field) from None
 
 
-def router_evidence(output, mac_address):
+def check_wan_role(up, tracker, members, *, allow_online_wan):
+    # An online standby is only a candidate: the worker must still prove the
+    # paid antenna identity. Never trust a degraded/partial route for this.
+    if not up or any(row['name'] == 'wan' for row in members) or tracker == 'offline':
+        return
+    with policy_check(PolicyCheck.WAN_NOT_TRACKED_OFFLINE):
+        require(allow_online_wan and tracker == 'online' and
+                math.isclose(math.fsum(row['percent'] for row in members), 100, rel_tol=0, abs_tol=1e-12))
+
+
+def router_evidence(output, mac_address, *, allow_online_wan=False):
     with policy_check(PolicyCheck.SECTIONS):
         require('�' not in output)
         lines = [line.strip(' \t') for line in output.split('\n') if line.strip(' \t')]
@@ -380,10 +391,7 @@ def router_evidence(output, mac_address):
                     name, stations[name]['up'], trackers[name], radios[name])):
                 require(trackers[name] != 'disabled' or not stations[name]['up'])
     wan_up, wan_state = statuses['wan']['up'], trackers['wan']
-    # A disabled tracker says nothing about an up WAN. Only an explicit
-    # offline result plus the antenna's own AP evidence can disqualify it.
-    with policy_check(PolicyCheck.WAN_NOT_TRACKED_OFFLINE):
-        require(not wan_up or 'wan' in names or wan_state == 'offline')
+    check_wan_role(wan_up, wan_state, members, allow_online_wan=allow_online_wan)
     return {'router': {'reachable': True, 'default_policy': POLICY, 'route_members': members},
             'wireless_uplinks': stations, 'rule_names': [RULE],
             'offsite': {'wan_up': wan_up, 'trackers': trackers, 'unreachable': unreachable,
@@ -480,7 +488,7 @@ def check_standby_antenna(antenna):
             or (antenna.keys() == {'ssid_observed'} and printable_ssid(antenna['ssid_observed'])))
 
 
-def check_evidence(evidence):
+def check_evidence(evidence, *, allow_online_wan=False):
     require(isinstance(evidence, dict) and evidence.get('ipv6_defaults') == [] and evidence.get('ubnt') == {})
     require(evidence.get('rule_names') == [RULE])
     router = evidence['router']
@@ -507,7 +515,7 @@ def check_evidence(evidence):
             or (0 <= total < 100 and client_degraded and names <= {'clientwan'}))
     require(type(extra['unreachable']) is bool and not (extra['unreachable'] and names))
     require(type(extra['wan_up']) is bool)
-    require(not extra['wan_up'] or 'wan' in names or trackers['wan'] == 'offline')
+    check_wan_role(extra['wan_up'], trackers['wan'], members, allow_online_wan=allow_online_wan)
     return names
 
 
@@ -518,16 +526,38 @@ def reject_starwan(evidence, names):
         raise ProbeRefused(ProbeReason.METERED_UPLINK, check)
 
 
-def reject_metered(evidence, metered, standby):
+def online_standby(evidence, names):
+    extra = evidence['offsite']
+    return extra['wan_up'] and 'wan' not in names and extra['trackers']['wan'] == 'online'
+
+
+def standby_refusal(radio=None):
+    detail = describe_radio('wan', True, 'online', radio) if radio else None
+    return ProbeRefused(ProbeReason.POLICY_REJECTED, PolicyCheck.WAN_NOT_TRACKED_OFFLINE, detail=detail)
+
+
+def paid_starlink(evidence, metered):
+    """Only the antenna can qualify on standby, with full driver/target proof."""
+    # Reuse the frozen collector's identity check without adding another import root.
+    from icloud_uplink import connectivity_status
+    selected = {row['name'] for row in evidence['router']['route_members']}
+    identities = {name: evidence['wireless_uplinks'][name]['ssid_verified'] for name in STATION_ORDER}
+    identities['wan'] = evidence['ubnt'].get('ssid_verified')
+    eligible = selected | ({'wan'} if online_standby(evidence, selected) else set())
+    return frozenset(name for name, ssid in identities.items()
+                     if name in eligible and ssid in metered and connectivity_status.is_starlink_ssid(ssid))
+
+
+def reject_metered(evidence, metered, standby, *, paid=frozenset()):
     """Check all known identities before treating a refused pass as an outage."""
     stations, extra, ubnt = evidence['wireless_uplinks'], evidence['offsite'], evidence['ubnt']
     trackers = extra['trackers']
     for name in STATION_ORDER:
         station = stations[name]
-        if station['ssid_verified'] in metered:
+        if station['ssid_verified'] in metered and name not in paid:
             detail = describe_radio(name, station['up'], trackers[name], Radio.ASSOCIATED)
             raise ProbeRefused(ProbeReason.METERED_UPLINK, detail=detail)
-    if ubnt.get('ssid_verified') in metered or standby.get('ssid_observed') in metered:
+    if (ubnt.get('ssid_verified') in metered and 'wan' not in paid) or standby.get('ssid_observed') in metered:
         detail = describe_radio('wan', extra['wan_up'], trackers['wan'], Radio.ASSOCIATED)
         raise ProbeRefused(ProbeReason.METERED_UPLINK, detail=detail)
 
@@ -545,7 +575,11 @@ def check_station_links(evidence, names):
                 station_outage(name, station, trackers[name], radio, evidence['router']['route_members'])
 
 
-def check_links(evidence, names, standby):
+def check_links(evidence, names, standby, *, paid=frozenset()):
+    if online_standby(evidence, names):
+        if 'wan' not in paid or evidence['ubnt'].get('connected') is not True:
+            radio = Radio.ASSOCIATED if evidence['ubnt'].get('connected') else Radio.UNASSOCIATED
+            raise standby_refusal(radio)
     if standby and standby.get('unassociated') is not True:
         return False  # An up, associated, non-member WAN is never eligible.
     check_station_links(evidence, names)

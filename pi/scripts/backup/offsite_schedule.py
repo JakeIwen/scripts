@@ -20,12 +20,16 @@ from offsite_remote import ADMISSION_REFUSAL, RemoteRepository, transport_config
 from offsite_repository import CommandTimedOut, Commands, Interrupted, durable_json
 from offsite_run import Backup
 import offsite_tm_state as staging
+from protected_json import MISSING
 from time_machine_store import atomic_json
 from offsite_samba import PAUSE_MESSAGE, handle_state
 from offsite_unlimited import ProbeReason
 from offsite_schedule_state import SCHEDULE, TICK, WEEK, TM_DEADLINE_GAP, Reason, begin, due_sources, finish
 from offsite_schedule_state import NETWORK_RETRY, latest_source, load_network, load_progress, load_schedule, private_record
 from offsite_schedule_state import save_network, save_progress, valid_id, validate_schedule
+from offsite_schedule_state import UPLOAD_STOP_MARGIN, UPLOAD_WINDOW, UPLOAD_WINDOW_LIMIT, UploadWindow
+from offsite_schedule_state import load_upload_window, upload_window_remaining
+import offsite_schedule_state as schedule_state
 
 SYNCHRONIZED = Path('/run/systemd/timesync/synchronized')
 NEXT_CHECK = Path('/run/vanpi-offsite/next-check')
@@ -94,6 +98,21 @@ def bind_manual(repo):
     if schedule and schedule['enabled'] and schedule['label'] == repo.label:
         check_schedule_identity(repo.cfg, schedule)
         repo.require_unlimited(schedule)
+
+
+def active_upload_window(cfg, schedule) -> UploadWindow | None:
+    """The grant usable right now for this schedule; any doubt means no extra permission."""
+    try:
+        window = load_upload_window(cfg)
+        if (window is None or not clock_synchronized() or not schedule['enabled']
+                or (window.label, window.repo_id, window.enabled_at)
+                != (schedule['label'], schedule['repo_id'], schedule['enabled_at'])
+                or int(time.time()) < window.issued_at
+                or upload_window_remaining(window) <= UPLOAD_STOP_MARGIN):
+            return None
+        return window
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def handles_busy(commands, source):
@@ -242,7 +261,7 @@ def tick(cfg, locks=None, *, managed=False, policy=None):
             if name is None:
                 return skip('source busy, Time Machine image open or local Borg window', advisory, managed)
             repo = RemoteRepository(cfg, commands, schedule['label'])
-            repo.require_unlimited(schedule)
+            repo.require_unlimited(schedule, upload_window=lambda: active_upload_window(cfg, schedule))
             commands.allowed()
             if advisory:
                 repo.network_guard()
@@ -450,6 +469,37 @@ def disable(cfg):
             if any(row['paused_until'] is not None or row['queued'] for row in states.values()):
                 raise ControlConflict('Clear scheduled source holds and requests before disabling offsite scheduling')
             durable_json(cfg.state / SCHEDULE, {**schedule, 'enabled': False})
+
+
+def grant_upload_window(cfg, *, until: int) -> UploadWindow:
+    """Let scheduled uploads use verified Starlink until this epoch; revoke any live grant first."""
+    if os.geteuid() != cfg.owner:
+        raise RuntimeError('Run offsite scheduling as root')
+    with control_lock(cfg):
+        schedule = load_schedule(cfg)
+        if not schedule or not schedule['enabled'] or not clock_synchronized():
+            raise ValueError('An upload window needs an enabled schedule and synchronized clock')
+        registered_schedule_control(cfg, schedule)
+        now = int(time.time())
+        if type(until) is not int or not now + UPLOAD_STOP_MARGIN < until <= now + UPLOAD_WINDOW_LIMIT:
+            raise ValueError('Upload window expiry must be an epoch within the next 24 hours, '
+                             'beyond the stop margin')
+        previous = load_upload_window(cfg)
+        if previous is not None and upload_window_remaining(previous):
+            raise ControlConflict('An upload window is still live; revoke it first')
+        window = UploadWindow(SCHEMA, schedule['label'], schedule['repo_id'], schedule['enabled_at'],
+                              now, until, schedule_state.boot_id(), schedule_state.boottime())
+        durable_json(cfg.state / UPLOAD_WINDOW, window._asdict())
+        return window
+
+
+def revoke_upload_window(cfg):
+    """Needs neither a schedule nor a good clock; malformed content is replaced, unsafe files refuse."""
+    if os.geteuid() != cfg.owner:
+        raise RuntimeError('Run offsite scheduling as root')
+    with control_lock(cfg):
+        if private_record(cfg, UPLOAD_WINDOW, allow_malformed=True) is not MISSING:
+            durable_json(cfg.state / UPLOAD_WINDOW, None)
 
 
 def reset_tm_deadlines(cfg):

@@ -239,17 +239,17 @@ def collect_offsite(flag, command=run_probe_command, wall_clock=time.time):
         except (OSError, subprocess.CalledProcessError):
             raise strict.ProbeRefused(strict.ProbeReason.ANTENNA_SSH_FAILED) from None
         return strict.antenna_evidence(result.stdout, connectivity_status.MAC_ADDRESS, selected=selected)
-    if flag != strict.ROUTER_FLAG:
+    if flag not in (strict.ROUTER_FLAG, strict.WINDOW_ROUTER_FLAG):
         raise ValueError('unknown probe')
     try:
         evidence = local_routes(command, wall_clock, strict.strict_json)
     except (OSError, ValueError, subprocess.SubprocessError):
         raise strict.ProbeRefused(strict.ProbeReason.LOCAL_ROUTE_FAILED) from None
-    evidence.update(collect_offsite_router(command, strict))
+    evidence.update(collect_offsite_router(command, strict, allow_online_wan=flag == strict.WINDOW_ROUTER_FLAG))
     return evidence
 
 
-def collect_offsite_router(command, strict):
+def collect_offsite_router(command, strict, *, allow_online_wan=False):
     router = ssh_evidence_command(command, True, strict.HEADER)
     try:
         result = router(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=True)
@@ -266,7 +266,7 @@ def collect_offsite_router(command, strict):
         if result.returncode != 255 and strict.HEADER in result.stdout.splitlines():
             raise strict.ProbeRefused(strict.ProbeReason.REMOTE_QUERY_FAILED)
         raise strict.ProbeRefused(strict.ProbeReason.ROUTER_SSH_FAILED)
-    return strict.router_evidence(result.stdout, connectivity_status.MAC_ADDRESS)
+    return strict.router_evidence(result.stdout, connectivity_status.MAC_ADDRESS, allow_online_wan=allow_online_wan)
 
 
 def collect(command=run_probe_command, wall_clock=time.time):

@@ -281,7 +281,10 @@ what to check:
   during handover; `policy-hold` means policy refused on a metered or unknown network.
   A [scheduled target](OFFSITE_SCHEDULE.md) requires every usable uplink to
   be freshly verified against the metered SSID list, and denies `starwan`
-  whether it is carrying a share or just up. `uplink:metered-uplink` identifies
+  whether it is carrying a share or just up. Only a [temporary Starlink upload
+  window](OFFSITE_SCHEDULE.md#starlink-upload-window) can authorize a verified
+  Starlink route or online Starlink antenna on standby for scheduled uploads.
+  `uplink:metered-uplink` identifies
   that denial or a known metered association, including on an up standby;
   it wins over another member's outage and never lets a paused transfer retry.
   The required schedule SSID is rollback metadata. The strict collector reports

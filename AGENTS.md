@@ -1888,7 +1888,14 @@ The active design is represented by:
   `offsite_ready.sh` uses `/run/vanpi-offsite/next-check` to skip unnecessary Python preflights.
   `offsite_unlimited.py` requires scheduled uplinks to be freshly verified against
   the live metered SSID list or proven unable to carry traffic; it always denies
-  up or selected `starwan`. The strict `icloud_uplink.py` path collects selected
+  up or selected `starwan`. Only `offsite_schedule.grant_upload_window` can
+  authorize verified Starlink for scheduled uploads, including an online
+  standby antenna with the same driver/target proof (`--offsite-upload-window`).
+  `offsite_schedule_state.py` owns the private boot- and repository-bound
+  `upload-window.json`; `offsite_remote.py` checks the selected-route verdict and
+  rechecks the window before admission. Preserve `cloud_permits` returning
+  unknown evidence before cost evaluation. Revoke before disabling or rolling back.
+  The strict `icloud_uplink.py` path collects selected
   antenna driver/target evidence once for both checks; its ordinary collector
   is unchanged. The schedule's required SSID is rollback metadata, not an
   admission pin. Neither an approval nor Tailscale reachability replaces the

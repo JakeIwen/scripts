@@ -96,10 +96,12 @@ required holds and only then restart the timer. Never reset to force admission.
   even if its network is not listed as metered. A selected antenna must report
   one valid associated AP, with its driver SSID matching its configured target.
   Every selected or up router station must be associated to a verified SSID.
-  A non-selected antenna may be up only with its tracker offline and its radio
-  proven unassociated. Established flows can keep using an uplink outside the
+  Outside the window a non-selected antenna may be up only with its tracker
+  offline and its radio proven unassociated. Established flows can keep using an uplink outside the
   current policy, so an up standby station must also pass its identity check.
-  None of the associated networks may be in the live metered SSID list.
+  By default none of the associated networks may be in the live metered SSID
+  list. Only the [Starlink upload window](#starlink-upload-window) below can
+  authorize a listed network for scheduled uploads.
   The guard rechecks metering policy after the last network probe. An observed
   association newly listed as metered stops the transfer. Other SSID list edits
   during a pass stop it with `metered-status:changed`; unrelated approval expiry
@@ -121,6 +123,49 @@ monitors transfers before, during and after restic commands. This is sampled
 protection, **not a packet filter**. A switch between probes or while stopping
 can still move data. The usual five-second polling interval excludes the time
 spent collecting evidence. No rules are added to the router.
+
+## Starlink upload window
+
+Only with explicit authorization, use the [root operator session](#opt-in-disable-or-reset)
+with the registered schedule enabled and clock synchronized. Compute the absolute
+Unix expiry in the operator's intended time zone. Run
+`offsite_schedule.grant_upload_window(cfg, until=expiry_epoch)` once. It refuses
+an expiry more than 24 hours away or within the two-minute stop margin, a second
+live grant, or malformed state. The single private `upload-window.json` record
+is bound to this schedule, repository and Pi boot. Read it via
+`offsite_schedule.active_upload_window(cfg, offsite_schedule.load_schedule(cfg))`;
+`None` means no usable permission. Do not print the schedule or network names.
+
+Only scheduled uploads (including Run Now) and their readiness checks can use
+this grant. It neither switches networks nor sets a byte limit. A worker frozen
+before support was installed still applies the old rule; let it finish or stop
+naturally. Manual commands, restores, other consumers, the metered list and
+cloud policy are unchanged. A normal metering approval is **not** a grant.
+
+A verified selected Starlink association on `wan`, `clientwan` or `lifiwan`
+can share a route with verified unmetered members. During a grant only, the
+internal `--offsite-upload-window` probe also permits checking an online,
+unselected `wan` when selected shares total 100%. That standby must prove a
+connected, listed Starlink association with the same driver/target checks as
+a selected antenna. This does not change route selection. Other metered
+associations, including standby router stations, and an up or selected
+`starwan` still block. For selected Starlink, the live metering CLI must report
+exactly its cost hold after checking all evidence (`shared/metered/admission.py`
+returns unknowns before cost). With Starlink only on standby, the CLI must
+report unmetered selected routes.
+Ordinary approval, forced mode, exemption, stale data and unknown identity
+cannot authorize it. The guard rereads the full metered list and the grant
+before admitting or resuming the payload.
+
+Both elapsed time since issue (including suspend) and wall time bound use.
+Paid passes stop being authorized two minutes before expiry to allow for the
+sampled guard and shutdown; there is no packet-level cutoff. Reboot, loss of
+clock synchronization or unreadable state denies the exception. Default admission then applies: an online
+standby antenna blocks even if the selected path is unmetered. Revoke early with
+`offsite_schedule.revoke_upload_window(cfg)`; this writes an inert `null`
+under the control lock and does not require a good clock. Revoke **before**
+disabling or downgrading: re-enabling the same schedule preserves its original
+`enabled_at` and could reuse an unexpired grant. Expiry needs no cleanup job.
 
 ## Retries and interruptions
 
@@ -190,8 +235,11 @@ stage/reason pairs are network waits:
 
 A ping that exits unsuccessfully retains the corresponding Tailscale offline
 reason. Other bracketed refusals count as faults. In particular, an enforced
-override (`metered-status:invalid-response`) or an unlisted but associated standby antenna
-(`antenna:exit`) can wait through backoff. `metered:incomplete-evidence-or-invalid-policy`
+override (`metered-status:invalid-response`) or an unlisted but associated offline-tracked
+standby antenna (`antenna:exit`) can wait through backoff. An online standby
+that fails the window-specific proof still gets `uplink:policy-rejected`
+(`wan-not-tracked-offline`) or `uplink:metered-uplink` for another listed
+network, both one-minute network waits. `metered:incomplete-evidence-or-invalid-policy`
 is a fault because it also covers unreadable or invalid local policy.
 `uplink:policy-rejected` is intentionally retried even when caused by a malformed
 router report; the journal prints `offsite: router policy check failed: <token>`.

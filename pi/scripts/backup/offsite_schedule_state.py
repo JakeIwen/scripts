@@ -1,10 +1,11 @@
-"""Private, repository-bound opt-in and retry ledger. Writers hold job-offsite."""
+"""Private, repository-bound opt-in and retry ledger. Ledger writes hold job-offsite; operator windows use control_lock."""
 from enum import StrEnum
 import os
+from pathlib import Path
 import re
 import stat
 import time
-from typing import TypedDict, cast
+from typing import NamedTuple, TypedDict, cast
 
 from backup_locks import TIME_MACHINE
 from offsite_config import BORG_SOURCE, LABEL_PATTERN, REPO_ID_PATTERN, SCHEMA
@@ -15,6 +16,12 @@ SCHEDULE = 'schedule.json'
 PROGRESS = 'schedule-progress.json'
 NETWORK = 'schedule-network.json'
 SOURCE_INTENT = 'schedule-controls.json'
+UPLOAD_WINDOW = 'upload-window.json'
+UPLOAD_WINDOW_LIMIT = 86400
+# Sampled guard polls plus probe and cleanup time; no paid pass starts or continues this close to expiry.
+UPLOAD_STOP_MARGIN = 120
+BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
+BOOT_ID_PATTERN = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 INDEFINITE = 'indefinite'
 NO_RECEIPT = 'none'
 MAX_INTENT_EPOCH = 253402300799
@@ -93,6 +100,18 @@ class ScheduleIntent(TypedDict):
     label: str
     revision: str
     sources: dict[str, SourceIntent]
+
+
+class UploadWindow(NamedTuple):
+    """One operator grant; its fields are the saved record's exact keys."""
+    schema: int
+    label: str
+    repo_id: str
+    enabled_at: int
+    issued_at: int
+    until: int
+    boot_id: str
+    issued_boottime: int
 
 
 def unrequested_source(hold: int | str | None = None) -> SourceIntent:
@@ -175,6 +194,54 @@ def validate_schedule(row, now) -> Schedule:
 def load_schedule(cfg) -> Schedule | None:
     row = private_record(cfg, SCHEDULE)
     return None if row is MISSING else validate_schedule(row, int(time.time()))
+
+
+def valid_boot_id(value):
+    return isinstance(value, str) and re.fullmatch(BOOT_ID_PATTERN, value) is not None
+
+
+def boot_id() -> str:
+    value = BOOT_ID.read_text(encoding='ascii').strip()
+    if not valid_boot_id(value):
+        raise ValueError('Invalid kernel boot identity')
+    return value
+
+
+def boottime() -> int:
+    """Seconds since boot including suspend; AttributeError off Linux."""
+    return int(time.clock_gettime(time.CLOCK_BOOTTIME))
+
+
+def validate_upload_window(row) -> UploadWindow:
+    error = 'Invalid offsite upload window'
+    if not isinstance(row, dict) or row.keys() != set(UploadWindow._fields):
+        raise ValueError(error)
+    window = UploadWindow(**row)
+    if (type(window.schema) is not int or window.schema != SCHEMA
+            or not isinstance(window.label, str) or not re.fullmatch(LABEL_PATTERN, window.label)
+            or not valid_id(window.repo_id) or not valid_boot_id(window.boot_id)
+            or any(type(value) is not int for value in (window.enabled_at, window.issued_at, window.until,
+                                                        window.issued_boottime))
+            or not 0 < window.enabled_at <= window.issued_at or window.issued_boottime < 0
+            or not 0 < window.until - window.issued_at <= UPLOAD_WINDOW_LIMIT):
+        raise ValueError(error)
+    return window
+
+
+def load_upload_window(cfg) -> UploadWindow | None:
+    """None means never granted or revoked; unsafe or malformed records raise."""
+    row = private_record(cfg, UPLOAD_WINDOW, max_bytes=4096)
+    return None if row is MISSING or row is None else validate_upload_window(row)
+
+
+def upload_window_remaining(window: UploadWindow) -> int:
+    """Seconds left by the tighter of the wall and boot clocks; never carries across a reboot."""
+    if window.boot_id != boot_id():
+        return 0
+    elapsed = boottime() - window.issued_boottime
+    if elapsed < 0:
+        return 0
+    return max(0, min(window.until - int(time.time()), window.until - window.issued_at - elapsed))
 
 
 def source_valid(row, name, now):
