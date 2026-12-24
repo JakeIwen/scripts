@@ -1,6 +1,5 @@
 """Bootstrap the actual reviewed predecessor; never inject a pre-updated trigger."""
 import json
-import os
 from pathlib import Path
 import signal
 import subprocess

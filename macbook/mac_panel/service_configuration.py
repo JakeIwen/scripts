@@ -1,10 +1,9 @@
 """LaunchAgent configuration and read-only supervision decision."""
 import os
-from pathlib import Path
 import plistlib
 import re
 
-from panel_paths import CHILD_PATH, DATA, DIRECTORY, LABEL, LOG, PYTHON, ROOT
+from panel_paths import CHILD_PATH, LABEL, PYTHON, ROOT
 
 
 def configuration(root=ROOT, python=PYTHON):

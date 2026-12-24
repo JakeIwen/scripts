@@ -1,7 +1,6 @@
 import dbus
 import sys
 import time
-import pprint
 import re
 import os
 from urllib.parse import unquote, urlparse

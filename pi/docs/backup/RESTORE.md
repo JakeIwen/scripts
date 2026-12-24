@@ -64,14 +64,14 @@ spacing and peer availability, while keeping its existing target safety checks.
 
 The normal per-card cadence and stale-warning basis are twice the rotation
 interval. Older saved A/B settings migrate to the A interval (or half B when only
-B was overridden), with other settings retained. No card or success timestamp is
-changed by this migration.
+B was overridden), with other settings retained. The migration changes no card or
+success timestamp.
 
 ## Scenario 1 — SD card died, hot spare is attached
 
 1. Power off. Move the spare card from the USB reader into the SD slot. Power on.
-2. That's it — the clone carries its own PARTUUIDs in fstab/cmdline, so it just boots.
-   You're now running at the state shown in its `CLONE_INFO.txt`.
+2. The clone carries its own PARTUUIDs in fstab/cmdline, so it boots at the state
+   shown in its `CLONE_INFO.txt`.
 3. The watchdog notices the / partition is still labeled `hotspare-*` and nags via ntfy
    (at boot and daily at 10:00) until you finish recovery:
    pull anything newer from borg (scenario 2), relabel the now-live card
@@ -265,8 +265,9 @@ MiB so fractional-GiB limits are exact:
 | `/home/pi/dev/obd-things/tmp/compute` | 2.5GiB |
 | `/home/pi/dev/obd-things/tmp` (whole) | 5GiB |
 | `/home/pi/.codex` | 3GiB |
-| `/var/lib/van-telemetry` | 2.5GiB |
+| `/var/lib/van-telemetry` | 3.5GiB |
 | `/var/lib/vanpi-monitor` | 1.2GiB |
+| `/var/lib/vanpi-offsite` | 256MiB |
 | `/var/log` | 1GiB |
 | `/var/cache/apt` | 1GiB |
 | `/home/pi/youtube-cast/releases` | 0.5GiB |

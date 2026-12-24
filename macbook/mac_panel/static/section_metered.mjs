@@ -3,7 +3,7 @@ import {stateLegend, timeAxis} from './chart_axes.mjs';
 import {sparkline, stateStrip} from './charts.mjs';
 import {historyPanel} from './history_panel.mjs';
 import {METERED_COPY as COPY} from './section_copy.mjs';
-import {anchor, button, card, details, emptyState, fieldError, info, kv, node, settingRow, tag, timeNode, toggle}
+import {anchor, button, card, details, emptyState, fieldError, info, node, settingRow, tag, timeNode, toggle}
   from './panel_dom.mjs';
 import {action} from './panel_sections.mjs';
 import {goTo} from './shell.mjs';

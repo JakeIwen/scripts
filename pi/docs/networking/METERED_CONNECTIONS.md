@@ -6,7 +6,7 @@
 and configuration transactions. `pi/apps/metered/` is the Python 3.11 Pi adapter.
 `pi/deploy_python.py` owns its immutable package and `vanpi-metered.service`.
 The flat `/home/pi/scripts/vanpi-metered` launcher is the stable SSH/shell/cloud
-boundary; it fixes the Pi home and package import root. No HTTP listener is added.
+boundary; it fixes the Pi home and package import root. It opens no HTTP listener.
 
 The independent service schedules every 10 seconds. Observation, API requests and
 graceful-stop deadlines add to that interval. This is not a hard byte or time
@@ -19,7 +19,6 @@ check. A hard cap requires router enforcement, not a faster dashboard poll.
 Unknown routing, association or freshness is closed for cost gating. A temporary
 cloud approval bypasses only cost: source/VPN, IPv6, rule-name, association and
 freshness failures remain denied. LAN Time Machine and local backups are not gated.
-The dashboard's existing trusted-LAN and origin/header boundary is unchanged.
 
 ## Persistent records
 
@@ -53,8 +52,8 @@ content are rejected; remembered ids are acknowledged without reapplying, even i
 that SSID was subsequently removed. There are at most 4096 receipts and 256 SSIDs;
 capacity exhaustion refuses new edits rather than forgetting old receipts.
 
-The registry distinguishes desired permission from actual enforcement. Phase-two
-consumers remain `unprotected` until their integrations land. `advisory` never
+The registry distinguishes desired permission from actual enforcement. Consumers
+without an integration are `unprotected`. `advisory` never
 claims a process was stopped. Torrent `stopped_manually` means stopped outside
 metering ownership, including storage/ignition policy—not necessarily a human
 pressing Pause. A Low Data Mode adapter constrains the interface
@@ -233,18 +232,16 @@ bit cannot name its writer, so don't combine native Low Data Mode with this
 control on a network it manages. `low-data-mode restore` just applies now. Disabling
 control does not clear a flag. iCloud remains advisory, not independently held.
 
-## Deployment sequence (not performed by the implementation task)
+## Deployment sequence
 
-First integrate the phase-two frontend removal of the old Starlink-only switch.
-The old storage status wire shape temporarily returns that flag as **false**;
-it cannot grant an exemption. Stored `policy.json` is version 2 without the field.
-The third compact `policyctl read` column stays zero for existing backup readers.
+The Pi and Mac rollout finished on 2026-10-31; this order is for a rebuilt host or
+a change to the whole cohort. Stored `policy.json` is version 2.
 
 1. Run the whole suite from the checkout:
    `.local/test-venv/bin/python run_tests.py`. Review live hashes/units and retain
    private previous copies of the flat cohort and `policy.json`. Resolve any
    live/check-out drift before installing; preserve independent cloud pauses.
-2. Preview and install the new package-owned unit, initially inactive:
+2. Preview and install the package-owned unit, initially inactive:
    `python3 pi/deploy_python.py --dry-run --activate --service vanpi-metered.service`,
    then the same command without `--dry-run`. This supports genuine unit absence;
    it refuses foreign/vendor units and overrides. It does not fabricate a flat
@@ -254,15 +251,15 @@ The third compact `policyctl read` column stays zero for existing backup readers
    `pi/scripts/policyctl`, and `pi/scripts/internet_switches.sh`.
    Preserve each live original before installing. Publish the CLI and connectivity
    collector first (mode 755 for executables; 644 for the sourced shell helper).
-4. Keep the package unit inactive and retain a protective torrent-policy hold
-   during the first rollout; save the pre-deploy requested policy for restoration.
+4. Keep the package unit inactive and retain a protective torrent-policy hold;
+   save the pre-deploy requested policy for restoration.
    Use the scoped cloud deployers, in their documented guarded workflow:
    `bash pi/deploy_icloud_backup.sh`, then `bash pi/deploy_time_machine_icloud.sh`.
    Their cohort includes both `internet_switches.sh` and the reconciler's flat
    `/home/pi/scripts/backup/icloud_uplink.py` probe, so this is one rollout: neither
    the probe nor the gate can be treated as an independent preparatory update.
    An older probe lacks `ipv6_defaults` and verified radio-identity fields and
-   makes the new reconciler fail closed even on an unmetered uplink.
+   makes the reconciler fail closed even on an unmetered uplink.
    The deployers must see the new connectivity collector and package CLI; an exact
    staged live file satisfies their revision check. Use the documented
    `VANPI_BACKUP_PREVIOUS_REVISION` for reviewed older live files. Do not copy
@@ -273,8 +270,7 @@ The third compact `policyctl read` column stays zero for existing backup readers
 5. Immediately install the staged `policyctl` and `internet_switches.sh` together,
    retaining rollback copies. Run `/home/pi/scripts/policyctl --no-reconcile migrate`
    over SSH, without requesting reconciliation yet. Migration preserves disk and
-   torrent switches, removes the old indefinite exemption, and never grants a new
-   approval.
+   torrent switches and never grants an approval.
 6. Enable and start the independent reconciler:
    `ssh vanpi 'sudo systemctl enable --now vanpi-metered.service'`.
    Verify fresh state, the actual uplink verdict, every Pi consumer's permission
@@ -289,18 +285,20 @@ The third compact `policyctl read` column stays zero for existing backup readers
    Check `http://vanpi:8788/api/metered`, the service journal and registry/state
    decoding, then open the OpenWrt sheet's Metered section in the browser. Neither
    the backend nor reconciler requires a frontend build to start, but the old
-   switch must not be presented as a functioning permission control.
-8. Finish the narrow updater deployment, pull/review/push only the yt-dlp crontab
-   admission prefix, and update only the reviewed `.bashrc` wrapper lines after
-   comparing its live version; do not overwrite unrelated `nfn` additions. Deploy
-   castit through its own receiver deployer only while no cast is playing, then
-   verify the full installed CLI, dashboard, updater, cron and receiver cohort.
+   Starlink-only switch must not be presented as a functioning permission control:
+   the storage status reports `allow_starlink_torrents` as a constant **false** and
+   it cannot grant an exemption.
+8. Deploy the updater, pull/review/push only the yt-dlp crontab admission prefix,
+   and update only the reviewed `.bashrc` wrapper lines after comparing its live
+   version; do not overwrite unrelated live additions. Deploy castit through its
+   own receiver deployer only while no cast is playing, then verify the full
+   installed CLI, dashboard, updater, cron and receiver cohort.
 
 For a later shared-library change, update `vanpi-metered.service` with the package
 updater (its dependency digest includes shared metering code and JSON assets),
 then restart the dashboard (`sudo systemctl restart van-dashboard`) or redeploy it
 from its repo: it imports the same modules from the package release but keeps the
-release it pinned at start. The generic sync excludes the new unit; activation
+release it pinned at start. The generic sync excludes this unit; activation
 must precede routine all-service updates.
 
 Rollback must restore the flat cloud/admission/policy cohort coherently with the
@@ -320,5 +318,22 @@ repository runner; tests perform no live router or torrent writes.
 Live checks still required after an explicitly authorized deployment: dashboard
 shutdown/restart independence, hotspot-to-metered failover, return with existing
 TCP/uTP peers, manual tagged/untagged holds, process/API failure, approval expiry,
-and preservation of ordinary disk/ignition/manual cloud holds. Mac Location,
-Low Data Mode and LAN Time Machine verification belong to the Mac phase.
+and preservation of ordinary disk/ignition/manual cloud holds.
+
+The Mac needs its own live verification after an install, and again on a rebuilt
+Mac:
+
+- **Location:** run `zsh macbook/metered/wifi_helper/verify.zsh`, after
+  `zsh macbook/metered/wifi_helper/build.zsh` has installed the
+  `~/Applications/MeteredWiFi.app` it launches. It reads the Wi-Fi network through a
+  temporary GUI LaunchAgent and fails while Location Services does not allow
+  Metered Wi-Fi. Where Location access is still undetermined, first launch the
+  helper with `--request-authorization`
+  (`open ~/Applications/MeteredWiFi.app --args --request-authorization`), because
+  neither `build.zsh` nor `verify.zsh` requests it. `install.zsh install` does not
+  check this, so an install can look successful while the SSID stays unreadable; away from the
+  verified home network that makes the verdict unknown, which counts as metered.
+- **Low Data Mode and LAN Time Machine:** run
+  `zsh macbook/metered/install_low_data_mode_sudoers.zsh` on the van LAN and
+  require the pass described under [Mac controller](#mac-controller) before
+  enabling the control.

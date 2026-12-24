@@ -27,7 +27,6 @@ let known = [];
 let afterOpen = () => {};
 let pendingAnchor = null;
 const navLink = id => document.querySelector(`#nav a[data-nav="${CSS.escape(id)}"]`);
-const knownId = id => known.includes(id) ? id : null;
 // Sections drawn inside another section instead of having a nav entry or a page of their own; the table also
 // maps the id that old bookmarks, stored tabs and links used to the section that now shows it.
 const HOSTED = {'llm-restore': {id: 'usage', anchor: 'snapshots'}};

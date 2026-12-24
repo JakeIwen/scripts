@@ -9,7 +9,6 @@ import errno
 from functools import lru_cache, partial
 import json
 import os
-from pathlib import Path
 import re
 import resource
 import secrets
@@ -22,7 +21,7 @@ import sys
 import time
 
 from backup_locks import LockBusy, LockClass
-from offsite_config import GUARD_SECONDS, LABEL_PATTERN, MARKER, MAX_CAUSE, REPO_ID_PATTERN
+from offsite_config import GUARD_SECONDS, LABEL_PATTERN, MARKER, MAX_CAUSE
 from offsite_config import PROXY_VARIABLES, REPO_PATH, SCHEMA, STOP_SECONDS, MarkerRecord, RepositoryRecords
 from offsite_config import validate_marker
 from time_machine_store import atomic_json

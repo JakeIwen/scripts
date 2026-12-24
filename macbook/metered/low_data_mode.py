@@ -7,7 +7,6 @@ import subprocess
 
 from shared.metered.records import Actual
 from shared.metered.store import RecordStore
-from .config import STATE_TTL
 from .network import INTERFACE, command
 from .records import Ownership
 

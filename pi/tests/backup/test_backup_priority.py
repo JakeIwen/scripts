@@ -1,6 +1,4 @@
 """Run with PYTHONPATH=pi/scripts/backup; no live services or disks are used."""
-import json
-import os
 import unittest
 from unittest import mock
 

@@ -27,10 +27,10 @@ checks the resulting item and shell action. Re-running it reuses the existing
 Tools submenu and does not duplicate the item. Use `--parent-uuid UUID` for a
 different parent floating menu. Without `--apply`, it only generates the JSON.
 
-The agent sandbox cannot access BTT's AppleEvents service on this Mac, and BTT's
-socket server is disabled. Run the installation command from normal Terminal.
-There is no need to enable the socket server or restart BTT. BTT's database is
-never edited directly. Menu layout and the app window need desktop verification.
+The installer uses BTT's Apple Events service, which the agent sandbox cannot
+access, so run the installation command from normal Terminal. It needs neither
+BTT's socket server nor a BTT restart, and never edits BTT's database directly.
+Menu layout and the app window need desktop verification.
 
 If parent-menu validation fails, do not use `sudo`: this is a response validation
 failure, not a filesystem permission error. Inspect only menu names/IDs/state with:

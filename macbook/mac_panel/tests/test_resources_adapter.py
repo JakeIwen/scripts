@@ -16,7 +16,6 @@ from panel_contracts import ApiError, Level, Section
 from panel_routes import PanelRoutes
 from panel_test_support import FakeRunner, auth, request, running_server
 from process_table import started_epoch
-import resources_adapter
 from resources_adapter import SNAPSHOT_TTL, ResourcesAdapter, health
 from resources_fixtures import (PANEL_PID, PANEL_ROW, STARTED, ArgvRunner, FakeMetrics, FakeReader,
                                 make_table)

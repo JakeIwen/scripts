@@ -40,7 +40,6 @@ export function policyText(policy) {
   return `${policy.max_mb} MB · keep ${policy.keep} · ${policy.compress ? 'gz' : 'plain'}`;
 }
 
-export const isDue = entry => entry.state === 'due';
 export const basename = path => path.slice(path.lastIndexOf('/') + 1) || path;
 
 /** Largest live file first; ties by path so the order is stable across polls. */

@@ -1,7 +1,6 @@
 """Exercise the dictation key installer with a temporary store and a fake socket."""
 import contextlib
 import io
-import json
 import sqlite3
 from pathlib import Path
 import tempfile

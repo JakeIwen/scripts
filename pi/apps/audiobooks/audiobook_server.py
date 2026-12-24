@@ -14,10 +14,8 @@ import re
 import socket
 import threading
 import time
-from urllib.parse import quote, unquote
 
 from flask import Flask, abort, jsonify, request, send_file
-from soco import SoCo
 from soco.discovery import discover
 from .catalog import AUDIO_EXTS, DISC_RE, Book, audio_files, match_score, natural_key, norm_tokens
 

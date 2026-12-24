@@ -3,7 +3,6 @@ import contextlib
 from copy import deepcopy
 import io
 import json
-import os
 from pathlib import Path
 import sqlite3
 import tempfile

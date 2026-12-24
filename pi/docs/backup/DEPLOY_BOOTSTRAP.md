@@ -223,9 +223,8 @@ Even a harmless rewrite of these snippets is unsupported by the installed
 bootstrap and fails closed. Ordinary cohort upgrades must retain them. Changing
 them or the stable bootstrap runtime requires a separately designed, reviewed
 maintenance upgrade that preserves existing records and holds; `apply` will not
-rebind an already published bootstrap. No generalized migration mechanism is
-included in this release. Do not weaken the checks or remove records to force
-an upgrade.
+rebind an already published bootstrap. Do not weaken the checks or remove
+records to force an upgrade.
 
 ## Regression coverage
 

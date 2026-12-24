@@ -88,14 +88,14 @@ exports are backed up privately first, then the API and saved database are check
 It **does not press RPS, run the sync, deploy files, or restart BTT**.
 
 `--with-escape` also installs one plain-Escape keyboard shortcut. Its advanced
-condition limits it to when Recent Notes, Pinned Notes, or Performance Audio is
-visible. The action hides all three without activating a hovered item; it leaves
+condition limits it to when Recent Notes, Pinned Notes, Performance Audio, or
+Lighting Colour is visible. The action hides all four without activating a hovered item; it leaves
 the main modifier-held Media bar alone. When those dropdowns are hidden, the
 original Escape event passes through to the foreground app. The installer rejects
 an existing active plain-Escape binding rather than replacing it. It creates the
 new shortcut disabled, validates the condition with macOS Foundation and verifies
 the saved settings, then enables it. This addition has its own full configuration
-backup. Future unrelated dropdowns are not automatically included.
+backup. Other dropdowns are not automatically included.
 
 Omit `--with-escape` to restore RPS alone. Omit `--apply` for read-only checks.
 The agent cannot exercise actual keyboard dispatch from its sandbox; saved
@@ -110,24 +110,23 @@ configuration checks do not represent a live sync or physical-key test.
 This makes a verified private full Media backup and reduces the main menu's
 vertical spacing from 5 to 2.5. It preserves actions, submenus, positions, sizes,
 horizontal spacing, and the working drag/modifier settings. Reruns do not halve the
-spacing again. No restart or menu import. It no longer installs PPause's script:
-`install_media_scrub.py` owns that (PPause runs `macbook/scripts/media_scrub.py
+spacing again. No restart or menu import. PPause's script belongs to
+`install_media_scrub.py` (PPause runs `macbook/scripts/media_scrub.py
 status --text` locally, fed by one SSH session per Media-bar open, beside the scrub
 slider it adds). Idle status is blank; no fresh sample shows `Status unavailable`.
 `btt.py status` reports the proposed changes without writing a backup or modifying BTT.
 
 ## Persistent submenu recovery
 
-For the current persistence repair and screen/content layout, run from Terminal:
+To repair persistence and the screen/content layout, run from Terminal:
 
 ```zsh
 cd ~/dev/scripts
 /usr/bin/python3 -B macbook/bettertouchtool/btt.py repair persistence --apply
 ```
 
-This supersedes the earlier nested-JSON recovery command below. That command's
-API readback was not sufficient to establish that restored descendants survived
-a restart. The new Python/JXA workflow:
+API readback alone does not establish that restored descendants survive a restart:
+a nested menu import can look fixed in memory and still lose them. So the workflow:
 
 - Plans each missing submenu row and action as an individual `add_new_trigger`
   operation with its own UUID and explicit parent. Existing records are checked
@@ -143,16 +142,15 @@ a restart. The new Python/JXA workflow:
 - Anchors Media to the top-left of the screen containing the pointer, not the
   focused window. Uses content sizing for Media and the two Notes/Performance
   Audio dropdowns, capped by the usable screen dimensions.
-  Preserves existing drag handling: setting `BTTMenuDisableDrag=1` broke normal
-  held-modifier clicks on this BTT 6.826 installation. The user confirmed that
-  reverting only this setting to `0` restored clicks. The stabilizer no longer
-  overrides it; top-left positioning remains configured independently.
+  Leaves drag handling alone: `BTTMenuDisableDrag=1` broke normal held-modifier
+  clicks on BTT 6.826, and Jacob confirmed that reverting only that setting to `0`
+  restored them. Top-left positioning is configured independently.
 - Quits and reopens BTT normally (never force-quits), then checks the saved
   database again and exercises both Notes launchers. It does not claim success
   based only on BTT's in-memory trigger export.
 
 The script restarts BTT as part of this test. If native content sizing still
-does not produce the desired dropdown height, the user's requested fallback is:
+does not produce the desired dropdown height, use Jacob's requested fallback:
 
 ```zsh
 cd ~/dev/scripts
@@ -164,13 +162,6 @@ Media itself remains content-sized. Omitting `--apply` checks the plan without c
 configuration or restarting BTT. A repair that fails persistence checks reports
 the missing/incorrect record IDs and its backup location.
 
-## Historical recovery
-
-The older nested-import recovery could appear fixed in memory yet lose descendants
-after restart; use the maintained persistence repair. Its reusable planner lives
-in `lib/media_recovery.js`. [Historical incident notes](../bettertouchtool/one_off_fixes/README.md)
-remain available; retired executables are retained in Git history.
-
 ## Capture usage
 
 Hold the modifier keys that show Media and click **Screen Cap**. Capture happens
@@ -181,19 +172,8 @@ clipboard. On multiple displays, additional screen files remain in that director
 Release the menu keys afterward and paste the screenshot into chat if desired.
 Nothing is uploaded or opened automatically.
 
-BTT's Screen Recording permission was already granted when this was prepared.
-If a capture fails later, the shell action reports an error; a successful file
+Capture needs BTT's Screen Recording permission. If a capture fails, the shell action reports an error; a successful file
 capture is retained even if copying to the clipboard fails.
 
-## Evidence and limitations
-
-The live BTT6.826 database contained empty rear/Sonos submenu parents and Notes
-buttons without actions. Their definitions were recoverable from earlier private
-backups. Notes actions were already absent in the05:30label backup; rear/Sonos
-descendants were already absent in the11:57sizing backup. Those timelines do not
-establish which update/migration originally removed them.
-
-Validation uses replacement-style mock API behavior, verifies backup failure
-prevents edits, tests missing-action failures and idempotence, and compiles JXA
-and the capture AppleScript. Agent GUI/Apple Events access is blocked, so actual
-installation and screen capture must run in the user's Terminal/BTT session.
+Agent GUI and Apple Events access is blocked, so installation and screen capture
+must run in the user's Terminal/BTT session.

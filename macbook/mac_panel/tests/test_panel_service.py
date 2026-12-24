@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import plistlib
@@ -9,7 +8,7 @@ from unittest.mock import patch
 
 from cli_runner import CliRunner, CommandResult, child_environment
 from ownership_record import new_record, read_record, remove_record, write_record
-from panel_paths import CHILD_PATH, HOST, LABEL, ROOT
+from panel_paths import CHILD_PATH, LABEL, ROOT
 from panel_test_support import FakeRunner
 from service_configuration import assert_plist_identity, configuration, parse_enabled, supervision_status
 from service_controller import PanelService

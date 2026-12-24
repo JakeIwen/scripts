@@ -232,7 +232,7 @@ line at `/boot/firmware/cmdline.txt`.
 The standalone tool is `pi/scripts/apply_usb_storage_quirks.py` in this repo.
 Copy only that file to a private staging directory on the Pi; do not run broad
 `sync_scripts.sh` from a worktree. In a Pi shell, set `q` to its absolute staged
-path (for example `/tmp/seagate-uas.Jb3n7Y/apply.py` for the prepared run), then:
+path (for example `/tmp/seagate-uas.Jb3n7Y/apply.py`), then:
 
 ```bash
 python3 -I "$q" --dry-run
@@ -318,7 +318,7 @@ Retain the backup and an independent recovery card until normal workload is stab
   unpinned upstream checkout. Recheck deployed `rpi-clone` before relying on it.
 - `backup/pi_backup.sh`, `backup/clone_now.sh`, and `backup/new_hotspare.sh`
   delegate to that clone flow. The new-card tool checks approved SD-reader IDs,
-  labels and size, not HDD transport-driver names. No parsing changes are needed.
+  labels and size, not HDD transport-driver names.
   `backup_conf.sh` retains staggered 7-/14-day generations; the quirk reaches
   each spare on its **next successful clone**, not immediately. Do not refresh
   both recovery generations just to propagate it.
@@ -349,10 +349,7 @@ Retain the backup and an independent recovery card until normal workload is stab
   this repo. Recheck the token and actual binding after using them or upgrading
   the kernel; do not assume a restored/reimaged host inherits the quirk.
 
-No in-repo token-parsing incompatibility was found; no clone/restore behavior
-or scheduling was changed. `039dbd7` introduced the old RTL9201-only tool and
-`350a0a4` removed it after replacement; the new tool does not revive its obsolete
-VID:PID or rewrite other quirks. Test locally with:
+Test locally with:
 
 ```bash
 bash pi/tests/storage/test_apply_usb_storage_quirks.sh
@@ -360,22 +357,17 @@ bash pi/tests/storage/test_apply_usb_storage_quirks.sh
 
 ## Retired RTL9201/VL805 failure signature
 
-On 2026-07-31 the daily EXFAT snapshot cleanly unmounted and spun down
-`hdd1tb` in its RTL9201 enclosure. A later disk-health pass used a broad
-`blkid -t LABEL=EXFAT512` lookup; that lookup touched the unrelated sleeping
-RTL9201 disk. UAS commands timed out, device resets escalated to an xHCI host
-system error, and the kernel declared the VL805 controller dead, disconnecting
-both USB buses. No firmware undervoltage or USB over-current event accompanied
-the failure.
+On 2026-07-31 a broad `blkid -t LABEL=EXFAT512` lookup in a disk-health pass
+touched the unrelated `hdd1tb`, spun down in its RTL9201 enclosure. UAS commands
+timed out, device resets escalated to an xHCI host system error, and the kernel
+declared the VL805 controller dead, disconnecting both USB buses. No firmware
+undervoltage or USB over-current event accompanied the failure. A guarded reboot
+restored the controller; PCIe remove/rescan is prohibited because it has
+deadlocked this host before. A JMS578 unit replaced the enclosure in August 2026,
+so its IGNORE_UAS quirk is gone.
 
-`disk_health_watchdog.sh` now verifies only the exact source already mounted
-at `/mnt/EXFAT512`, so its minutely check cannot probe unrelated sleeping
-disks. An RTL9201-specific IGNORE_UAS boot quirk subsequently limited error
-recovery on that enclosure to the simpler `usb-storage` driver. The enclosure
-was replaced with a JMS578 unit in August 2026 and the obsolete quirk was
-removed. A guarded reboot restored the dead controller; PCIe remove/rescan
-remains prohibited because it has deadlocked this host before.
-
+`disk_health_watchdog.sh` therefore verifies only the exact source already mounted
+at `/mnt/EXFAT512`, so its minutely check cannot probe unrelated sleeping disks.
 Mount, unmount, dashboard repair, clone discovery, and backup-health checks
 also avoid token-only `blkid` searches. They discover exact candidates from
 udev's `/dev/disk/by-label` or `/dev/disk/by-partlabel` links, cross-check live

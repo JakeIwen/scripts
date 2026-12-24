@@ -1,6 +1,5 @@
 """The metered sync's private SSH master: pinned route, options, and teardown rules."""
 import os
-from pathlib import Path
 import signal
 import socket
 import subprocess

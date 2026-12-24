@@ -29,7 +29,6 @@ const NOTES_COMMON = typeof BTTCommon === 'object' ? BTTCommon : (function () {
     if (!source) throw new Error('Cannot load shared BTT safety helpers.');
     return new Function(ObjC.unwrap(source) + '\nreturn BTTCommon;')();
 })();
-function notesReadJSON(path) { return NOTES_COMMON.readJSON(path); }
 function notesBackup(snapshot, directory) { return NOTES_COMMON.backup(snapshot, directory); }
 function notesMenuDefinition(spec, provider) {
     const command = '/usr/bin/python3 -B ' + notesShellQuote(provider) + ' ' + spec.mode;

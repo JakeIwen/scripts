@@ -6,10 +6,9 @@
 
 ```json
 {
-  "allow_starlink_torrents": false,
   "disks_enabled": true,
   "torrents_enabled": true,
-  "version": 1
+  "version": 2
 }
 ```
 
@@ -27,9 +26,8 @@ Ignition is observed safety state and always overrides requested state:
 | Ignition on | unmounted and spun down | stopped |
 | Disks disabled | unmounted and spun down | stopped |
 | Torrents disabled | mounted | stopped |
-| Starlink on or unknown, permission disabled | mounted | stopped |
-| Starlink on, permission enabled, torrents enabled | mounted | running |
-| Starlink off, torrents enabled | mounted | running |
+| Torrents enabled, `vanpi-metered allows pi.torrents` denied | mounted | not started |
+| Torrents enabled, metering permits | mounted | running |
 
 `/home/pi/scripts/disk_policy.sh` is the shared source for automatic, manual,
 always-available, and rotational disk labels. Mounting, guarded unmounts,
@@ -37,12 +35,12 @@ dashboard disk controls, and the ignition-on path all consume those arrays.
 `policyctl` keeps a small Python tuple of rotational labels for status output;
 its regression test requires that tuple to match `HDD_LABELS` exactly.
 
-In particular, Starlink torrenting requires `disks_enabled=true`,
-`torrents_enabled=true`, and `allow_starlink_torrents=true`. An unavailable or
-unrecognized Starlink power state fails closed unless Starlink torrent
-permission was explicitly granted.
+Metered uplinks (Starlink included) are gated by
+[metered connections](../networking/METERED_CONNECTIONS.md), which also holds
+torrents already running in qBittorrent; a missing or failing permission command
+fails closed.
 
-Disk availability no longer depends on mwan3 state, upstream Wi-Fi attachment,
+Disk availability does not depend on mwan3 state, upstream Wi-Fi attachment,
 or internet availability. While parked, disks are mounted unless explicitly
 disabled. qBittorrent may remain running without an internet uplink and resume
 naturally when connectivity returns.
@@ -112,7 +110,7 @@ quarantines the label against remounting. Filesystem repair is not presented as
 a repair for failing media, USB transport, cabling, or power.
 
 For a device-offline or USB transport fault, the dashboard also exposes the
-existing per-port `uhubctl` power cycle as **Reset USB**. It selects only a
+per-port `uhubctl` power cycle as **Reset USB**. It selects only a
 power-controlled port containing exactly that one filesystem label and remains
 disabled until storage on the port is unmounted. The intended recovery order is
 Unmount, Reset USB, then Repair; resetting USB is never an implicit side effect
@@ -134,13 +132,13 @@ policyctl status
 policyctl --json status
 policyctl disks on|off
 policyctl torrents on|off
-policyctl starlink-torrents on|off
 policyctl reconcile
 ```
 
 `policyctl status` reports both requested policy and authoritative runtime
-observation. Its JSON form preserves the requested fields at the top level and
-adds a `runtime` object:
+observation. Its JSON form keeps the version 1 shape for the dashboard: the
+requested fields at the top level, a constant `allow_starlink_torrents: false`
+that grants nothing, and a `runtime` object:
 
 ```json
 {
@@ -159,32 +157,33 @@ adds a `runtime` object:
 Managed disk state comes from exact `/mnt/<HDD_LABELS>` mount entries, and the
 process state uses the exact kernel process name `qbittorrent-nox`. A runtime
 discovery error makes `status` fail instead of reporting a false stopped or
-unmounted state. `policyctl read` remains requested-policy-only because it is
-the stable compact interface consumed by the reconciler.
+unmounted state. `policyctl read` is requested-policy-only because it is
+the stable compact interface consumed by the reconciler and backup scripts; its
+third column is a reserved `0`.
 
-The Bash aliases retain the previous short names:
+Bash aliases:
 
 - `nodisk`: disable parked storage
 - `nodiskx` / `mdisk`: enable parked storage
 - `notor` / `notorx`: disable / enable all torrenting
-- `startor` / `startorx`: allow / block torrenting while Starlink is on
+- `startor [1h|4h|episode]` / `startorx`: grant (default 1h) / revoke a temporary
+  metered-torrent approval through `vanpi-metered`
 - `mconf`: display requested policy and authoritative runtime state
 
 Every policy mutation and explicit `policyctl reconcile` waits up to 120 seconds
 for `vanpi-policy.service` to finish, then reports freshly observed runtime
 state. Required off states are verified: disabling disks requires all managed
 HDD mounts and qBittorrent to be gone, and disabling torrents requires
-qBittorrent to be stopped. The legacy `disks off --wait` spelling remains
-accepted, but waiting is now the default shared by shell aliases and the
-dashboard. Read-only `policyctl read` and `status` do not start reconciliation.
+qBittorrent to be stopped. `disks off --wait` is accepted for compatibility.
+Read-only `policyctl read` and `status` do not start reconciliation.
 
 Parked disk-disable reconciliation also performs a second stale-mount scan
 after shutdown so a USB device that re-enumerates mid-run cannot leave an old
-`/dev` source mounted until the next minute timer.
+`/dev` source mounted until the next `vanpi-policy.timer` run.
 
-`policyctl migrate` creates the policy from legacy `mconf`, `mconf_last`, and
-`starconf` markers without overwriting an existing policy. After migration and
-deployment, those legacy directories are no longer read.
+`policyctl migrate` creates a missing policy from legacy `mconf` and
+`mconf_last` markers, or rewrites a version 1 policy as version 2. Nothing else
+reads those legacy directories.
 
 If the policy file is missing or invalid while parked, reconciliation returns
 an error without inferring a mount or unmount request. Ignition-on handling

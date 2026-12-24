@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 
 from shared.metered.records import Actual, Host, HostState
-from shared.metered.store import RevisionConflict
 from shared.python import tool_settings
 from macbook.metered.cli import main
 from macbook.metered.config import SETTINGS_TOOL

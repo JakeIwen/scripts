@@ -2,9 +2,10 @@
 
 Tests shared by one feature live together:
 
-- `compute/`: compute protocol, broker, deployment, upgrade, and worker tests.
+- `backup/`: backup, offsite, iCloud and Time Machine tests, their deployers and locks.
 - `media/`: Movies & TV service, durable identity/catalog, qBittorrent bridge,
   rollback deployment, and incomplete-to-final integration tests.
+- `metered/`: metered-connection controller tests.
 - `network/`: connectivity collection and UBNT Wi-Fi tests.
 - `policy/`: storage/torrent policy CLI, reconciliation, watchdog, and deployment tests.
 - `price_check/`: price-check application and cron-schedule tests.
@@ -43,4 +44,4 @@ UMOUNT_PHASE_TEST_REQUIRE=1 python3 -m unittest \
   pi.tests.storage.test_umount_disks_phases
 ```
 
-The dashboard's tests moved with it to `~/dev/van-dashboard`.
+Compute tests live in `~/dev/van-compute`, dashboard tests in `~/dev/van-dashboard`.

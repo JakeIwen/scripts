@@ -7,7 +7,6 @@ has the same identity. Only a verified flash filesystem may receive durable data
 
 import dataclasses
 import contextlib
-import errno
 import fcntl
 import hashlib
 import json
@@ -21,7 +20,7 @@ import time
 
 from .collector import Collector, FileImporter, wait_until
 from .report import event_dict
-from .store import DEFAULT_DATABASE, Store, connect_readonly
+from .store import Store, connect_readonly
 
 DEFAULT_CONFIG = "/etc/vanpi-network-storage.json"
 RAW_BUDGET = 512 * 1024
@@ -431,10 +430,6 @@ class StorageManager:
             self.storage_error(exc, "open")
             self.flash_retry_after = time.monotonic() + 5
             return self._ram()
-
-    @staticmethod
-    def _first_line(fd):
-        return os.pread(fd, 16385, 0).split(b"\n", 1)[0] + b"\n"
 
     def mirror_logs(self, token=None):
         token = self.token if token is None else token

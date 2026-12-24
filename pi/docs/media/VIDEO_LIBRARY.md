@@ -26,7 +26,7 @@ items in `New` and their permanent category are folded together. Shows are
 grouped and naturally ordered by season and episode. Search clients never send
 paths or shell fragments.
 
-The cleaned name is now catalog metadata, not the permanent identity. The
+The cleaned name is catalog metadata, not the permanent identity. The
 catalog keeps separate random IDs for a logical work, an exact playable asset,
 and each playback session. Paths, parser keys, symlink names, and torrent names
 are time-versioned aliases. Renaming a cleaned symlink or changing a parsing
@@ -52,14 +52,14 @@ category; the completion alias job merely records the new path. Incomplete
 assets retain their playhead but are never
 automatically marked watched from a partial duration.
 
-`playp <file>` remains a universal local-file launcher. It uses the manager's
+`playp <file>` is a universal local-file launcher. It uses the manager's
 normal display, Sonos, subtitle, and fixed-VLC-volume setup for any regular
 media file. qBittorrent matching is best effort: an unrecognized file receives
 a provisional asset and plays immediately, and an unavailable manager falls
-back to the original direct `run_vlc` implementation only when it can prove no
+back to the direct `run_vlc` implementation only when it can prove no
 connection was made. An ambiguous timeout never launches a second VLC.
-The service does not alter the legacy position log. Its cron writer continues
-to record shell-launched `/links/` playback, but deliberately ignores the
+The service does not alter the legacy position log. Its cron writer
+records shell-launched `/links/` playback, but deliberately ignores the
 manager's revalidated real-target launches so it cannot add entries that the
 legacy `resume()` function would misinterpret.
 
@@ -100,8 +100,8 @@ flowing, so preparing the room before playback is too early. Pending triggers
 are coalesced to the latest resume; checks never overlap, and an intervening
 pause/stop cancels a pending check. A trigger during a running check retains
 one delayed follow-up. Failures are logged to the service journal, never fail
-playback, and time out after 45 seconds (the existing
-`VAN_VIDEO_ROOM_PREPARE_TIMEOUT` override is retained). Volume controls remain
+playback, and time out after 45 seconds (override:
+`VAN_VIDEO_ROOM_PREPARE_TIMEOUT`). Volume controls remain
 available during the check.
 
 The check does nothing when vonMid is on TV/optical and playing, the visible
@@ -109,17 +109,17 @@ rear stereo master is grouped under vonMid, vonMid is muted, and the rear
 master is unmuted. Otherwise it restores the movie arrangement while keeping
 the rear master's current volume, including zero. It prints one `ok` or
 `repaired` line, listing what was wrong when it repairs. A missing/split rear
-pair or unreadable state fails without guessing. `rear_movie` still applies
-its manual 47% default; `rear_movie_resume` and the manual BTT button are unchanged.
+pair or unreadable state fails without guessing. `rear_movie` applies
+its manual 47% default.
 
-The legacy `vlcmd Play`, `vlcmd PlayPause`, and `pp` BTT helpers already route
+The legacy `vlcmd Play`, `vlcmd PlayPause`, and `pp` BTT helpers route
 through the manager's control API and therefore get the same delayed check,
 without a duplicate shell-side job. Their Van TV routes stay on the receiver's
 HTTP API; that receiver owns its checks. Direct legacy `run_vlc` starts instead
 background `~/scripts/rear_movie_check.sh` after launching VLC: it sleeps 1.5
 seconds, coalesces jobs with a per-user `flock`, bounds the command with
-`timeout`, and logs failures with `logger`. `prep_for_media` still stops old
-players and wakes the screen, but no longer runs Sonos before playback.
+`timeout`, and logs failures with `logger`. `prep_for_media` stops old
+players and wakes the screen; it does not run Sonos before playback.
 
 The web player includes the controls represented in the BetterTouchTool Media
 strip: previous/next, play/pause, stop, ±20 seconds, and ±5 minutes. It also has
@@ -152,8 +152,8 @@ playp "random local clip.mkv" # tracked when possible; never torrent-only
 ## Deployment and checks
 
 From the primary Mac checkout, run the whole offline suite and use the package
-release owner (the old `deploy_video_library.sh` now refuses all deployment and
-rollback operations):
+release owner (`deploy_video_library.sh` refuses all deployment and rollback
+operations):
 
 ```bash
 cd /Users/jacobr/dev/scripts
@@ -169,8 +169,8 @@ scoped update behavior and saved-unit rollback. `--service` selects unit actions
 not release contents: utility code and the shared current link also advance.
 Never write to the frozen `/home/pi/scripts/python-automation/` rollback tree.
 
-For the delayed-audio change, compare and back up the live shell files first.
-Ship `pi/sns.sh` to `/home/pi/sns.sh` before the package update: its ensure-only
+For a scoped change to the delayed audio check, compare and back up the live shell
+files first. Ship `pi/sns.sh` to `/home/pi/sns.sh` before the package update: its ensure-only
 branch avoids ALSA writes and execs Python so a timeout cannot orphan a repair.
 After the package update, ship `pi/scripts/rear_movie_check.sh` to
 `/home/pi/scripts/rear_movie_check.sh` and apply only the reviewed media-function

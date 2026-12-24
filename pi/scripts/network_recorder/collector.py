@@ -14,7 +14,6 @@ import uuid
 from pathlib import Path
 
 from .parsers import epoch, observation, parse_syslog, parse_ubnt
-from .store import Store
 
 
 def wait_until(deadline, stopped, clock=None, sleeper=None):

@@ -4,7 +4,7 @@
 The shell owns the Time Machine job, disk and cloud-slot locks. Never copies a
 mounted Mac image, uploads the mutable source, or publishes before download checks.
 """
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import json
@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import stat
 import subprocess
 import sys
 import tempfile

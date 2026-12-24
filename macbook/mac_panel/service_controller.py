@@ -5,7 +5,7 @@ import time
 
 from cli_runner import CliRunner, checked
 from ownership_record import atomic_write, read_record
-from panel_paths import DATA, LABEL, LOG, PLIST, PREPARED, PYTHON, RECORD, URL
+from panel_paths import DATA, LABEL, LOG, PLIST, PREPARED, PYTHON, URL
 from service_configuration import assert_plist_identity, configuration, parse_enabled, supervision_status
 from service_http import ServiceHttp
 from services_adapter import parse_print

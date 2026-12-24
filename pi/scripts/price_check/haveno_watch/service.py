@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import sys
-import time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from .source import CURRENCY, NETWORK, HavenoMarket, HavenoSourceError, fetch_market

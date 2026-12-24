@@ -1,15 +1,12 @@
 :root {
   color-scheme: dark;
   --bg: #0b1117;
-  --panel: #111b24;
   --panel-2: #172531;
-  --panel-3: #203240;
   --ink: #edf5f5;
   --muted: #8fa5ad;
   --dim: #657982;
   --line: #2c404b;
   --teal: #8ed3c7;
-  --teal-2: #4ca895;
   --gold: #f6c76d;
   --red: #e88679;
   --shadow: 0 20px 60px #0008;

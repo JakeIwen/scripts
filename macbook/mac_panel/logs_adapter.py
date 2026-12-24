@@ -13,7 +13,6 @@ from panel_paths import LOG_ROTATE, LOG_ROTATE_ENV, LOG_ROTATE_LABEL
 from wire_validation import confirm, field, object_fields
 
 ACTIONS = frozenset(('rotate', 'policy', 'add', 'ignore', 'unignore', 'adopt'))
-PATH_ACTIONS = ('policy', 'add', 'ignore', 'unignore', 'adopt')
 LOG = logging.getLogger(__name__)
 # Exit codes of the rotator CLI beyond 0 (ok) and 1 (error).
 EXIT_CONFLICT, EXIT_BUSY = 3, 75

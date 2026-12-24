@@ -1,6 +1,5 @@
 """The media-scrub installer: plan, transaction, rollback and wiring against an in-memory BTT."""
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
-import copy
 import io
 import json
 from pathlib import Path
@@ -12,7 +11,7 @@ import install_media_scrub as cli
 import btt_apple_events
 import media_scrub_install as install
 from macbook.bettertouchtool.btt_common import MEDIA
-from macbook.tests.media_scrub_fake_btt import OLD_SCRIPT, FakeMediaBTT, media_fixture
+from macbook.tests.media_scrub_fake_btt import OLD_SCRIPT, FakeMediaBTT
 
 # Over SOCKET_LIMIT, like the real page, so every page write must take the Apple Events path.
 PAD = "<!-- pad -->" * 1000

@@ -3,7 +3,6 @@ import contextlib
 from dataclasses import replace
 import errno
 import io
-import json
 import os
 import signal
 import tempfile

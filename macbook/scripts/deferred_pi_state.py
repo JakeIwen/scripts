@@ -79,8 +79,6 @@ class FailureKind(str, Enum):
     COLLECTION_DEADLINE = 'collection-deadline'  # not collected by launch + run timeout + the grace
 
 
-# Failures that prove the Pi run is over; any other unfinished state may still be active there.
-CONFIRMED_TERMINAL = frozenset((FailureKind.REMOTE, FailureKind.TIMED_OUT, FailureKind.NO_REPORT))
 # A remote result names the run whose status established it. Only the scheduler's collection
 # deadline can end a launch whose run id was never learned (a held launch is its own record, HOLD).
 TOKEN_ONLY_FAILURES = frozenset((FailureKind.COLLECTION_DEADLINE,))

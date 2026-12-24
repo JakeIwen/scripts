@@ -161,7 +161,6 @@ summary .muted { color: var(--muted); }
 .attention li { padding: 6px 0; border-top: 1px solid var(--line); }
 .attention li:first-child { border-top: 0; }
 .overview-ok { color: var(--good); margin: 0; }
-.quick-row { display: inline-flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
 .finder-results { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
 .finder-results li { padding: 3px 0; }
 .settings-finder input { width: 100%; max-width: 420px; }

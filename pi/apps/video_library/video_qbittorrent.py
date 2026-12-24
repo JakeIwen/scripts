@@ -42,8 +42,6 @@ MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _TORRENT_ID_RE = re.compile(r"[0-9a-fA-F]{40}\Z")
 _INFOHASH_V2_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
 _CLIENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
-_FILE_INDEX_RE = re.compile(r"(?:0|[1-9][0-9]{0,9})\Z")
-_HOOK_PREFIX = "qbt1"
 
 
 class QbittorrentError(RuntimeError):
@@ -201,32 +199,6 @@ class TorrentFileIdentity:
         object.__setattr__(self, "torrent_id", validate_torrent_id(self.torrent_id))
         object.__setattr__(self, "file_index", validate_file_index(self.file_index))
 
-    @property
-    def hook_id(self) -> str:
-        """Shell-safe, versioned identifier suitable for a trusted local hook."""
-
-        return f"{_HOOK_PREFIX}:{self.client_id}:{self.torrent_id}:{self.file_index}"
-
-    @classmethod
-    def from_hook_id(
-        cls,
-        value: str,
-        *,
-        expected_client_id: str | None = None,
-    ) -> "TorrentFileIdentity":
-        if not isinstance(value, str):
-            raise InvalidHookIdentifier("invalid qBittorrent hook identifier")
-        parts = value.split(":")
-        if len(parts) != 4 or parts[0] != _HOOK_PREFIX:
-            raise InvalidHookIdentifier("invalid qBittorrent hook identifier")
-        client_id, torrent_id, file_index_text = parts[1:]
-        if not _FILE_INDEX_RE.fullmatch(file_index_text):
-            raise InvalidHookIdentifier("invalid qBittorrent hook file index")
-        identity = cls(client_id, torrent_id, int(file_index_text))
-        if expected_client_id is not None and identity.client_id != validate_client_id(expected_client_id):
-            raise InvalidHookIdentifier("qBittorrent hook belongs to another client")
-        return identity
-
 
 @dataclass(frozen=True)
 class TorrentSummary:
@@ -334,16 +306,6 @@ class QbittorrentClient:
             raise QbittorrentProtocolError("invalid qBittorrent version response")
         return value
 
-    def webapi_version(self) -> str:
-        response = self._request("GET", "app/webapiVersion")
-        try:
-            value = response.body.decode("utf-8").strip()
-        except UnicodeDecodeError:
-            raise QbittorrentProtocolError("invalid qBittorrent Web API version response") from None
-        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", value):
-            raise QbittorrentProtocolError("invalid qBittorrent Web API version response")
-        return value
-
     def list_torrents(self) -> tuple[TorrentSummary, ...]:
         return self._list_torrents()
 
@@ -441,26 +403,6 @@ class QbittorrentClient:
             raise QbittorrentProtocolError("ambiguous qBittorrent torrent lookup")
         files = self.torrent_files(torrent_id)
         return self._records(exact[0], files)
-
-    def reconcile_file(self, identity: TorrentFileIdentity) -> ResolvedTorrentFile:
-        """Refresh one stable file identity after a move or service restart."""
-
-        if not isinstance(identity, TorrentFileIdentity):
-            raise InvalidHookIdentifier("invalid qBittorrent file identity")
-        if identity.client_id != self.client_id:
-            raise InvalidHookIdentifier("qBittorrent identity belongs to another client")
-        records = self.reconcile_completed_torrent(identity.torrent_id)
-        for record in records:
-            if record.identity.file_index == identity.file_index:
-                return record
-        raise QbittorrentNotFound("qBittorrent torrent file was not found")
-
-    def reconcile_hook_id(self, hook_id: str) -> ResolvedTorrentFile:
-        identity = TorrentFileIdentity.from_hook_id(
-            hook_id,
-            expected_client_id=self.client_id,
-        )
-        return self.reconcile_file(identity)
 
     def _list_torrents(self, *, hashes: tuple[str, ...] = ()) -> tuple[TorrentSummary, ...]:
         params: dict[str, str] = {}

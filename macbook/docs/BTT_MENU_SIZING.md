@@ -5,26 +5,17 @@ item dimensions that exceed their maximum dimensions, using BTT's scripting API.
 It reads the complete Media tree through `get_trigger`, including nested menus.
 It does not query a filtered child list or edit BTT's SQLite database.
 
-On 2026-09-18, BTT 6.826 (2026091506) still had 64 conflicting widths:
+Valid heights and valid widths, including the Notes buttons, Tools button,
+and variable-width media status, are preserved, as are the root menu dimensions,
+row break, item order, fonts, text, actions, scripts, visibility, and padding. The
+valid separate Notes/Performance Audio dropdowns are outside this repair's scope.
+A button may change visibly if BTT resolved its contradictory bounds differently.
 
-| Items | Before (min/max) | After (min/max) |
-| --- | --- | --- |
-| 7 submenu buttons | 50 / 40 px | 50 / 50 px |
-| 57 compact items | 60 / 40 px | 60 / 60 px |
+On 2026-09-18, BTT 6.826 (2026091506) had 64 conflicting widths; the repair keeps
+each minimum width, a conservative fallback to the established button sizes.
 
-All these items retain their existing 40-pixel heights. Valid custom widths,
-including the Notes buttons, Tools button, and variable-width media status,
-are preserved. The root menu dimensions, row break, item order, fonts, text,
-actions, scripts, visibility, and padding are preserved. The valid separate
-Notes/Performance Audio dropdowns are outside this repair's scope.
-
-Screen capture was blocked in the agent session. Preserving the existing
-minimum widths is a conservative fallback to the established button sizes;
-exact visual equivalence cannot be confirmed. A button may change if BTT
-previously resolved its contradictory bounds differently.
-
-The earlier hang sample implicated main-thread UI observer bookkeeping.
-These invalid bounds are worth fixing, but are not proven to cause that hang.
+Conflicting bounds are not proven to cause BTT hangs: the one hang sample taken
+implicated main-thread UI observer bookkeeping.
 
 ## Apply
 
@@ -59,11 +50,8 @@ dimensions, preserves unrelated later edits, and refuses to overwrite sizes
 that were subsequently edited. It makes a new backup before restoring.
 Restoration intentionally reinstates the old bounds, including their conflicts.
 
-The source generator `btt_touchbar_folder_to_floating_submenu.py` now creates
-valid 50×40 submenu buttons and 60×40 text items so future generated menus do not
-reintroduce these default conflicts.
+The source generator `btt_touchbar_folder_to_floating_submenu.py` creates valid
+50×40 submenu buttons and 60×40 text items, so generated menus do not introduce
+these conflicts.
 
-Validation: actual current DB metadata produces exactly 64 max-width patches;
-9 repair/restore tests pass, and 38 relevant BTT menu tests pass overall.
-JXA compiles. Live application requires Terminal because the agent's Apple Events
-are sandbox-blocked and BTT's CLI socket server remains disabled.
+Applying requires Terminal: it uses Apple Events, which the agent sandbox blocks.

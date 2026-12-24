@@ -91,7 +91,6 @@ class _SearchParser(HTMLParser):
         self.ignored_depth = 0
         self.stopped = False
         self.saw_search_markup = False
-        self.saw_fewer_words = False
         self.visible_text_tail = ""
 
     @staticmethod
@@ -193,7 +192,6 @@ class _SearchParser(HTMLParser):
         combined = f"{self.visible_text_tail} {text}".strip()
         self.visible_text_tail = combined[-80:]
         if "results matching fewer words" in combined.casefold():
-            self.saw_fewer_words = True
             self.stopped = True
             self.current = None
             self.capture_field = None
