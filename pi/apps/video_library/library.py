@@ -27,7 +27,6 @@ class MediaLibrary:
         self.mount_check = mount_check
         self.lock = threading.RLock()
         self.items: dict[str, MediaItem] = {}
-        self.items_by_key: dict[str, MediaItem] = {}
         self.items_by_path: dict[str, MediaItem] = {}
         self.items_by_rel: dict[str, MediaItem] = {}
         self.shows: dict[str, Show] = {}
@@ -157,7 +156,6 @@ class MediaLibrary:
 
         with self.lock:
             self.items = by_id
-            self.items_by_key = found
             self.items_by_path = by_path
             self.items_by_rel = by_rel
             self.shows = shows

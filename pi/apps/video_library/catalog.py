@@ -366,16 +366,6 @@ class MediaAssetCatalog(V1CatalogBridge):
         with self.lock:
             return self._one(db, "SELECT * FROM video_v2_assets WHERE asset_id = ?", (asset_id,))
 
-    def lookup_work(
-        self,
-        work_id: str,
-        *,
-        connection: sqlite3.Connection | None = None,
-    ) -> dict[str, Any] | None:
-        db = connection or self.connection
-        with self.lock:
-            return self._one(db, "SELECT * FROM video_v2_works WHERE work_id = ?", (work_id,))
-
     def bind_work(
         self,
         asset_id: str,
@@ -908,31 +898,6 @@ class MediaAssetCatalog(V1CatalogBridge):
                 ),
             )
             return alias_id
-
-    def retire_alias(
-        self,
-        alias: str,
-        *,
-        namespace: str = "display",
-        observed_at: float | None = None,
-        connection: sqlite3.Connection | None = None,
-    ) -> bool:
-        timestamp = self._now(observed_at)
-        with self.transaction(connection=connection) as db:
-            result = db.execute(
-                """
-                UPDATE video_v2_aliases
-                SET valid_to = MAX(valid_from, ?), last_seen = MAX(last_seen, ?)
-                WHERE namespace = ? AND alias = ? AND valid_to IS NULL
-                """,
-                (
-                    timestamp,
-                    timestamp,
-                    _required_text(namespace, "namespace"),
-                    _required_text(alias, "alias"),
-                ),
-            )
-            return bool(result.rowcount)
 
     def resolve_alias(
         self,

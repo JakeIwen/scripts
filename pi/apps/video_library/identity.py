@@ -450,8 +450,6 @@ class CatalogIdentityMixin:
                     self.playback.active_item = active
                     self.playback.active_work_id = active.work_id
                     self.playback.active_legacy_key = active.key
-                    self.playback.active_title = active.title
-                    self.playback.active_rel_path = active.rel_path
 
     @catalog_degrades(fallback=_degraded_sentinel)
     def _catalog_item_progress(self, item: MediaItem) -> dict[str, Any] | None | object:

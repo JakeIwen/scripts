@@ -111,7 +111,6 @@ class FakeQbittorrent:
         self.completed_results: dict[str, tuple[qb.ResolvedTorrentFile, ...]] = {}
         self.resolve_calls: list[str] = []
         self.completed_calls: list[str] = []
-        self.reconcile_file_calls: list[qb.TorrentFileIdentity] = []
 
     @staticmethod
     def key(path: str | os.PathLike[str]) -> str:
@@ -137,18 +136,6 @@ class FakeQbittorrent:
     ) -> tuple[qb.ResolvedTorrentFile, ...]:
         self.completed_calls.append(torrent_id)
         return self.completed_results.get(torrent_id, ())
-
-    def reconcile_file(
-        self, torrent_identity: qb.TorrentFileIdentity
-    ) -> qb.ResolvedTorrentFile:
-        self.reconcile_file_calls.append(torrent_identity)
-        for result in self.path_results.values():
-            if (
-                isinstance(result, qb.ResolvedTorrentFile)
-                and result.identity == torrent_identity
-            ):
-                return result
-        raise qb.QbittorrentNotFound("torrent file is no longer available")
 
 
 def torrent_result(
@@ -617,9 +604,7 @@ class LocalOnlyIdentityRouteTests(unittest.TestCase):
         self.assertNotIn(str(self.local_file), serialized_play)
         self.assertNotIn(self.local_file.as_uri(), serialized_play)
 
-        before_reconcile = len(self.fake_qb.completed_calls) + len(
-            self.fake_qb.reconcile_file_calls
-        )
+        before_reconcile = len(self.fake_qb.completed_calls)
         remote_reconcile = self.post(
             "/api/torrents/reconcile",
             {},
@@ -627,11 +612,7 @@ class LocalOnlyIdentityRouteTests(unittest.TestCase):
             base_url="http://vanpi:8789",
         )
         self.assertEqual(remote_reconcile.status_code, 403)
-        self.assertEqual(
-            len(self.fake_qb.completed_calls)
-            + len(self.fake_qb.reconcile_file_calls),
-            before_reconcile,
-        )
+        self.assertEqual(len(self.fake_qb.completed_calls), before_reconcile)
 
         local_reconcile = self.post(
             "/api/torrents/reconcile",

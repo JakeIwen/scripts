@@ -5,13 +5,11 @@ from __future__ import annotations
 import os
 import sqlite3
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from .catalog import CatalogError
 from .config import RESUME_REWIND, VLC_FIXED_VOLUME, WATCHED_FRACTION
 from .media_models import MediaItem, seconds_text
-from .naming import clean_name
 
 
 @dataclass
@@ -28,8 +26,6 @@ class PlaybackState:
     active_track_id: str | None = None
     active_item: MediaItem | None = None
     active_legacy_key: str | None = None
-    active_title: str | None = None
-    active_rel_path: str | None = None
     active_complete: bool = True
     last_snapshot: dict[str, Any] | None = None
     pending_explicit_launch: dict[str, Any] | None = None
@@ -142,8 +138,6 @@ class PlaybackMixin:
         )
         self.playback.active_item = item
         self.playback.active_legacy_key = item.key if item is not None else None
-        self.playback.active_title = item.title if item is not None else clean_name(Path(path).name)
-        self.playback.active_rel_path = item.rel_path if item is not None else None
         self.playback.active_complete = bool(complete)
         self.playback.last_snapshot = dict(snapshot)
         self._reset_save_throttle()
@@ -184,8 +178,6 @@ class PlaybackMixin:
         self.playback.active_track_id = None
         self.playback.active_item = None
         self.playback.active_legacy_key = None
-        self.playback.active_title = None
-        self.playback.active_rel_path = None
         self.playback.active_complete = True
         self.playback.last_snapshot = None
         self._reset_save_throttle()

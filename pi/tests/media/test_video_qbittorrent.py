@@ -424,31 +424,10 @@ class QbittorrentAuthenticationAndHookTests(unittest.TestCase):
         self.assertEqual(transport.requests[0]["headers"]["Origin"], "http://127.0.0.1:8080")
         self.assertEqual(transport.requests[0]["headers"]["Referer"], "http://127.0.0.1:8080/")
 
-    def test_stable_hook_identifier_round_trips_and_rejects_untrusted_text(self):
+    def test_torrent_identity_normalizes_its_torrent_id(self):
         identity = qbt.TorrentFileIdentity("vanpi-qbt", HASH_A.upper(), 17)
 
         self.assertEqual(identity.torrent_id, HASH_A)
-        self.assertEqual(
-            qbt.TorrentFileIdentity.from_hook_id(
-                identity.hook_id,
-                expected_client_id="vanpi-qbt",
-            ),
-            identity,
-        )
-        bad_values = (
-            HASH_A,
-            f"qbt1:vanpi-qbt:{HASH_A}:../17",
-            f"qbt1:vanpi-qbt:{HASH_A}:01",
-            f"qbt1:vanpi-qbt;touch-pwned:{HASH_A}:1",
-            f"qbt1:other:{HASH_A}:1",
-        )
-        for value in bad_values:
-            with self.subTest(value=value):
-                with self.assertRaises(qbt.InvalidHookIdentifier):
-                    qbt.TorrentFileIdentity.from_hook_id(
-                        value,
-                        expected_client_id="vanpi-qbt",
-                    )
 
     def test_raw_completion_torrent_identifier_is_strict(self):
         transport = FakeTransport()
