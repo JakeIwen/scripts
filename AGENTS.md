@@ -321,45 +321,17 @@ compare it with this checkout. Deployed files may differ from the repository.
   focused selection outside `EXCLUDED_APPS`; `text_editing_conditions.py` owns
   those conditions and the truth table checked through `text_editing_conditions.js`
   before install, and `text_editing_keys.js` is their runtime on top of
-  `text_selection.js`. A line is the caret's logical line with its break
-  (numeric range over `AXValue`; Firefox's marker paragraph). Cmd-X selects it
-  through Accessibility only while the caret is as first read, acts only on an
-  exact readback with the text unchanged and focus checked last, and presses
-  Edit > Cut through Accessibility, since BTT swallows a Cmd-X sent from its own
-  trigger; lazy NSMenu enabled flags are not a gate, and an unconfirmed cut
-  restores the caret while it still owns the selection. Firefox blank lines are
-  not cut. After confirmation, Cut waits up to one second for a newer matching
-  clipboard. If its first item's string equals the copy form, it tags a separate copy
-  of the app's items (RTF/HTML retained); otherwise it normalizes to plain line text
-  plus one `\n`. A failed tag write warns as a completed cut without undoing it, names the reason in the recorded result, and is retried while the app is still publishing (within the same one-second elapsed-time wait). Cmd-C never touches the field: it
-  writes the line's text plus `\n` to the clipboard with `text_menu_paste.js`'s
-  `writeClipboardText`, refusing if the caret, focus or clipboard changed while it
-  read, and a failed write puts the previous clipboard back. Copy/cut share the
-  private type defined once as `LINE_PASTEBOARD_TYPE` in `text_editing_keys.js`.
-  Cmd-V requires an `AXTextArea` caret in the condition and runtime, plus the
-  persistent BTT custom variable declared in
-  `text_editing_conditions.py`; the runtime rechecks the real tag and uses normal
-  Edit > Paste once on stale/untagged data, setting the variable to off. Copy/cut
-  transport records a persistent start timestamp before arming the variable;
-  only the paste action reads it, allowing the up-to-one-second tag wait only
-  within 1.5 seconds of a line copy/cut. An unset timestamp is harmless because
-  no condition reads it. Every normal fallback, failed/non-boolean outcome or
-  crash disarms the line variable. Single-line/search/URL fields pass through
-  natively (copy/cut unchanged). It uses the logical line start and restores
-  the original character caret after exact confirmation. An unconfirmed press
-  never restores the old caret, because a delayed paste may still land; before
-  a press, restoration requires this run to have issued the selection. Firefox uses native
-  paragraph-start/forward markers and accepts pasted breaks with or without a
-  newline leaf. Blank-only/unsupported shapes fall back to normal Paste; pre-press
-  fallback preserves newer focus/selection and never replays a press. A failed
-  paste turns interception off even if the tag remains. BTT restart retains the variable. All writes use `set_persistent_string_variable`;
-  `--apply` initializes and reads back `"0"` before enabling, and the app-switch
-  action reasserts it if `get_string_variable` is empty. This prevents BTT from
-  swallowing Cmd-V on an unbound condition without mismatch pass-through.
-  The Foundation evaluator rejects cases missing
-  predicate variables, rather than treating them as false. `INITIAL_VARIABLES`
-  is the one initializer map; all installed predicates are checked against it and
-  BTT's built-ins. The paste variable test precedes the focused-element dump.
+  `text_selection.js`. How each key picks its line, confirms the edit, tags the
+  clipboard, waits, falls back and restores the caret, and why the paste variable
+  is always initialized, is in `macbook/bettertouchtool/README.md` (Editing keys).
+  Copy/cut share the private type defined once as `LINE_PASTEBOARD_TYPE` in
+  `text_editing_keys.js`; Cmd-C writes through `text_menu_paste.js`'s
+  `writeClipboardText`. Cmd-V requires an `AXTextArea` caret in the condition and
+  runtime, plus the persistent BTT custom variable declared in
+  `text_editing_conditions.py`. All variable writes use
+  `set_persistent_string_variable`. `INITIAL_VARIABLES` is the one initializer map:
+  `--apply` sets and reads back its values before enabling a trigger, and all
+  installed predicates are checked against it and BTT's built-ins.
   `trigger_install.py` takes editing-variable logic as an installer hook and
   permits only the explicit disjoint pairs: Finder/non-text with editing-key/text
   Cmd-V, and the Van TV key with the dictation key on F16; `editing_key_ids.py` owns those shared stable IDs without importing
@@ -404,31 +376,16 @@ compare it with this checkout. Deployed files may differ from the repository.
   vocabulary, the trusted reader) and `deferred_pi_remote.py` (Pi calls under a
   time budget) beside it. `macbook/scripts/deferred_pi_schedule.zsh` (sourced by
   deferred.zsh) separates launching from collecting and owns the collection
-  deadline and the alerts: a vanpi job starts at most one Pi run by itself, a job
-  owning a run gets a collect-only pass at every check whatever its state, due or
-  give-up time, and another run starts only by `retry`/`run-now` (one such
-  launch that was not ready yet waits as `pending` for the checker; run-now
-  saves a new attempt `pending` before it runs). A warning it raises is owed
-  (`alerts.owed`) until a check sends it, at most 48 failed sends; a job
-  deleted after delivery leaves what it still owes in the queue's `outbox/`,
-  which later checks send. It reads a
-  pass's outcome from the state files, never its exit status (a job is deleted
-  only once finished and `delivered`), evaluates the deadline before any pass
-  and without the job's `run`, and checks the give-up time per job and, through
-  the run, again at the launch.
+  deadline and the alerts.
   `macbook/scripts/deferred_pi_control.py` (`describe`, `cancel`, `rearm`, `expire`)
   reads and acts on that state, never the job's own files, for `list --json`
-  (through `macbook/scripts/deferred_list_json.py`), `cancel` (exit 6 when a Pi
-  run may still be active), `retry`/`run-now` (exit 7 unless `--relaunch ID`
-  names the attempt that may still be active, as `relaunch_id` shows, and for
-  any id when the state records disagree; they set the new attempt's launch
-  window before clearing the old records) and
-  `reschedule` (exit 8 for a vanpi job that has launched); the job
-  record's `kind`/`host` says what a job is. `deferred_pi_state.py` is the one
-  strict reader of the state files (`snapshot`, `RemoteState`, `FailureKind`, the
+  (through `macbook/scripts/deferred_list_json.py`), `cancel`, `retry`, `run-now`
+  and `reschedule`; the job record's `kind`/`host` says what a job is.
+  `deferred_pi_state.py` is the one strict reader of the state files (`snapshot`, `RemoteState`, `FailureKind`, the
   `TOKEN`/`RUN_ID` patterns and the exit-status constants), and
-  `deferred_pi_remote.py` holds the time-budgeted Pi calls. Usage, run states and
-  exit statuses are in `macbook/README.md`.
+  `deferred_pi_remote.py` holds the time-budgeted Pi calls. Usage, run states, the
+  one-run-per-job, collection and owed-alert rules, `--relaunch` and exit statuses
+  are in `macbook/README.md` (Deferred one-off jobs).
   Its `list --json` (with `ready`, `give_up`, `last_not_ready`, a `problem` on
   invalid rows, and for agent jobs `host`, `model`, `effort`, `remote_state`,
   `remote_run`, `remote_token`, `relaunch_id`) feeds the Mac Panel's
@@ -451,18 +408,16 @@ compare it with this checkout. Deployed files may differ from the repository.
   `dictation-key` trigger (`macbook/bettertouchtool/install_dictation_key.py`, run by
   `btt.py dictation-key [--apply|--disable|--dry-run]`) runs `dictation_menu.js`, which
   presses the frontmost app's Edit > Start Dictation (or Stop Dictation) item through
-  Accessibility. A press within 0.6 s of the previous one is ignored (a Globe-habit double-tap
-  counts once), and a stuck "Cancel Dictation" item is pressed, then Start once the item offers it. Its Edit-menu lookup is by the menu-bar title "Edit", deliberately unlike
-  `text_menu_paste.js`'s Cut/Copy-shortcut lookup; it refuses Brave itself (the installer
-  passes the bundle id) and presses nothing if the frontmost app changed. `editing_key_ids.py`
-  holds both F16 triggers' ids, `BRAVE_BUNDLE`, their scope conditions
+  Accessibility; the installer passes it Brave's bundle id, which it refuses. Its
+  double-press, stuck-item and menu-lookup rules (the lookup deliberately differs from
+  `text_menu_paste.js`'s) are in `macbook/bettertouchtool/README.md` (Dictation key).
+  `editing_key_ids.py` holds both F16 triggers' ids, `BRAVE_BUNDLE`, their scope conditions
   (`PEER_SCOPE_CONDITIONS`) and the exempt same-key pairs (`DISJOINT_TRIGGER_PAIRS`: Finder
   paste with Cmd-V line paste; Van TV key with the dictation key). `trigger_install.conflicts`
   honours those pairs, and `peer_scope_errors` makes each F16 installer refuse to enable
   beside a peer whose installed condition is not its declared scope. `trigger_install.F16`/
-  `FUNCTION` give the key code and Function flag both F16 installers match. It changes no
-  dictation setting. Setting `UserKeyMapping` replaces the whole list,
-  so any other key remap joins that plist rather than getting its own agent.
+  `FUNCTION` give the key code and Function flag both F16 installers match.
+  Setting `UserKeyMapping` replaces the whole list, so any other key remap joins that plist rather than getting its own agent.
   `macbook/mac_panel/` is the Mac Panel, `http://127.0.0.1:8769/` (port 8769;
   `macpanel` alias in `~/.zshrc`; BTT menu-bar icon and ctrl+opt+cmd+P from
   `bettertouchtool/install_mac_panel_menu.py`): a stdlib server run by the login
@@ -622,28 +577,22 @@ compare it with this checkout. Deployed files may differ from the repository.
 - Sonos: `shared/python/sonos_cli.py` owns validated argv dispatch
   and read-only diagnostics; `sonos_cli_commands.py` owns command argument types,
   ranges and CLI-only signatures; `sonos_tasks.py` owns operations and lazy
-  discovery. Mac `macbook/scripts/sns.sh` executes `~/py3env/bin/python` directly
-  (`SNS_PYTHON` override), independent of shell activation; `--pi` explicitly
-  uses SSH and never retries a failed local operation. Pi `pi/sns.sh` preserves
-  pinned/rollback task imports and the exec-only `ensure_rear_movie` path; it
-  never changes ALSA volume. Shared CLI supports Python 3.9+; verified runtimes
-  are Mac venv 3.13.2/SoCo 0.30.10 and Pi 3.11.2/SoCo 0.30.4. Tests use fixture
+  discovery. Pi `pi/sns.sh` preserves pinned/rollback task imports and the
+  exec-only `ensure_rear_movie` path; it never changes ALSA volume. Tests use fixture
   speakers only, never live discovery/playback/configuration. See
-  `shared/README.md` for diagnostics and setup.
+  `shared/README.md` for the Mac interpreter, `--pi`, verified versions, diagnostics
+  and setup.
 - Tool settings: each configurable tool declares its settings once in
   `shared/settings/<tool>.json` (name, type, range, default, description), or,
   for tools that live outside this repository, in
-  `~/.config/jacobr/declarations/<tool>.json` (often a symlink; a tool declared
-  in both places is an error; a dangling link is listed and its load error
-  names the missing target; the panel turns any unloadable declaration into an
-  error card for that tool alone);
+  `~/.config/jacobr/declarations/<tool>.json` (format and load errors:
+  `shared/settings/README.md`);
   `shared/python/tool_settings.py` (stdlib, runs on `/usr/bin/python3` 3.9) is
   the only reader/validator/writer, used by both the tool and the Mac Panel.
   Values live in `~/.config/jacobr/<tool>.json` (mode 600, atomic, only
   non-default values, revision-checked); long-running tools reload them with
   `tool_settings.Reloader`, which keeps the last good values when the values or
-  declaration file can't be read. A setting may carry an optional `label` (form
-  wording; `name` stays the key). LaunchAgents need `PYTHONPATH=.../shared/python` in
+  declaration file can't be read. LaunchAgents need `PYTHONPATH=.../shared/python` in
   their plist. First user: the iTerm font follower (`iterm-screen-fonts`). The
   display cab dimmer (`macbook/scripts/display_cab_dimmer.py`, LaunchAgent
   `com.jacobr.display-cab-dimmer`) dims only cab Wiz lights that are on through
@@ -651,7 +600,7 @@ compare it with this checkout. Deployed files may differ from the repository.
   monitor stays connected, each one that comes on (from off or unavailable;
   `cab_dimmer/light_watch.py` polls `/api/lights` every 5 s, and lights already
   on keep their brightness); its settings (including `enabled`) are
-  declaration-driven like `iterm-screen-fonts`, and it is the first automation.
+  declaration-driven like `iterm-screen-fonts`.
   The stable script owns CLI/status wiring;
   `macbook/scripts/cab_dimmer/model.py` owns display records and plug-in rules,
   `state_store.py` owns locked private state, and `displays.py` owns lazy
@@ -694,12 +643,8 @@ compare it with this checkout. Deployed files may differ from the repository.
   by directory/tool and redraws terminal output; pipes get the final listing only.
   Records mode (`SESSION_SEARCH_RECORDS=1`) is never grouped. The last `-d`, `-g` or
   `-e` wins in `llmsearch`; sessions and directory groups are newest first. Directory counts span sessions, and the latest matching event selects the resume command (mtime
-  fallback without timestamps). Headers are soft orange (256-colour 215) only
-  on terminals with no nonempty `NO_COLOR`; records and redirected output
-  remain plain.
-  All three commands accept `-t`/`--title` (alias `-n`/`--name`) for literal,
-  case-insensitive saved titles only, one hit per session with no directory fallback. `-N`, `-a N` and
-  `-b N` select context inside a matching message; `--` ends flag parsing.
+  fallback without timestamps). Usage, colour, title search (`-t`/`-n`) and context
+  flags (`-N`, `-a`, `-b`) are in `shared/README.md` (Session search).
   `-D`/`--here` keeps only sessions started in the shell's directory (`pwd -P`)
   or below it: `session_search_paths.py --under` rules out Claude project
   folders by their encoded name and Codex transcripts by their first line's
@@ -1058,10 +1003,8 @@ compare it with this checkout. Deployed files may differ from the repository.
   compaction files; `hooks/history-prune.ts` bounds them at session start
   (30 days, 64 MiB, preserving the current session). Its engine-free view
   modules (`codex/build.mjs` lists them) also make `codexclean`, the same view of a Codex session:
-  `codex/build.mjs` strips their types (Node >= 22.13) into plain modules that
-  run on the Pi's Node 20, and `zsh codex/deploy.zsh` installs them on the Pi,
-  then the Mac, in `~/.local/share/codexclean/` with a launcher at
-  `~/.local/bin/codexclean`. The installed copies don't follow the checkout:
+  `zsh codex/deploy.zsh` builds and installs it on the Pi, then the Mac (its README
+  says how). The installed copies don't follow the checkout:
   re-run the deploy after editing any of those modules.
 - `shared/claude-mods/session-history/` limits Claude Code prompt recall (Up,
   Down, Ctrl+P and Ctrl+N) to this session and its `+ho` parents. Its README
@@ -1138,10 +1081,9 @@ compare it with this checkout. Deployed files may differ from the repository.
   an exact torrent locator for continuity, not an inode-only exception.
   Older packages can open this schema but their matcher remains unsafe: rollback
   requires quiescing the service and restoring the matching pre-change backup.
-- Completed October 2026 video-catalog repairs are documented in
-  `pi/docs/media/VIDEO_LIBRARY.md` under "Catalog repair history". Their one-time
-  executables and exclusive tests are retained in Git history; runtime identity
-  matching and its regression tests remain in the active package.
+- Video-catalog repair history is in `pi/docs/media/VIDEO_LIBRARY.md` under
+  "Catalog repair history"; the one-time repair executables and their tests are in
+  Git history.
 - Cloud holds: `pi/scripts/backup/cloud_backup_control.py` shares admission and
   durable `pause.json` controls. `icloud_backup_control.py` and
   `time_machine_icloud_control.py` are fixed Pi/Mac entry points; their separate minute resume timers,
@@ -1234,8 +1176,8 @@ compare it with this checkout. Deployed files may differ from the repository.
   drain reaches only lock holders. `--user borg|exfat`
   targets that kind's job lock. A job that mounted a disk unmounts it only when
   `release_backup_disk_if_unused` proves no other holder. `backup_window.sh`
-  starts Borg and EXFAT concurrently. The former local-fairness lease, supervisor
-  and rollback helper are retired; a stale `local-fairness.json` is ignored.
+  starts Borg and EXFAT concurrently. The retired local-fairness lease's leftover
+  `local-fairness.json` is ignored.
   `pi/backup_local_deploy.sh` shares the remote contract for both targeted cloud
   installers. `backup_deploy_plan.sh` is their fixed source/destination, review,
   ownership, mode and first-install plan; `backup_deploy_transaction.sh` stages
@@ -1665,8 +1607,7 @@ extend that registry instead of adding per-test `sys.path` patches.
   inputs disable caching rather than silently disappearing from its key.
 - Coalescing: runs take an exclusive lock before fingerprinting and discovery,
   so a second session waits ("Waiting for another run_tests.py run...") and
-  then usually hits the cache for the same checkout and inputs. Runners from
-  before this change don't take the lock.
+  then usually hits the cache for the same checkout and inputs.
 - State lives in `<git common dir>/run_tests/` (`timings.json`,
   `passes.json`, `lock`): untracked and shared by all worktrees. Corrupt
   JSON is discarded; writes replace files atomically. The runner's CLI
@@ -1780,8 +1721,8 @@ mirrors it):
 - Its `__main__` writes `/run/van-dashboard/package-release` naming the scripts
   release it imported. `deploy_python.py` lists the unit in `EXTERNAL_CONSUMERS`,
   so release GC keeps that release while the dashboard runs.
-- Until the Pi is cut over, a release would strand the scripts-era unit, which
-  runs `-m pi.apps.van_dashboard` through `current`. The receiver refuses
+- A release would strand a scripts-era dashboard unit, which runs
+  `-m pi.apps.van_dashboard` through `current`. The receiver refuses
   `--activate`/`--update` unless systemd's effective state for each
   `EXTERNAL_CONSUMERS` unit matches `CONSUMER_LAUNCH_FORMS`: `/usr/bin/test`
   with any args, or `/usr/bin/python3 -P -m van_dashboard[.<submodule>]` with

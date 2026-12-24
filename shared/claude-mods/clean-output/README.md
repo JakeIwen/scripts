@@ -102,7 +102,8 @@ Claude Code loads the mod from the folder named in `settings.json`
 checkout, so `zsh deploy_pi.zsh` copies the tracked files there
 (`~/.local/share/claude-mods/clean-output/`) and runs the tests on the Pi's
 Claude Code; re-run it after any change. Open sessions pick up a new copy
-with `/reload-plugins`.
+with `/reload-plugins`. Check with `claude plugin validate .` and
+`claude plugin test .` from this folder.
 
 ## Adding filters
 
@@ -164,9 +165,3 @@ launcher at `~/.local/bin/codexclean`. The installed copies don't follow the
 checkout: re-run it after editing any of those modules. `codex/codexclean.test.mjs`
 (`node --test`) builds into a temp folder and runs the CLI against a
 synthetic Codex home.
-
-## Load it
-
-`~/.claude/settings.json` `env.CLAUDE_CODE_PLUGIN_DIRS` names this folder, so
-every interactive session loads it. Check with `claude plugin validate .` and
-`claude plugin test .` from this folder.
