@@ -102,8 +102,11 @@ python3 -m unittest pi.tests.network.test_connectivity_status
 ```
 
 mwan3 itself tracks by ping, with one reachable target sufficient for online
-(checked September 17), so it can call an uplink online while websites fail.
-This history records that case without changing failover policy.
+(checked during the September 17 website outage), so it can call an uplink online
+while websites fail. The cause of that outage was not established: later WAN tests,
+properly pinned to the uplink, passed Reddit, Google, Cloudflare and public DNS
+queries. This history records such cases without changing failover policy on an
+unproven cause.
 
 ## Simultaneous 5 GHz AP and client
 

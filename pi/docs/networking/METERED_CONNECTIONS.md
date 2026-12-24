@@ -284,7 +284,10 @@ a change to the whole cohort. Stored `policy.json` is version 2.
    `scripts/deploy.py`; it deploys the backend and frontend together).
    Check `http://vanpi:8788/api/metered`, the service journal and registry/state
    decoding, then open the OpenWrt sheet's Metered section in the browser. Neither
-   the backend nor reconciler requires a frontend build to start.
+   the backend nor reconciler requires a frontend build to start, but the old
+   Starlink-only switch must not be presented as a functioning permission control:
+   the storage status reports `allow_starlink_torrents` as a constant **false** and
+   it cannot grant an exemption.
 8. Deploy the updater, pull/review/push only the yt-dlp crontab admission prefix,
    and update only the reviewed `.bashrc` wrapper lines after comparing its live
    version; do not overwrite unrelated live additions. Deploy castit through its
@@ -316,3 +319,18 @@ Live checks still required after an explicitly authorized deployment: dashboard
 shutdown/restart independence, hotspot-to-metered failover, return with existing
 TCP/uTP peers, manual tagged/untagged holds, process/API failure, approval expiry,
 and preservation of ordinary disk/ignition/manual cloud holds.
+
+The Mac needs its own live verification after an install, and again on a rebuilt
+Mac:
+
+- **Location:** run `zsh macbook/metered/wifi_helper/verify.zsh`, after
+  `zsh macbook/metered/wifi_helper/build.zsh` has installed the
+  `~/Applications/MeteredWiFi.app` it launches. It reads the Wi-Fi network through a
+  temporary GUI LaunchAgent and fails while Location Services does not allow
+  Metered Wi-Fi. `install.zsh install` does not check this, so an
+  install can look successful while the SSID stays unreadable; away from the
+  verified home network that makes the verdict unknown, which counts as metered.
+- **Low Data Mode and LAN Time Machine:** run
+  `zsh macbook/metered/install_low_data_mode_sudoers.zsh` on the van LAN and
+  require the pass described under [Mac controller](#mac-controller) before
+  enabling the control.

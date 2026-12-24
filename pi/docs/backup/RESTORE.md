@@ -64,7 +64,8 @@ spacing and peer availability, while keeping its existing target safety checks.
 
 The normal per-card cadence and stale-warning basis are twice the rotation
 interval. Older saved A/B settings migrate to the A interval (or half B when only
-B was overridden), with other settings retained.
+B was overridden), with other settings retained. The migration changes no card or
+success timestamp.
 
 ## Scenario 1 — SD card died, hot spare is attached
 

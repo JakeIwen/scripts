@@ -205,8 +205,9 @@ priority, image-consistency and uplink checks still apply after manual resume.
   fresh upload or verification worker reports at least two minutes without
   progress. Stale progress is labeled separately; it does not prove a stall.
 - Root-private `history.json` retains the latest 100 attempts and 52 historical
-  verification successes. History is not a cloud inventory: retention may already
-  have removed older successful copies.
+  verification successes. It starts with the first run after the history feature
+  was deployed; earlier attempts are only in the systemd journal. History is not a
+  cloud inventory: retention may already have removed older successful copies.
 - `icloud_status.py` is a fixed read-only helper called by the dashboard. It
   reads local root-private status and systemd metadata only, exports safe reasons
   and numeric counters, and never reads Apple credentials. Dashboard polling

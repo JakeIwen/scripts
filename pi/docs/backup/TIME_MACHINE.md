@@ -21,10 +21,13 @@ for those files, including new or changed bands during the next cloud capture
 and its configured free-space reserve. Do not raise the limit or add unrelated
 data without reevaluating the combined live-image and staging allowance.
 
-History older than the current image is not available: Jacob authorized
-deleting the September image on 2026-10-28 to free about 469 GiB for cloud
-capture. Samba's `veto files = /archive/` hides the staging area from clients of
-the Time Machine share.
+History older than the current image is not available. The September image at
+`archive/pre-64m-20260920/m4mac.previous-time-machine-image` was deleted with
+Jacob's explicit authorization on 2026-10-28, freeing about 469 GiB after cloud
+capture failed its free-space check. The deletion covered only that image: the
+current `m4mac0.sparsebundle`, the frozen staging objects and the verified cloud
+generations were preserved. Samba's `veto files = /archive/` hides the staging area
+from clients of the Time Machine share.
 
 ## Establishing 64 MiB bands
 

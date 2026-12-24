@@ -167,10 +167,40 @@ add a swap file on the SD card; if memory runs short, raise zram's share in
 ## Orchestrator cutover checklist
 
 The Pi's package services are all activated; this checklist is for reactivating a
-service after a flat rollback, or for a rebuilt host. Run it **after merge**, from
-the primary Mac checkout. Stop other installers/factory smokes first. Recheck live
-units, dependencies and health; this runbook is not evidence they match the
-recorded 2026-10-03 state.
+service after a flat rollback, or for a rebuilt host that meets the prerequisites
+below. Run it **after merge**, from the primary Mac checkout. Stop other
+installers/factory smokes first. Recheck live units, dependencies and health; this
+runbook is not evidence they match the recorded 2026-10-03 state.
+
+### Rebuilt host prerequisites
+
+The three first switches below do not bootstrap an empty host. Before step 1:
+
+- Restore the flat units for `video-library.service`, `audiobooks.service` and
+  `bme280-mqtt.service` to `/etc/systemd/system/`, and the frozen
+  `/home/pi/scripts/python-automation/` tree they run. The original units are saved
+  as `pre-package-units/<unit>.backup/<unit>` under
+  `/home/pi/scripts/python-packages/`. First activation refuses when one of these
+  units is missing, or when its `ExecStart` is not the expected flat command.
+- Enable and start the restored units. The installer never enables a unit and
+  leaves an inactive one inactive, so the `active` checks below would fail.
+- Put `pi/sns.sh` at `/home/pi/sns.sh` by hand, and install VLC and the BME280 venv
+  (`/home/pi/pyvenv`). The packaged video unit's `ExecStartPre` checks require
+  `/home/pi/sns.sh` to be readable and `/usr/bin/vlc` to be executable. Broad sync
+  installs `sns.sh`, but only after every package service is activated.
+- Restore a `/home/pi/.bashrc` that matches a version of `pi/.bashrc` in this
+  checkout; broad sync's preflight refuses any other.
+
+Before step 4, also activate the fourth package unit, `vanpi-metered.service`,
+through the
+[metered deployment sequence](networking/METERED_CONNECTIONS.md#deployment-sequence).
+It has no flat predecessor, so its first activation requires the unit, its drop-ins
+and its saved state to be absent. Until it is activated, `--update` without
+`--service` refuses with `explicit --activate --service vanpi-metered.service
+required`, and broad sync refuses because it needs `activated.json` and the
+`service-state/<unit>.json` marker of every package unit.
+
+### Checklist
 
 ```bash
 cd /Users/jacobr/dev/scripts
@@ -224,7 +254,8 @@ lines alone are not proof; the subscription deliberately ignores retained sample
 A timeout or missing samples is a failed verification. Preserve the existing
 venv/interpreter.
 
-**4. All records, idempotence, then utility/home-file sync**.
+**4. All records, idempotence, then utility/home-file sync**. All four package
+units, `vanpi-metered.service` included, must be activated first.
 
 ```bash
 ssh pi@vanpi 'for u in video-library audiobooks bme280-mqtt; do /usr/bin/systemctl show -p ActiveState -p MainPID -p InvocationID "$u.service"; /usr/bin/python3 -m json.tool "/run/$u/package-release"; done'
@@ -235,10 +266,16 @@ ssh pi@vanpi '/usr/bin/readlink -e /home/pi/scripts/python-packages/current; /us
 
 Each active record must match systemd PID/invocation and name
 `.../releases/<digest>/pi`. The repeated identical update should report
-`"restarted": []`. Broad sync may independently update non-Python
+`"restarted": []`. Broad sync supplies the utility shell files (`.bashrc`,
+`sns.sh`) without flattening anything. It may independently update non-Python
 dependencies/compute; review their own validation. Expect no package-record
-warnings. The package video unit supplies the Sonos path itself, so it has no
-prerequisite on `.bashrc` or `sns.sh`.
+warnings.
+
+On a host that already has working shell files, the first switches do not need new
+versions of them: the package video unit supplies the Sonos path itself, so it has
+no prerequisite on a new `.bashrc` or `sns.sh`, and older interactive helpers keep
+using the frozen flat copy until broad sync. The video unit does require a readable
+`/home/pi/sns.sh` to exist, which matters on a rebuilt host.
 
 If any step fails, stop and inspect logs. New tracebacks, import errors, missing
 prechecks, ownership errors, restart loops or API regressions are rollback
