@@ -86,7 +86,7 @@ with mode 0400 or 0600. The exclusive `time-machine` job lock excludes a live wr
 unreferenced temporaries can be recovered even before the first capture index
 exists; arbitrary writable objects still stop cleanup.
 
-The existing wrapper exposes `--staging-gc-plan` and `--staging-gc-apply`; both
+The wrapper exposes `--staging-gc-plan` and `--staging-gc-apply`; both
 require its usual job and disk locks and the disk/ignition guards. Plan prints candidate
 count and allocated bytes without deleting objects. Apply makes a fresh plan;
 it does not trust an old candidate list. The worker records cleanup totals in
@@ -357,8 +357,7 @@ and the isolated tests' temporary fixtures; it is not a redeployment. Stages
 are retained for inspection, as with ordinary deployment.
 
 Cloud/store/settings/priority, stubbed Samba-control and other portable checks
-are no longer repeated on the target. Some removed commands also contained
-target-only coverage: held-lock staging, pipeline admission, Time Machine
+do not run on the target. Held-lock staging, pipeline admission, Time Machine
 process evidence, Python resource-lock inheritance/enumeration and deployment
 preflight smokes require Linux, as does the OpenWrt schedule suite. The iCloud
 worker's Borg round-trip and real-rclone cases also skip on the Mac; download

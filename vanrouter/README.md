@@ -17,9 +17,9 @@ tag. The existing remote logger retains those records on vanpi, allowing a
 future incident to distinguish a Wi-Fi/hotspot gateway failure from loss beyond
 the phone.
 
-The live `clientwan` mwan3 tracker is intentionally less aggressive than its
-old two-down/one-up configuration: five failed rounds mark it offline and three
-successful recovery rounds bring it back. This avoids withdrawing the only
+The live `clientwan` mwan3 tracker is deliberately slow to react: five failed
+rounds mark it offline and three successful recovery rounds bring it back
+(two-down/one-up was too aggressive). This avoids withdrawing the only
 usable default route and flushing connection tracking for very short cellular
 or hotspot interruptions.
 
@@ -101,11 +101,9 @@ python3 vanrouter/tests/test_uplink_https_monitor.py
 python3 -m unittest pi.tests.network.test_connectivity_status
 ```
 
-During the September 17 website outage investigation, mwan3 still used ping
-tracking with one reachable target sufficient for online. Subsequent properly
-pinned WAN tests passed Reddit, Google, Cloudflare, and public DNS queries, so
-the earlier cause could not be established. The new history addresses that
-observability gap without changing failover policy based on an unproven cause.
+mwan3 itself tracks by ping, with one reachable target sufficient for online
+(checked September 17), so it can call an uplink online while websites fail.
+This history records that case without changing failover policy.
 
 ## Simultaneous 5 GHz AP and client
 

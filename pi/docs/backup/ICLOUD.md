@@ -29,7 +29,7 @@ size. This design trades bandwidth for independent, verifiable recovery copies.
   It uses rclone's actual bytes/check/list counters, streamed download bytes,
   or local Borg/rsync process-tree I/O. Elapsed-time/error messages do not count
   as transfer progress. Interactive login is exempt from this watchdog.
-- The upload no longer yields to the daily local-backup window: local jobs own
+- Uploads do not yield to the daily local-backup window: local jobs own
   different resources. If Borg needs the repository while the worker is still
   copying it, Borg waits up to `BORG_REPO_LOCK_WAIT_SECONDS`; if the worker
   needs it while Borg runs, the worker defers to its next hourly timer.
@@ -205,9 +205,8 @@ priority, image-consistency and uplink checks still apply after manual resume.
   fresh upload or verification worker reports at least two minutes without
   progress. Stale progress is labeled separately; it does not prove a stall.
 - Root-private `history.json` retains the latest 100 attempts and 52 historical
-  verification successes. Tracking starts with the first run after this feature
-  is deployed; earlier attempts remain in the systemd journal. History is not
-  a cloud inventory: retention may already have removed older successful copies.
+  verification successes. History is not a cloud inventory: retention may already
+  have removed older successful copies.
 - `icloud_status.py` is a fixed read-only helper called by the dashboard. It
   reads local root-private status and systemd metadata only, exports safe reasons
   and numeric counters, and never reads Apple credentials. Dashboard polling
