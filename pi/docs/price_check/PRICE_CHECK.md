@@ -12,14 +12,14 @@ It stores Amazon price watches, eBay saved searches, current and previously
 seen eBay item IDs, permanent result dismissals, and recent check status. The
 database directory is mode `700` and the database is mode `600`.
 
-The existing price-check cron entry runs both product and saved-search checks.
+The price-check cron entry and the dashboard's **Check all now** button run both
+product and saved-search checks.
 The dashboard stores the last successfully resolved human-readable description
 beside the price-check database, keyed by the exact five-field expression.
 Routine tile and sheet refreshes therefore read the live crontab but do not
-repeatedly call the external cron-description service. Editing a schedule still
+repeatedly call the external cron-description service. Editing a schedule
 requests a fresh preview, and a changed crontab expression invalidates the
 cached description automatically.
-The dashboard's **Check all now** button does the same.
 
 ## Haveno XMR offers
 
@@ -76,11 +76,11 @@ Do not use a logged-in eBay session.
 ### Automatic recovery
 
 A failed eBay check queues a durable request in `search_browser_refresh` in
-the existing private database. The Mac's `com.jacobr.deal-watch-refresh`
-LaunchAgent polls over SSH to `vanpi.lan` every five minutes. It uses the existing
+the private database. The Mac's `com.jacobr.deal-watch-refresh`
+LaunchAgent polls over SSH to `vanpi.lan` every five minutes. It uses the
 clean headless browser MCP service at `http://localhost:8931/mcp`, with an
 isolated signed-out context and its own private anonymous browser state. It never
-launches a browser or accesses daily Chrome.
+launches a browser or accesses Jacob's daily browser.
 The Mac must be awake and logged in, with the managed clean service available.
 The five-minute LaunchAgent discovers new work; once recovery starts, the worker
 stays running and follows the Pi's six-minute retry schedule.
@@ -109,16 +109,15 @@ There are no immediate eBay failure ntfy alerts. Failure 50 sends one exhaustion
 alert and stops automatic recovery for that search. Delivery failures retry the
 alert without restarting browser attempts. Regular scheduled checks continue;
 a successful check clears the exhausted state, or the explicit bridge `request`
-command can restart recovery. Alerts for new listings and product-price alerts
-retain their existing behavior. Errors and the last good results remain visible
+command can restart recovery. Errors and the last good results remain visible
 in Deal Watch throughout recovery.
 
 The browser sends the rendered HTML and final URL over SSH stdin. Scripts,
 styles, embedded frames and hidden inputs are removed from the snapshot. The Pi
 validates the exact target query and current attempt, parses this page with the
-existing eBay parser, and uses the normal result store and new-listing alerts.
-It makes no second eBay request. Dismissals, previously seen item IDs, and the
-boundary before "Results matching fewer words" retain their existing behavior.
+ordinary eBay parser, and uses the normal result store and new-listing alerts,
+so dismissals, previously seen item IDs, and the boundary before "Results
+matching fewer words" apply as usual. It makes no second eBay request.
 
 `search_watch/browser_results.py` owns the submission/receipt contracts and
 validation. `browser_capture_limits.json` supplies both hosts' byte limits:
@@ -130,11 +129,11 @@ storage does not restart browser recovery.
 
 Cookies remain in the Mac's private anonymous browser state. Browser recovery
 does not export credentials or replace either host's `.ebay_headers` file.
-Normal scheduled checks still use the Pi's existing headers when they work;
-otherwise browser recovery supplies the results directly. The old explicit
-`install` bridge command remains available for compatibility and validates
-submitted headers on the Pi before replacement. It is not used by the worker.
-`browser_headers.json` remains the allowlist for those legacy header files;
+Normal scheduled checks use the Pi's existing headers when they work;
+otherwise browser recovery supplies the results directly. The explicit
+`install` bridge command, kept for compatibility and not used by the worker,
+validates submitted headers on the Pi before replacement.
+`browser_headers.json` is the allowlist for those legacy header files;
 preserve full Chromium captures without adding the two-line Firefox defaults.
 
 Install the scheduled hook from a normal Mac Terminal in this checkout:
@@ -158,8 +157,7 @@ starts or explicitly restarts recovery, `claim` leases a pending attempt,
 `recheck` tests whether that request still needs recovery using the existing
 headers, `failed` acknowledges a failed attempt idempotently, `status` returns
 the next retry delay, and `results` accepts the validated browser page.
-The bridge owns the retry counter and exhaustion notification. All normal checks
-retain the existing schedule.
+The bridge owns the retry counter and exhaustion notification.
 
 ### Manual header fallback
 
@@ -193,7 +191,7 @@ Every failure preserves the most recent successful price or query results.
 
 ## Command line
 
-Product helper functions continue to use the same database:
+Product helper functions use the same database:
 
 ```bash
 add_pricecheck amazon 55 'https://www.amazon.com/dp/…' 'Friendly title'

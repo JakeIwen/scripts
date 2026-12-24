@@ -26,8 +26,8 @@ Verified on `vanpi` on 2026-11-16.
    greyed out in the volume menu. A boot unit runs detection and re-forces the
    connector (piece 2).
 
-Both pieces are required. The EDID patch alone was installed first, and a reboot
-still showed the jack off.
+Both pieces are required: with the EDID patch alone, the jack is still off after a
+reboot.
 
 ## Kernel command line
 
@@ -137,5 +137,3 @@ sudo update-initramfs -u -k "$(uname -r)"
 
 The kernel command line is separate: removing the forcing arguments needs an edit
 to `/boot/firmware/cmdline.txt` and a reboot.
-
-Both changes were reviewed by GPT-6 Astra before install.

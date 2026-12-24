@@ -57,9 +57,9 @@ publish a release without restarting any service.
 | Consumer | Owner and runtime |
 | --- | --- |
 | `van-dashboard.service` | Not a package unit: the van-dashboard repo (`~/dev/van-dashboard`) deploys, restarts and rolls back its backend and React releases under `/home/pi/van_dashboard/`. Its `PYTHONPATH` puts `current` second, for `pi.apps.metered`, `shared.metered`, `pi.package_runtime` and the media organizer records; it records its pinned release in `/run/van-dashboard/package-release`, and GC keeps that release (`EXTERNAL_CONSUMERS`). A package update never restarts it. `--activate`/`--update` and broad sync's preflight accept only `/usr/bin/test` prechecks and `/usr/bin/python3 -P -m van_dashboard[.<submodule>]` launches, with separate tokens and optional arguments, in systemd's effective commands and every non-empty on-disk Exec directive. Unknown launchers, pending reloads, unreadable files and incomplete state refuse; genuinely absent units pass. The explicit property query excludes ExecMain status metadata. |
-| `video-library.service` | Package; `/usr/bin/python3 -P -m pi.apps.video_library`; port 8789. Original DISPLAY, DBUS, Sonos/VLC and data/migration behavior is unchanged. |
+| `video-library.service` | Package; `/usr/bin/python3 -P -m pi.apps.video_library`; port 8789; DISPLAY and DBUS set for Sonos/VLC. |
 | `audiobooks.service` | Package; `/usr/bin/python3 -P -m pi.apps.audiobooks`; port 8787. |
-| `bme280-mqtt.service` | Package; `/home/pi/pyvenv/bin/python -P -m pi.apps.bme280`; existing sensor/MQTT environment. |
+| `bme280-mqtt.service` | Package; `/home/pi/pyvenv/bin/python -P -m pi.apps.bme280`. |
 | `pi/.bashrc` | Package-root/utility PYTHONPATH and current-release `ipinfo`, VLC and Sonos helper paths; installed by broad sync. |
 | `pi/sns.sh` | Sonos wrapper; preserves an inherited import path (including the saved flat video unit on rollback) and supplies package utility paths for clean interactive use. Runs shared argv validation without ALSA changes; the exec-only movie check remains compatible with frozen rollback. |
 | `pi/scripts/log_position.sh` | Calls the current release's VLC helper; installed by broad sync. |
@@ -74,15 +74,12 @@ includes `current/shared/python` for the `sns.sh` subprocess. `pi.__path__` (and
 at import time. Bytecode writing is disabled for every package service and the shell
 utility entrypoints, so interactive imports cannot dirty releases with `__pycache__`.
 
-The video unit's existing Python/asset prechecks now point into the package tree,
-including nested `players/` and `shared/python/sonos_tasks.py`. Its `/home/pi/sns.sh`
-and `/usr/bin/vlc` checks and DISPLAY/DBUS settings remain unchanged. Audiobooks
-and BME280 gain PYTHONPATH, no-bytecode and private runtime-directory settings.
-All three gain a record-writing `__main__.py`; application logic is unchanged.
-`players/` remains a namespace subpackage; video imports are package-only.
-`video_library_server.py` retains the package entrypoint's `main` dispatch, and
-`video_asset_catalog.py` retains its public `__all__` exports; both files remain
-for the unit's readability prechecks.
+The video unit's Python/asset prechecks point into the package tree, including
+nested `players/` and `shared/python/sonos_tasks.py`; it also checks
+`/home/pi/sns.sh` and `/usr/bin/vlc`. `players/` is a namespace subpackage; video
+imports are package-only. `video_library_server.py` holds the package entrypoint's
+`main` dispatch and `video_asset_catalog.py` its public `__all__` exports; both
+files must stay for the unit's readability prechecks.
 
 Each service has its own digest: its entire allowlisted app (video includes assets
 and players), common Pi initializers/record helper, and for video the Sonos helper
@@ -130,13 +127,12 @@ and non-package units, then runs **only** `deploy_python.py --update`, then the
 conditional compute installer from `VAN_COMPUTE_CHECKOUT` last. The package
 `SERVICES` table supplies the
 local `--list-units` exclusion list; generic service staging cannot install any
-package unit. The independent storage exclusion file continues to
-protect recorder/storage ownership. `update_services.sh` is otherwise unchanged.
+package unit. The independent storage exclusion file protects recorder/storage
+ownership.
 
-`--legacy-flatten` is retained only to fail with an explicit retired/frozen-tree
-error, including dry-run; its mapping and copy implementation are gone.
-`pi/deploy_video_library.sh` also refuses without connecting and points to the
-package installer. Its old `--rollback` to v1 is deliberately retired: rewriting
+`--legacy-flatten` only fails with an explicit retired/frozen-tree error,
+including dry-run. `pi/deploy_video_library.sh` also refuses without connecting
+and points to the package installer. Its `--rollback` to v1 is deliberately retired: rewriting
 the only frozen fallback or installing a flat unit behind package state is not a
 safe escape hatch. Use saved-unit rollback instead. Video database rollback and
 v1 migration recovery are separate from package rollback; neither this cutover
@@ -170,10 +166,11 @@ add a swap file on the SD card; if memory runs short, raise zram's share in
 
 ## Orchestrator cutover checklist
 
-Run these commands **after merge**, from the primary Mac checkout. No commands in
-this checklist were run against the Pi by the implementation agent. Stop other
-installers/factory smokes first. Recheck live units, dependencies and health; this
-runbook is not evidence they match the recorded 2026-10-03 state.
+The Pi's package services are all activated; this checklist is for reactivating a
+service after a flat rollback, or for a rebuilt host. Run it **after merge**, from
+the primary Mac checkout. Stop other installers/factory smokes first. Recheck live
+units, dependencies and health; this runbook is not evidence they match the
+recorded 2026-10-03 state.
 
 ```bash
 cd /Users/jacobr/dev/scripts
@@ -238,12 +235,10 @@ ssh pi@vanpi '/usr/bin/readlink -e /home/pi/scripts/python-packages/current; /us
 
 Each active record must match systemd PID/invocation and name
 `.../releases/<digest>/pi`. The repeated identical update should report
-`"restarted": []`. Broad sync now supplies the utility shell edits without
-flattening anything. It may independently update non-Python dependencies/compute;
-review their own validation. Expect no package-record warnings. Before broad
-sync, the old interactive helpers intentionally still use the frozen flat copy;
-the package video unit already supplies the Sonos path, so it has no prerequisite
-on a new `.bashrc` or `sns.sh`.
+`"restarted": []`. Broad sync may independently update non-Python
+dependencies/compute; review their own validation. Expect no package-record
+warnings. The package video unit supplies the Sonos path itself, so it has no
+prerequisite on `.bashrc` or `sns.sh`.
 
 If any step fails, stop and inspect logs. New tracebacks, import errors, missing
 prechecks, ownership errors, restart loops or API regressions are rollback
@@ -324,7 +319,7 @@ flat during partial cutover or rollback. Immediately after a Type=simple restart
 systemd can return before the entrypoint writes its record; a later install
 retries GC. Do not treat an install's success as proof collection ran.
 
-The collector retains the existing safety boundary: held lock/inode, canonical
+The collector's safety boundary: held lock/inode, canonical
 owned root, exact release names, recognized manifests/trees, filesystem identity,
 no symlinks/hardlinks/foreign or writable nodes, no unknown files, and complete
 mountinfo checks including same-device bind mounts. It revalidates immediately
