@@ -373,6 +373,12 @@ class StandbyTests(StandbyCase):
         self.probes.probes.router = STANDBY_ROUTER.replace(PIN, OTHER_METERED)
         self.refused('uplink:metered-uplink')
 
+    def test_partial_route_never_qualifies_for_online_standby_proof(self):
+        self.grant()
+        self.probes.probes.router = selected_wan(OFFLINE, rows=' clientwan (99%)\n')
+        self.refused(REJECTED)
+        self.assertNotIn(('uplink', (strict.ANTENNA_MEMBER_FLAG,)), self.probes.calls)
+
     def test_known_selected_outage_outranks_a_failed_standby_probe(self):
         self.grant()
         self.probes.probes.router = selected_wan(OFFLINE, rows=ACTIVE_MEMBER)
@@ -383,6 +389,8 @@ class StandbyTests(StandbyCase):
         self.grant()
         self.verdict = {'allowed': False, 'reason': HELD}
         self.refused('metered:')
+        self.verdict = {'allowed': True, 'reason': 'unmetered', 'extra': True}
+        self.refused('metered:invalid-response')
         self.probes.probes.router = STANDBY_ROUTER.replace(PIN, STARLINK)
         self.verdict = None
         self.admitted()
