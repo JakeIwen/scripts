@@ -327,8 +327,11 @@ Mac:
   `zsh macbook/metered/wifi_helper/build.zsh` has installed the
   `~/Applications/MeteredWiFi.app` it launches. It reads the Wi-Fi network through a
   temporary GUI LaunchAgent and fails while Location Services does not allow
-  Metered Wi-Fi. `install.zsh install` does not check this, so an
-  install can look successful while the SSID stays unreadable; away from the
+  Metered Wi-Fi. Where Location access is still undetermined, first launch the
+  helper with `--request-authorization`
+  (`open ~/Applications/MeteredWiFi.app --args --request-authorization`), because
+  neither `build.zsh` nor `verify.zsh` requests it. `install.zsh install` does not
+  check this, so an install can look successful while the SSID stays unreadable; away from the
   verified home network that makes the verdict unknown, which counts as metered.
 - **Low Data Mode and LAN Time Machine:** run
   `zsh macbook/metered/install_low_data_mode_sudoers.zsh` on the van LAN and
