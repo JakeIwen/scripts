@@ -5,11 +5,14 @@ item dimensions that exceed their maximum dimensions, using BTT's scripting API.
 It reads the complete Media tree through `get_trigger`, including nested menus.
 It does not query a filtered child list or edit BTT's SQLite database.
 
-Item heights and valid custom widths, including the Notes buttons, Tools button,
+Valid heights and valid widths, including the Notes buttons, Tools button,
 and variable-width media status, are preserved, as are the root menu dimensions,
 row break, item order, fonts, text, actions, scripts, visibility, and padding. The
 valid separate Notes/Performance Audio dropdowns are outside this repair's scope.
 A button may change visibly if BTT resolved its contradictory bounds differently.
+
+On 2026-09-18, BTT 6.826 (2026091506) had 64 conflicting widths; the repair keeps
+each minimum width, a conservative fallback to the established button sizes.
 
 Conflicting bounds are not proven to cause BTT hangs: the one hang sample taken
 implicated main-thread UI observer bookkeeping.

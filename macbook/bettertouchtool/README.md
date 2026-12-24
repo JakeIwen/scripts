@@ -53,7 +53,9 @@ For example, preview a style change, then apply it:
 preferences, clipboard history, or whole application state. It is **not a complete
 application restore point**. Cron's rotating full-folder copies (`btt_backup.zsh`)
 are taken while BTT runs, and each replaces an old backup slot; `guard` checkpoints
-are the consistent backup. This CLI exposes no generic full-database restore. Never
+are the consistent backup. Run a manual full-folder backup with BetterTouchTool
+stopped, because a copy taken during database writes can replace a recovery slot
+with inconsistent files. This CLI exposes no generic full-database restore. Never
 overwrite live Core Data files while BTT is running.
 
 `restore-media` is narrower: it requires the main Media tree to be entirely

@@ -576,7 +576,7 @@ each `scripts/cab_dimmer/` module owns.
   Settings section. The **Enabled** setting controls automatic plug-in actions;
   when off, the agent still records monitor changes and plug-ins but leaves the
   lights alone.
-- State is stored privately in
+- State is written atomically and stored privately in
   `~/.local/state/display-cab-dimmer/state.json`. It records the agent,
   matching monitors, the latest plug-in, and the latest automatic or manual
   outcome. The Mac Panel's Automations section shows this status and provides a
@@ -589,7 +589,8 @@ each `scripts/cab_dimmer/` module owns.
 
 ## Log inventory and rotation
 
-`scripts/log_rotate.py` keeps the Mac's job logs from growing without bound. It lists every log the Mac's jobs write and rotates
+`scripts/log_rotate.py` keeps the Mac's job logs from growing without bound, because
+backups copy them. It lists every log the Mac's jobs write and rotates
 any over its limit in place by copy-truncate: the bytes go to `<log>.1.gz`
 (older copies shift to `.2.gz` and so on, past `keep` they are deleted), then
 the same inode is truncated, so launchd and cron, which hold the file open for
