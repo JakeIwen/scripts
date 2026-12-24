@@ -18,12 +18,10 @@ restart, layout change, or extra hover actions are needed.
 Recent Notes lists the ten most recently modified notes. Pinned Notes lists the
 notes pinned in Apple Notes, newest modified first. Deleted notes, notes in
 Recently Deleted, and incomplete records without folders/titles are excluded.
-The current data has 23 valid pins. This count is not hardcoded.
 
 Each note opens by its Notes object ID using `macbook/scripts/show_note.sh`,
-avoiding title ambiguity and replacing the stale `sh/show_note.sh` action.
-The old hardcoded Guitar Songs item and old Back rows are retired; the installer
-backs them up with the full original Media menu before changing BTT.
+avoiding title ambiguity. The installer retires the hardcoded Guitar Songs item
+and old Back rows, after backing them up with the full original Media menu.
 The two dropdown containers deliberately appear in BTT's top-level menu list;
 their launch buttons remain inside Media. "Items in Group: 0" is expected for
 these containers because their rows are generated at runtime.
@@ -75,7 +73,7 @@ Terminal access does not prove BTT access; if a dropdown reports an access error
 check BTT's Full Disk Access permission and restart it.
 
 If BTT requests permission to control Notes when opening a row, allow it: the
-existing note-opening helper uses Notes' scripting interface to display the note.
+note-opening helper uses Notes' scripting interface to display the note.
 
 ## Diagnostics
 
@@ -105,11 +103,7 @@ cd ~/dev/scripts
 Backups contain the complete original menu, which can contain sensitive action
 payloads. Keep them local. To restore, use the backup's two original note-button
 definitions through BTT's API; do not paste the complete Media menu over the live
-one or directly edit BTT's database. The new dropdowns are independent and can
+one or directly edit BTT's database. The dropdowns are independent and can
 be disabled after restoring the original buttons.
 
-Validation: metadata queries against the live Notes store; fixture tests for
-pinning, recent sort, deletion/trash/orphan filtering, correct object IDs, shell
-quoting, and schema changes. Mocked BTT tests check backup-before-write, fixed
-titles, vertical menus, preserved siblings/order, idempotence, and failures.
-Actual BTT UI and note opening require the user's Terminal/GUI session.
+BTT UI checks and note opening require the user's Terminal/GUI session.

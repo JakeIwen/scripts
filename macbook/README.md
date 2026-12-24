@@ -74,9 +74,8 @@ Install it from a Terminal that has Full Disk Access:
 ```
 
 The installer disables the built-in automatic schedule before loading the
-LaunchAgent, preventing the original hourly failure notifications and avoiding
-two competing schedulers. Normal unavailable states are silent. To inspect the
-current decision manually:
+LaunchAgent, so two schedulers never compete. Normal unavailable states are
+silent. To inspect the current decision manually:
 
 ```sh
 ~/Library/Application\ Support/vanpi-time-machine/start_vanpi_time_machine_backup.zsh --check
@@ -94,7 +93,7 @@ To return to Apple's scheduler, unload
 ## M4 compute worker for vanpi
 
 The outbound-only worker for offline CAN analysis submitted by agents on vanpi,
-and its coupled installer, moved to the standalone repository
+and its coupled installer, live in the standalone repository
 `/Users/jacobr/dev/van-compute`. See its `pi/docs/compute/VAN_COMPUTE.md`.
 
 ## Agent ntfy alerts
@@ -107,7 +106,7 @@ over SSH, so notification credentials remain on vanpi.
 
 ## Codex release cleanup
 
-`../shared/sh/cleanup_codex_releases.py` (also reachable at the old
+`../shared/sh/cleanup_codex_releases.py` (also reachable through the
 `scripts/cleanup_codex_releases.py` symlink, which the installed cron entry
 uses) previews removal from the invoking account's
 `~/.codex/packages/standalone/releases/`; `--apply` deletes. The Pi runs the same
@@ -167,8 +166,9 @@ lock, 3 for an unsafe install or a managed, unknown or ambiguous job refusal, an
 jobs so a paused job cannot silently retain a moved repo script. Jobs append
 stdout and stderr to the ignored `log/` directory.
 
-- `time_machine_exclude_node_modules.sh` (hourly) sticky-excludes new
-  `node_modules` under `~/ais` and `~/dev` from Time Machine. Rerun it by hand
+- `time_machine_exclusions.sh` (hourly) sticky-excludes from Time Machine new
+  `node_modules` under `~/ais` and `~/dev`, plus the script's fixed list of
+  reinstallable folders and constantly rewritten SQLite files. Rerun it by hand
   after a fresh `npm install` if the next backup must skip it.
 - `btt_backup.zsh` (hourly, daily 15:00, weekly Sunday 15:00) rotates whole
   BetterTouchTool folder copies through `~/backups/BetterTouchTool/<tier>/btt1`–`btt9`.
@@ -560,11 +560,8 @@ check is skipped and the baseline kept, and the agent retries its first reading
 in-process every 5 s instead of exiting. A cable or dock that
 drops both monitors for longer than the settle time does count.
 
-The stable script remains the LaunchAgent and automation entry. Its pure display
-records and plug-in decisions live in `scripts/cab_dimmer/model.py`, private
-atomic state in `state_store.py`, lazy CoreGraphics access in `displays.py`,
-dashboard HTTP in `dashboard.py`, and callback/poll ordering in `runtime.py`.
-Read-only Mac Panel/CLI status rendering lives in `status.py`.
+The script is the LaunchAgent and automation entry; the root `AGENTS.md` says what
+each `scripts/cab_dimmer/` module owns.
 
 - Install or update: `zsh /Users/jacobr/dev/scripts/macbook/scripts/install_display_cab_dimmer.zsh`.
 - Try it manually from the repo root: `PYTHONPATH=shared/python
@@ -592,8 +589,7 @@ Read-only Mac Panel/CLI status rendering lives in `status.py`.
 
 ## Log inventory and rotation
 
-`scripts/log_rotate.py` keeps the Mac's job logs from growing without bound,
-now that backups copy them. It lists every log the Mac's jobs write and rotates
+`scripts/log_rotate.py` keeps the Mac's job logs from growing without bound. It lists every log the Mac's jobs write and rotates
 any over its limit in place by copy-truncate: the bytes go to `<log>.1.gz`
 (older copies shift to `.2.gz` and so on, past `keep` they are deleted), then
 the same inode is truncated, so launchd and cron, which hold the file open for
@@ -703,6 +699,4 @@ runtime providers and feature installers.
 ```
 
 Style/setup/repair commands inspect by default and require `--apply` for live
-changes. Historical incident notes remain under `bettertouchtool/one_off_fixes/`;
-the completed migration and superseded repair executables are in Git history.
-Keep personal exports and snapshots in ignored output directories, not Git.
+changes. Keep personal exports and snapshots in ignored output directories, not Git.

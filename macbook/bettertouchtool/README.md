@@ -6,8 +6,7 @@ Use one maintenance entry point:
 /usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py --help
 ```
 
-The underlying current script paths remain available for compatibility. Runtime
-providers and app-specific installers have not moved.
+The underlying scripts can also be run directly by path.
 
 ## Maintained commands
 
@@ -52,10 +51,10 @@ For example, preview a style change, then apply it:
 
 `backup` saves the SQLite configuration, not the external preset images,
 preferences, clipboard history, or whole application state. It is **not a complete
-application restore point**. Existing full-folder rotating backup automation
-(`btt_backup.zsh`) is retained, but is legacy: run it with BTT stopped and understand
-that it replaces an old backup slot. No generic full-database restore is exposed
-by the new CLI. Never overwrite live Core Data files while BTT is running.
+application restore point**. Cron's rotating full-folder copies (`btt_backup.zsh`)
+are taken while BTT runs, and each replaces an old backup slot; `guard` checkpoints
+are the consistent backup. This CLI exposes no generic full-database restore. Never
+overwrite live Core Data files while BTT is running.
 
 `restore-media` is narrower: it requires the main Media tree to be entirely
 absent, matches an exported tree to its companion SQLite snapshot, verifies the
@@ -75,8 +74,8 @@ import a full preset. Once BTT has saved its disabled root, inspect a guarded
 resume with `restore-media --resume`. Add `--apply` to continue. Resume requires
 a matching pre-creation backup and exact saved records; it skips those records
 and creates only missing descendants. Changed/enabled roots or unexpected
-children are rejected. Save checks poll for up to60seconds and stop immediately
-when complete; they no longer abort after8seconds.
+children are rejected. Save checks poll for up to 60 seconds and stop immediately
+when complete.
 
 ## Code organization
 
@@ -143,8 +142,7 @@ installers do not retroactively bless earlier repairs or unrelated damage.
 
 Not wired: Custom Conversion, Performance Audio, Strip Metadata, Notes, sizing
 repair/restore and playback-status tuning currently verify API readback, not a
-complete saved-state contract with an edit receipt. Their existing behavior is
-unchanged. `build_performance_audio_menu.py` only generates files. Their edits,
+complete saved-state contract with an edit receipt. `build_performance_audio_menu.py` only generates files. Their edits,
 like those of the unwired top-level installers (editing keys), reach the
 checkpoint through edit acceptance below. Guard's own `repair --apply` restores the
 checkpoint and never replaces it.
@@ -298,7 +296,7 @@ store or a Guard checkpoint's `configuration.sqlite`.
 In the 6.826 era BTT emptied its Trash and deleted every trigger linked to Trash
 **and** Global, which a restore from Trash can leave behind (SHRG, L3K, JQQ, .PRY
 and AQB were restored on 2026-10-31). The preview's `at_risk_trash_linked` lists
-current triggers in that state. Guard now watches top-level key sequences (above),
+current triggers in that state. Guard watches top-level key sequences (above),
 so a lost one alerts and `guard repair --apply` recreates it from the checkpoint;
 this restore covers sequences lost before a checkpoint held them.
 
@@ -314,7 +312,7 @@ and the saved store, check its condition with `text_editing_conditions.js`
 
 For the "Insert/Type/Paste Custom Text" action (118, BTT 6.885),
 `BTTActionTextToPaste` must be RTF: with plain text, the first `ldev` deleted the
-typed word and pasted nothing (2026-11-02). `ldev` now uses `lfd`'s RTF wrapper
+typed word and pasted nothing (2026-11-02). `ldev` uses `lfd`'s RTF wrapper
 with the text swapped; `COSNT…` and `SHRG` still store plain text.
 
 `ldev` (UUID `77FDBD40-FC3E-542D-9125-39C84EF98B3B`) pastes `lionfeather.dev`
@@ -453,8 +451,7 @@ Live checks still owed to Jacob (offline fixtures are not proof of BTT delivery)
 - Finder must paste only once, with both native data and a stale tagged clipboard.
 - After a BTT relaunch, normal Cmd-V must still work; with nothing focused (for
   example Preview), the key must pass through rather than be swallowed.
-- Verify Cmd-X and its warning notification in TextEdit. No live keypress, focus
-  changes or general-pasteboard probes were performed for these review fixes.
+- Verify Cmd-X and its warning notification in TextEdit.
 
 Notifications retain BTT's documented unnamed body parameter (`""`), not `text`:
 [CLI command reference, display_notification](https://docs.folivora.ai/docs/scripting/cli/).
@@ -619,10 +616,10 @@ checks for concurrent changes, and patches individual command fields through
 BTT's API. No parent menu is reimported; arguments, layout, titles and ordering
 are preserved. Disabled entries, inactive presets and Touch Bar records are
 excluded. Mappings are reviewed exact file moves, not broad directory rewrites.
-The old missing Python3.9 interpreter is replaced only for the migrated,
+The missing Python 3.9 interpreter is replaced only for the
 standard-library-only wake-device helper. No action is executed during testing.
 
-BTT can delay disk saves beyond60seconds. Runtime readback and saved-state
+BTT can delay disk saves beyond 60 seconds. Runtime readback and saved-state
 verification are reported separately; if saving is pending, don't restart yet.
 Run the preview again later: zero stale actions confirms the path changes reached
 the saved configuration. Do not rerun Media restoration to fix paths.
@@ -668,8 +665,8 @@ workers; direct worker invocation must supply the matching suite-path argument.
 `btt_common.py --media-tools` prints the same path without contacting BTT, for
 shell consumers such as the video-thumbnail FFmpeg fallback.
 
-For the reviewed media checkout migration only, run the path updater directly
-from this repository root:
+To repair actions that still use the suite's former paths in this repository, run
+the path updater directly from this repository root:
 
 ```sh
 ./macbook/bettertouchtool/repair_script_paths.py --media-tools --inspect
@@ -813,7 +810,7 @@ and report identities. Recreate venvs rather than moving them.
   executables are needed by the current persistence helper.
 - `port_media_icons.*`, `tune_media_status.js`, `fix_menu_sizes.js`,
   `install_notes.js`, `install_menu_escape.*`, `repair_rps.*`, `stabilize_media.*`:
-  implementations behind the CLI. Existing paths remain supported.
+  implementations behind the CLI.
 - `repair_script_paths.py/.js`: read-only discovery and guarded field-only path
   repair, with independent runtime and disk verification.
 - `repair_media_actions.py/.js`: missing-assignment recovery; the Python module
@@ -936,7 +933,7 @@ and report identities. Recreate venvs rather than moving them.
   installers and builders with distinct menu-tree or styling behavior.
 - `play_status.js` (PPause's content script, a template whose quoted path placeholder
   `install_media_scrub.py` fills), `recent_notes_content_script.js`,
-  `btt_widget_spotify.scpt`: content-script sources retained in place. Notes' current provider is
+  `btt_widget_spotify.scpt`: content-script sources. Notes' provider is
   `../scripts/notes_menu.py`; screenshots use `../scripts/capture_btt_menu.zsh`.
 - `btt_touchbar_folder_to_floating_submenu.py` and
   `create_floating_dropdown_from_submenu.py`: reusable offline conversion tools;
