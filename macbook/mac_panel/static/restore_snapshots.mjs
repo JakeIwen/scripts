@@ -85,8 +85,6 @@ function paintOutput(slot) {
   slot.replaceChildren(...parts);
 }
 
-const savedName = key => key.slice('saved:'.length);
-
 // Targets with a restore, delete or overwrite in flight. Module state, not per-control, so a row that is
 // reselected mid-action gets freshly built buttons that are already disabled.
 const pending = new Set();

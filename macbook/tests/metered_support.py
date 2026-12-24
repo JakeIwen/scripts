@@ -1,5 +1,4 @@
 """Public-entry metering fixture: real files and wire records, fake OS commands."""
-from dataclasses import replace
 import json
 from pathlib import Path
 import subprocess

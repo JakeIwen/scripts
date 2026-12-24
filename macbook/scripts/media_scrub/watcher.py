@@ -13,7 +13,7 @@ import traceback
 
 from . import config
 from .broker import SeekBroker
-from .records import RecordError, build_status, is_seekable, validate_sample, \
+from .records import RecordError, is_seekable, validate_sample, \
     validate_seek_request, validate_seek_result
 from .state_dir import StateDir
 

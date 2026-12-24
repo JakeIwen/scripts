@@ -26,14 +26,14 @@ import time
 import tool_settings
 from cab_dimmer.displays import online_displays
 from cab_dimmer.dashboard import (
-    DASHBOARD_URL, DASHBOARD_URL_ENV, HTTP_TIMEOUT_SECONDS, DashboardError,
+    DASHBOARD_URL_ENV, HTTP_TIMEOUT_SECONDS, DashboardError,
     dim_cab_lights as _dim_cab_lights, read_cab_lights, set_light_brightness,
 )
 from cab_dimmer.light_watch import LightOnWatcher
 from cab_dimmer.model import (
-    CabLight, DimOutcome, DimResult, DisplayInfo, MIRROR_NAME, MONITOR_NAME, MONITOR_SERIAL, PlugTracker,
+    CabLight, DimOutcome, DimResult, DisplayInfo, MIRROR_NAME, MONITOR_SERIAL, PlugTracker,
     RunTrigger,
-    display_name_matches, matching_monitor_names, matching_snapshot,
+    matching_monitor_names, matching_snapshot,
     target_identity_unknown, with_edid_serials,
 )
 from cab_dimmer.state_store import STATE_DIR_ENV, read_state, update_state

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, sys, time, uuid, re
+import json, sys, time, uuid
 
 NOW = time.time()
 

@@ -10,7 +10,6 @@ const SIZE_COMMON = typeof BTTCommon === 'object' ? BTTCommon : (function () {
     return new Function(ObjC.unwrap(source) + '\nreturn BTTCommon;')();
 })();
 function sizeClone(value) { return SIZE_COMMON.clone(value); }
-function sizeCanonical(value) { return SIZE_COMMON.canonical(value); }
 function sizeFingerprint(value) { return SIZE_COMMON.fingerprint(value); }
 function sizeNodes(root) {
     const result = new Map();

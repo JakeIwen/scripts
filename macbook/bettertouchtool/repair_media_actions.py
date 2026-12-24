@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import closing
-from copy import deepcopy
 import json
 import os
 from pathlib import Path

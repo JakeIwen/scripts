@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
-from copy import deepcopy
 import json
 import os
 import stat
@@ -24,7 +23,7 @@ from .model import (AuditReport, AuditStatus, EditAcceptanceAction, FindingKind,
 from .monitor import INVALID_STATE, monitor_report, select_monitor_state
 from .notify import GuardNotification, send_warning_notification
 from .repair import plan_repair
-from .service import run_service, ServiceError
+from .service import run_service
 from .storage import load_json, private_dir, state_lock, write_json
 
 

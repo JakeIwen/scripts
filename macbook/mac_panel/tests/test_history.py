@@ -7,12 +7,11 @@ import subprocess
 import shutil
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
 from history_store import HistoryStore
-from panel_contracts import ApiError, Section
+from panel_contracts import Section
 from panel_routes import PanelRoutes
 from panel_test_support import auth, request, running_server
 from sampler import Sampler, samples

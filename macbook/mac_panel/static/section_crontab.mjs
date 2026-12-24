@@ -10,7 +10,6 @@ import {latestTask, resumeTasks, taskLine, watchTask} from './task_receipt.mjs';
 const SECTION = 'crontab';
 const RESTORE_BLOCK = 'llm-restore';
 const COPY = JOBS_COPY.crontab;
-const SECONDS_PER_DAY = 86400;
 // A job with more runs than this in the window (every minute, say) would only paint a solid bar.
 const MAX_TICKS = 150;
 let scheduleRange = '7d';

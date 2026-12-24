@@ -175,7 +175,6 @@ export const LOGS_COPY = {
   growth: 'How fast the live file grew per day, from its size at the rotator\'s last two runs. A dash means there is no earlier size yet. Rotation resets the file, so the figure reflects growth since then.',
   rotateAllInfo: 'Rotates every log whose size is past its limit. Logs under their limit are left alone.',
   rotateRowInfo: 'Rotates this log now, even if it is under its limit.',
-  policyInfo: 'The size that triggers rotation, how many archives to keep, and whether to compress them. Saved for this file only; Reset returns it to the defaults.',
   ignoreInfo: 'Stops listing and rotating this path. Unignore it from the list below.',
   addTitle: 'Add a log path',
   addInfo: 'Adds a file the automatic search misses. It must be an absolute path inside your home folder; the rotator refuses anything else.',
@@ -358,7 +357,6 @@ export const RESOURCES_COPY = {
     unconfirmedName: 'unconfirmed name',
     treeBlocked: 'Terminate session is unavailable',
     staleTarget: 'That session has changed since you searched, so nothing was armed. Open it from the list again.',
-    treeProcesses: 'Process tree',
     paused: 'paused',
     cwd: 'Working folder',
     info: {

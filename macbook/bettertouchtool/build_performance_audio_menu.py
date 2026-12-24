@@ -4,7 +4,6 @@
 import json
 from pathlib import Path
 import shlex
-import sys
 import uuid
 
 from btt_common import MEDIA_TOOLS, ROOT

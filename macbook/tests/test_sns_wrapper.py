@@ -1,6 +1,5 @@
 """Exercise the GUI launcher environment using a fake Sonos module; no playback."""
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess

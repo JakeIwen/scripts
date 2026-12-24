@@ -51,7 +51,6 @@ const DAY_STEPS = [1, 2, 3, 7];
 /** Short clock label in the viewer's locale, e.g. "2 PM" or "14:00". */
 export const hourLabel = (ts, locale) => new Date(ts * 1000).toLocaleTimeString(locale, {hour: 'numeric'});
 export const dayLabel = (ts, locale) => new Date(ts * 1000).toLocaleDateString(locale, {weekday: 'short'});
-export const dateLabel = (ts, locale) => new Date(ts * 1000).toLocaleDateString(locale, {month: 'short', day: 'numeric'});
 
 /** A moment as a short label: the clock for today, the weekday and clock for earlier days. */
 export function momentLabel(ts, now, locale) {
@@ -103,8 +102,6 @@ export function labelAnchor(x, width, chars) {
   if (x + half > width) return 'end';
   return 'middle';
 }
-
-export const tickLabelWidth = chars => Math.ceil(chars * CHAR_PX);
 
 /** Moves labels apart vertically so none is closer than `gap` px to the next, within [low, high]. */
 export function spreadLabels(ys, gap, low, high) {

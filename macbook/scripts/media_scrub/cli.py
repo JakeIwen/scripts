@@ -2,7 +2,6 @@
 import argparse
 import json
 import os
-import sys
 
 from .seek_client import run_seek
 from .state_dir import StateDir, StateDirError

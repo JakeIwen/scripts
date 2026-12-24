@@ -4,9 +4,6 @@ import uuid
 
 from btt_common import MEDIA_TOOLS
 from tools_menu_item import (
-    BUILD,
-    MEDIA,
-    TOOLS,
     ToolsMenuItemSpec,
     build_definition,
     run_installer,

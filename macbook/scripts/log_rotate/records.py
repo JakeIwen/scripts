@@ -9,7 +9,6 @@ TOOL = "log-rotate"
 # Per-file policies, extras and ignores live apart from the declared defaults: the
 # tool_settings file for TOOL only accepts declared setting names.
 FILES_CONFIG_TOOL = "log-rotate-files"
-LAUNCHD_LABEL = "com.jacobr.log-rotate"
 
 EXIT_OK = 0
 EXIT_ERROR = 1
