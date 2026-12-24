@@ -18,7 +18,6 @@ class PolicyctlTests(unittest.TestCase):
         self.policy = self.root / "config" / "policy.json"
         self.mconf = self.root / "mconf"
         self.mconf_last = self.root / "mconf_last"
-        self.starconf = self.root / "starconf"
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text(
             "24 1 179:2 / / rw,relatime - ext4 /dev/mmcblk0p2 rw\n",
@@ -41,7 +40,6 @@ class PolicyctlTests(unittest.TestCase):
             "VANPI_POLICY_LOCK_PATH": str(self.root / "config" / "policy.lock"),
             "VANPI_POLICY_MCONF": str(self.mconf),
             "VANPI_POLICY_MCONF_LAST": str(self.mconf_last),
-            "VANPI_POLICY_STARCONF": str(self.starconf),
             "VANPI_POLICY_MOUNTINFO_PATH": str(self.mountinfo),
             "VANPI_POLICY_PGREP": str(self.pgrep),
         }
