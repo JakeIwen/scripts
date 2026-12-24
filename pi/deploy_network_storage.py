@@ -13,23 +13,18 @@ other deployed configuration bytes. Flash writes use an open verified directory
 descriptor so a disappearing mount cannot redirect writes onto the SD card.
 """
 import argparse
-import base64
 import grp
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import sqlite3
 import stat
 import subprocess
-import sys
 import tempfile
 import time
-import types
 import uuid
 
 import deploy_network_flight_recorder as base

@@ -1,13 +1,10 @@
 """Real predecessor and command-boundary fixtures for bootstrap/recovery tests."""
 import io
-import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import tarfile
 
-import backup_bootstrap_host as host
 import backup_bootstrap_plan as plan
 from pi.tests.backup.bootstrap_fixtures import BACKUP
 from pi.tests.backup.deploy_fixtures import digest, POLICIES_WITH_HASHES

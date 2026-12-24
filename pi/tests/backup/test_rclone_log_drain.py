@@ -3,7 +3,6 @@ import json
 import tempfile
 import unittest
 
-import icloud_backup as backup
 from icloud_progress import RcloneStats
 from pi.tests.backup.test_icloud_uplink_hold_worker import LOST, OK, Child, WorkerHoldFixture
 

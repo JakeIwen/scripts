@@ -6,7 +6,6 @@ have guarded admission but placeholder transaction libraries; the independent
 bootstrap/real-predecessor rollout is covered in test_backup_bootstrap.py.
 Drains run the checkout's unchanged abort_backup.sh.
 """
-import os
 from pathlib import Path
 import shutil
 import signal

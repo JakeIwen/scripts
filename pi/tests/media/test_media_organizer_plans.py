@@ -1,5 +1,5 @@
 import unittest
-from pi.apps.media_organizer import plans, records, scan
+from pi.apps.media_organizer import plans, records
 from pi.tests.media._media_organizer_support import Fixture
 
 

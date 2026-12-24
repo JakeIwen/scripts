@@ -8,7 +8,6 @@ from unittest import mock
 
 from pi.scripts.price_check.search_watch.parsers.ebay_parser import (
     EbayGateError,
-    EbayParseError,
     SearchResult,
     item_id_from_url,
     parse,

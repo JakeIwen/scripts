@@ -4,7 +4,6 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest import mock
 
 import backup_locks
 from .backup_lock_fixtures import temporary_registry

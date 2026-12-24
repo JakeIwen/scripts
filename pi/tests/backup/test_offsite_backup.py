@@ -1,14 +1,12 @@
 """Exercise the public CLI against fake system commands, never live disks."""
 import json
-import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import time
 import unittest
 
-from offsite_config import INCOMPLETE_TAG, MARKER
+from offsite_config import MARKER
 from pi.tests.backup.offsite_fixtures import OffsiteFixture
 
 

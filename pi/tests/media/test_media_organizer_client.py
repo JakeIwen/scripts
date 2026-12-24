@@ -1,5 +1,4 @@
 import unittest
-from pathlib import Path
 from pi.apps.media_organizer.qbittorrent_client import Client
 from pi.tests.media._media_organizer_support import Fixture
 

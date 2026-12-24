@@ -1,7 +1,6 @@
 """Time Machine worker runs record advisory orphan-cleanup progress across interruptions."""
 import hashlib
 import json
-import unittest
 
 import icloud_backup as cloud
 import time_machine_store as store

@@ -12,7 +12,6 @@ import traceback
 from network_recorder import Store, report, export_incident
 from network_recorder.collector import Collector, FileImporter
 from network_recorder.parsers import epoch
-from network_recorder.store import DEFAULT_DATABASE
 from network_recorder.storage import (
     DEFAULT_CONFIG,
     load_config,
@@ -21,7 +20,6 @@ from network_recorder.storage import (
     write_storage_command,
 )
 import os
-from pathlib import Path
 
 
 def iso(timestamp):

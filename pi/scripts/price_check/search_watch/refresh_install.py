@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
-from typing import TypedDict
 
 from .browser_refresh import RefreshRequest, clear_refresh, is_current_request, validate_request
 from .parsers import parse

@@ -1,7 +1,6 @@
 """Cross-uid access on disposable repositories; never mount or contact a real disk."""
 import json
 import os
-from pathlib import Path
 import stat
 import unittest
 from unittest.mock import Mock, patch

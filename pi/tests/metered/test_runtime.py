@@ -1,6 +1,5 @@
 """Exercise public CLI and controller boundaries without router or torrent I/O."""
 from contextlib import redirect_stdout
-from dataclasses import replace
 import io
 import json
 from pathlib import Path
@@ -11,7 +10,7 @@ from pi.apps.metered.cli import main
 from pi.apps.metered.config import Paths
 from pi.apps.metered.controller import Controller
 from shared.metered.records import (
-    Actual, ApprovalKind, Host, MemberKind, UplinkEvidence, UplinkMember,
+    Actual, MemberKind, UplinkEvidence, UplinkMember,
 )
 
 
