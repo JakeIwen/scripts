@@ -97,8 +97,9 @@ The pane text is also mouse-selectable like any other terminal text.
 
 ## Install
 
-Claude Code loads the mod from the folder named in `settings.json`
-`env.CLAUDE_CODE_PLUGIN_DIRS`: this checkout on the Mac. The Pi has no
+The mod is registered in `~/.claude/settings.json`: Claude Code loads it from
+the folder named in `env.CLAUDE_CODE_PLUGIN_DIRS` there (this checkout on the
+Mac), so every interactive session loads it. The Pi has no
 checkout, so `zsh deploy_pi.zsh` copies the tracked files there
 (`~/.local/share/claude-mods/clean-output/`) and runs the tests on the Pi's
 Claude Code; re-run it after any change. Open sessions pick up a new copy

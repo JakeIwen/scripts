@@ -81,12 +81,11 @@ Remove the trace afterwards. For a repo-level release-age gate, consider pnpm
 ## Session search
 
 `claudesearch`, `codexsearch`, and `llmsearch` search newest sessions first.
-Results are grouped by default: `claudesearch`/`codexsearch` show one result per
-session and `llmsearch` combines sessions by directory and tool, each with its
-match count and latest hit. `-e` / `--single` lists every match instead (each
-session's newest excerpt first; `llmsearch` interleaves both tools by session
-activity); a later `-g` / `--group` undoes it. Indexed results retain the
-index's newest-match ordering.
+All three show one result per session by default, with its match count and
+latest hit; `llmsearch -d` / `--dirs` combines sessions by directory and tool
+instead. `-e` / `--single` lists every match (each session's newest excerpt
+first; `llmsearch` interleaves both tools by session activity); a later `-g` /
+`--group` undoes it. Indexed results retain the index's newest-match ordering.
 
 During a grouped grep scan, terminal listings update as sessions are
 found and counts accumulate. The final listing is complete; redirected or piped
