@@ -344,7 +344,6 @@ def play_from_faves(keyterm, group_all=True):
     if group_all:
         device = partymode(device=device)
     play_item(device, item, 'NORMAL')
-    # import pdb; pdb.set_trace()
     
     return device
 
@@ -399,12 +398,6 @@ def unjoin_all(devices=None):
 def standby_grouped(devices=None, coord_name='vonFront'):
     raise RuntimeError('standby_grouped is disabled because it interrupts movie audio')
 
-
-def test():
-    cooridnator = partymode(9)
-    ml = MusicLibrary(cooridnator)
-    faves = ml.get_sonos_favorites()
-    import pdb; pdb.set_trace()
 
 #  helpers
 def play_item(device, item, play_mode='NORMAL'):
@@ -511,13 +504,3 @@ def crossfade_off(device=None):
     (device or get_preferred_device()).cross_fade = False    
 def num_devices():
     return len(get_all_devices())
-
-# partymode()
-# rear_normal()
-# partymode()
-# unjoin_all()
-# print("attempting crossfade", crossfade())
-
-# import pdb; pdb.set_trace()
-# random_album()
-# discover_weekly()

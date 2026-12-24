@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import pty
 import select
-import signal
 import struct
 import subprocess
 import termios
@@ -21,7 +20,6 @@ WAIT_SECONDS = 60
 class PTYDriver:
     def __init__(self, command, environment, cwd, rows=36, columns=110):
         self.master, self.slave = pty.openpty()
-        self.original_attributes = termios.tcgetattr(self.slave)
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         self.process = subprocess.Popen(command, stdin=self.slave, stdout=self.slave,
                                         stderr=self.slave, cwd=cwd, env=environment,

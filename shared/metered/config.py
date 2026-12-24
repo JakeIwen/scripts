@@ -38,11 +38,6 @@ class ConfigStore(RecordStore):
             return replace(current, revision=current.revision + 1, metered_ssids=sorted(values))
         return self.change(revision, transform)
 
-    def edit_home(self, home, revision):
-        home = HomeNetwork.from_dict(home.as_dict())
-        return self.change(revision, lambda current: replace(
-            current, revision=current.revision + 1, home_network=home))
-
     def apply_ops(self, operations):
         if len(operations) > 128:
             raise ValueError('at most 128 operations per sync')

@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 import unittest
 import urllib.error
 import urllib.request

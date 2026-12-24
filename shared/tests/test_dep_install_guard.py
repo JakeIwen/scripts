@@ -1,7 +1,6 @@
 """Behavior across the source, transport, policy and actual Bash hook boundaries."""
 from datetime import datetime, timedelta, timezone
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess

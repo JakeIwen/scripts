@@ -21,8 +21,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # Mirrors Level in macbook/mac_panel/static/status_cell.mjs, which renders these.
 STATUS_LEVELS = ("ok", "idle", "unknown", "warn", "error")
-# Declarations name checkout and home paths this way so they survive a move.
-ARGV_PLACEHOLDERS = ("{repo}", "{home}")
 # Synchronous commands must finish within the panel HTTP request.
 MAX_TIMEOUT_SECONDS = 120
 MAX_ASYNC_TIMEOUT_SECONDS = 1800
@@ -118,6 +116,7 @@ def _text(where: str, data: Dict[str, Any], key: str, limit: int) -> str:
 
 
 def _expand(argument: str) -> str:
+    # Declarations name checkout and home paths this way so they survive a move.
     return argument.replace("{repo}", str(_repo_root())).replace("{home}", str(Path.home()))
 
 

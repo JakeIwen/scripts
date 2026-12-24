@@ -391,10 +391,6 @@ def _located_claude_sessions(procs: list[Proc]) -> list[tuple[Session, int]]:
     return found
 
 
-def claude_sessions(procs: list[Proc]) -> list[Session]:
-    return [session for session, _ in _located_claude_sessions(procs)]
-
-
 def _codex_threads() -> dict[str, dict]:
     """Thread id -> {cwd, title, updated} from Codex's state database."""
     dbs = sorted(CODEX_HOME.glob("state_*.sqlite"), key=lambda p: int(re.sub(r"\D", "", p.name) or 0))
@@ -478,11 +474,6 @@ def _located_codex_sessions(procs: list[Proc]) -> tuple[list[tuple[Session, int]
         found.append((Session(CODEX, tid, cwd, info.get("title") or "",
                               shell_command(cwd, [*launcher(CODEX), CODEX, *t.options, "resume", tid])), t.pid))
     return found, warnings
-
-
-def codex_sessions(procs: list[Proc]) -> tuple[list[Session], list[str]]:
-    located, warnings = _located_codex_sessions(procs)
-    return [session for session, _ in located], warnings
 
 
 def located_live_sessions() -> tuple[list[tuple[Session, int]], list[str]]:
