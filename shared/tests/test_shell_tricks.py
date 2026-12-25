@@ -43,6 +43,11 @@ class ShellTricksContracts(unittest.TestCase):
             self.assertIn('tricks', definitions)
             self.assertLessEqual(len(definitions) - 1, 16, host)
 
+    def test_shell_syntax(self):
+        for shell, source in HOSTS.values():
+            subprocess.run([shell, '-n', str(source)], check=True)
+            subprocess.run([shell, '-n', str(SHARED / 'shell_tricks_common.sh')], check=True)
+
     def test_terminal_help_uses_pager(self):
         for host, (shell, source) in HOSTS.items():
             if host == 'Mac' and platform.system() != 'Darwin':
