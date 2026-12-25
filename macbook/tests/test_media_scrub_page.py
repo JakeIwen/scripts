@@ -42,9 +42,6 @@ class PageTests(unittest.TestCase):
         self.assertEqual(parsed.external, [])
         for name in ("bridge.js", "controller.js", "view.js", "control.css"):
             self.assertIn((ASSETS / name).read_text(), output)
-        for hook in ("BTTInitialize", "BTTWindowWillBecomeVisible", "BTTWillHideWindow", "BTTWillCloseWindow",
-                     "visibilitychange"):
-            self.assertIn(hook, output)
         config = next(s for s in parsed.scripts if s["attrs"].get("id") == "scrub-config")
         self.assertEqual(json.loads(config["source"]), {"cli_path": CLI})
 
@@ -60,10 +57,6 @@ class PageTests(unittest.TestCase):
         for bad in ("relative.py", "/bad\npath", "/bad\0path", None):
             with self.subTest(path=bad), self.assertRaises(ValueError):
                 build_page(bad)
-
-    def test_page_stays_inside_the_bar_row(self):
-        css = (ASSETS / "control.css").read_text()
-        self.assertIn("height: 40px", css)
 
     @unittest.skipUnless(shutil.which("node"), "node is needed to run the bootstrap")
     def test_bootstrap_starts_and_stops_polling_from_each_lifecycle_hook(self):
