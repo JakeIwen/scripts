@@ -276,7 +276,7 @@ rb() { /home/pi/scripts/safe_reboot.sh "$@"; }
 pd() { /home/pi/scripts/safe_power_down.sh "$@"; }
 bootedit() { command sudo /usr/bin/vim.tiny /boot/config.txt "$@"; }
 bootconf() { command sudo cat /boot/config.txt "$@"; }
-dirsize() { command sudo du -hsc .[^.]* * "$@"; }
+dirsize() { /bin/bash /home/pi/scripts/dirsize.sh "$@"; }
 disku() { command df -h "$@"; }
 gtop() { command sudo /opt/vc/bin/vcdbg reloc stats "$@"; }
 corefreq() { command cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq; command vcgencmd measure_volts "$@"; }
