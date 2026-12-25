@@ -200,3 +200,26 @@ Use `umount_disks.sh <label>` to sync and ordinarily unmount it; a busy mount
 is refused without killing its users. Only a plain empty mount directory is
 removed, using `rmdir`. Safe reboot/poweroff deliberately refuses while an
 ad-hoc USB/SCSI filesystem remains mounted and tells you to unmount it first.
+
+### Removing the xf-500 Samba share safely
+
+The `xf-500` share is writable by `pi` while the exact filesystem is mounted.
+It stays outside managed disk policy. Samba hides `myoverlander` and
+`.myoverlander.ext4` at any depth to protect a nested filesystem and its
+backing image. The mount check runs on connection. An idle SMB session can
+survive an unmount, so close sessions before removing the disk.
+
+1. Save work and eject the share on every client. Check
+   `findmnt -R /mnt/xf-500` on the Pi. If the nested mount is present,
+   stop it through its owner before proceeding. This repo does not manage it.
+2. On the Pi, block reconnects with
+   `sudo sh -C -c ': > /run/lock/vanpi-samba-drain/xf-500'`.
+   Stop if creation fails. An existing marker belongs to someone else.
+3. Check `sudo smbstatus -S`. If an idle session remains after saving work,
+   run `sudo smbcontrol smbd close-share xf-500` and check again.
+   Only once no client is connected, run `s umount_disks xf-500`.
+   Leave a busy disk mounted.
+4. After successful unmount, or if abandoning removal with the original disk
+   still mounted, clear only the marker you created with
+   `sudo unlink /run/lock/vanpi-samba-drain/xf-500`.
+   A manual mount does not clear this marker.

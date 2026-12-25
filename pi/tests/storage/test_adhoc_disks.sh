@@ -30,7 +30,8 @@ md_print_mounts() { :; }
 md_parent_disk() { [[ "$1" == /root ]] && echo /rootdisk || echo /usbdisk; }
 md_check_existing_mount() { return 1; }
 md_require_empty_mount_dir() { return 0; }
-md_clear_samba_drain() { echo samba >> "$calls"; }
+# Exercise the real drain decision without letting the test touch live shares.
+md_samba_share_control=/usr/bin/false
 md_resolve_label() {
   echo "resolve:$1:$2" >> "$calls"
   [[ "$1" != absent ]] || return 1

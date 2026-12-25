@@ -16,10 +16,12 @@ require_block_device=${SAMBA_MOUNT_GATE_REQUIRE_BLOCK_DEVICE:-1}
 drain_dir=${SAMBA_SHARE_DRAIN_DIR:-/run/lock/vanpi-samba-drain}
 
 label=${1:-}
-disk_policy_samba_share_name "$label" >/dev/null || {
+# xf-500 mounts ad hoc. The managed share map also triggers drain cleanup,
+# which rejects ad-hoc labels and would make a successful mount report failure.
+if [[ "$label" != xf-500 ]] && ! disk_policy_samba_share_name "$label" >/dev/null; then
   echo "Samba mount gate: unsupported label" >&2
   exit 2
-}
+fi
 
 if [[ "$require_block_device" != 0 && "$require_block_device" != 1 ]]; then
   echo "Samba mount gate: invalid block-device setting" >&2

@@ -5,6 +5,7 @@ arrays and Samba mapping. The lock-registry check mirrors the Linux-only
 test_backup_lock_registry case but needs no Bash 4 or backup_locks.sh.
 """
 import ast
+import configparser
 import re
 import subprocess
 import unittest
@@ -90,6 +91,19 @@ class DiskPolicyConsistencyTests(unittest.TestCase):
                 self.assertEqual(paths[share], f"/mnt/{label}",
                                  f"path of [{share}] in {SMB} must be /mnt/{label} "
                                  f"per {POLICY}; update whichever is stale")
+
+    def test_ad_hoc_share_requires_exact_mount_and_protects_nested_filesystem(self):
+        config = configparser.ConfigParser(delimiters=("=",), interpolation=None)
+        config.read(ROOT / SMB)
+        share = config["xf-500"]
+        self.assertEqual(share["path"], "/mnt/xf-500")
+        self.assertEqual(share["preexec"], "/home/pi/scripts/samba_require_mount.sh xf-500")
+        self.assertTrue(share.getboolean("preexec close"))
+        self.assertEqual(share["valid users"], "pi")
+        self.assertIs(share.getboolean("guest ok"), False)
+        self.assertTrue(share.getboolean("browseable"))
+        self.assertTrue(share.getboolean("writable"))
+        self.assertEqual(share["veto files"], "/.myoverlander.ext4/myoverlander/")
 
     def test_usb_quirk_labels_are_automatic_mount_labels(self):
         source = (ROOT / QUIRKS).read_text()
