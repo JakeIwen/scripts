@@ -343,12 +343,16 @@ class ContractTest(unittest.TestCase):
                 self.assertEqual(str(codex_update.default_host().metered_cli), expected)
 
     def test_each_host_schedules_an_update_command_the_cli_accepts(self):
-        for crontab, script in (('pi/crontab_pi', codex_update.PI_SCRIPT),
-                                ('macbook/crontab', '$scripts/shared/sh/codex_update.py')):
+        # The six-hour cadence is a contract (AGENTS.md), so both schedules are pinned.
+        for crontab, schedule, script in (
+                ('pi/crontab_pi', '47 */6 * * *', codex_update.PI_SCRIPT),
+                ('macbook/crontab', '41 */6 * * *', '$scripts/shared/sh/codex_update.py')):
             with self.subTest(crontab=crontab):
                 line, = [line for line in (REPO / crontab).read_text().splitlines()
                          if not line.startswith('#') and 'codex_update.py' in line]
-                words = line.split('>>')[0].split()[5:]
+                fields = line.split('>>')[0].split()
+                self.assertEqual(fields[:5], schedule.split())
+                words = fields[5:]
                 self.assertEqual(words[:4], ['/usr/bin/python3', '-I', '-B', script])
                 self.assertEqual(codex_update.build_parser().parse_args(words[4:]).command, 'run')
 
