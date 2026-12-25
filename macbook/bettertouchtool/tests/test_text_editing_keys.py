@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import btt_socket
+import editing_key_ids as ids
 import install_finder_paste as finder
 import install_text_editing_keys as keys
 import text_editing_conditions as conditions
@@ -204,6 +205,11 @@ class EmittedScriptTests(unittest.TestCase):
         self.assertEqual(call_options(outcome['calls'][-2][1], 'runEditingKey'),
             {'kind': 'paste-line', 'directory': str(keys.DIRECTORY),
              'lineClipboardVariable': conditions.LINE_CLIPBOARD_VARIABLE, 'waitForTag': False})
+
+    def test_only_the_two_documented_pairs_are_exempt_from_same_key_conflicts(self):
+        self.assertEqual(set(triggers.DISJOINT_TRIGGER_PAIRS),
+                         {frozenset({finder.TRIGGER, keys.PASTE_LINE_ID}),
+                          frozenset({ids.VANTV_KEY_ID, ids.DICTATION_KEY_ID})})
 
     def variable_writes(self, outcome):
         return [call[2]['to'] for call in outcome['calls']
