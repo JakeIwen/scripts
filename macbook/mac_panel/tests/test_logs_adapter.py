@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -57,11 +58,16 @@ def adapter(results, services=None):
 
 
 class LogsReadTests(unittest.TestCase):
-    def test_script_and_launchd_label_are_the_rotators(self):
-        # No -I: the script's package import needs its own directory on sys.path.
-        self.assertEqual(LOG_ROTATE, ('/usr/bin/python3', '-B', str(ROOT / 'macbook/scripts/log_rotate.py')))
-        self.assertEqual(LOG_ROTATE_ENV, {'PYTHONPATH': str(ROOT / 'shared/python')})
-        self.assertEqual(LOG_ROTATE_LABEL, 'com.jacobr.log-rotate')
+    def test_the_panels_script_and_label_are_the_rotator_launchd_runs(self):
+        with (ROOT / 'macbook/launchagents' / (LOG_ROTATE_LABEL + '.plist')).open('rb') as source:
+            plist = plistlib.load(source)
+        self.assertEqual(plist['Label'], LOG_ROTATE_LABEL)
+        # The plist names the main checkout; compare the path inside the repo.
+        script = Path(LOG_ROTATE[-1]).relative_to(ROOT).parts
+        self.assertEqual(Path(plist['ProgramArguments'][2]).parts[-len(script):], script)
+        # Run as the panel runs it: the script's own imports must resolve.
+        result = CliRunner().run((*LOG_ROTATE, '--help'), env=LOG_ROTATE_ENV)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_every_call_carries_the_rotators_python_path(self):
         logs, runner = adapter([json_command(inventory()), json_command(inventory(entry()) | {'log': entry()}),
@@ -247,11 +253,14 @@ class LogsActionTests(unittest.TestCase):
         self.assertEqual((caught.exception.status, caught.exception.code), (409, 'busy'))
 
     def test_routes_expose_get_and_post(self):
-        routes = PanelRoutes(runner=FakeRunner([]))
+        # The failed launchctl keeps the service lookup off this Mac's LaunchAgents.
+        runner = FakeRunner([json_command(inventory(entry())), CommandResult(1, ''),
+                             json_command({'rotated': [], 'skipped': [], 'errors': []})])
+        routes = PanelRoutes(runner=runner, history=object())
         try:
-            self.assertIn('/api/logs', routes.reads)
-            self.assertIn('/api/logs', routes.writes)
-            self.assertIs(routes.adapters[Section.LOGS], routes.logs)
+            self.assertEqual(routes.dispatch('GET', '/api/logs').body['revision'], REVISION)
+            posted = routes.dispatch('POST', '/api/logs', {'action': 'rotate', 'confirmed': True})
+            self.assertEqual(posted.body['message'], 'Rotated 0, skipped 0')
         finally:
             routes.close()
 

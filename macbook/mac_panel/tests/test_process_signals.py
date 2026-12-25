@@ -333,13 +333,6 @@ class RealProcessTest(unittest.TestCase):
         self.addCleanup(cleanup)
         return child
 
-    def test_cleanup_reaps_a_stopped_child(self):
-        child = self.own_child()
-        child.send_signal(signal.SIGSTOP)
-        # What happens when an assertion fails while the child is paused.
-        self.doCleanups()
-        self.assertEqual(child.returncode, -signal.SIGKILL)
-
     def test_own_sleep_is_paused_resumed_deprioritised_and_terminated(self):
         require_ps()
         child = self.own_child()

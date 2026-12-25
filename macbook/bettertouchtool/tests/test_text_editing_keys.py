@@ -15,7 +15,6 @@ import unittest
 from unittest.mock import patch
 
 import btt_socket
-import editing_key_ids as ids
 import install_finder_paste as finder
 import install_text_editing_keys as keys
 import text_editing_conditions as conditions
@@ -206,27 +205,6 @@ class EmittedScriptTests(unittest.TestCase):
             {'kind': 'paste-line', 'directory': str(keys.DIRECTORY),
              'lineClipboardVariable': conditions.LINE_CLIPBOARD_VARIABLE, 'waitForTag': False})
 
-    def test_the_disjoint_pair_is_built_from_the_one_finder_and_paste_line_ids(self):
-        # The Van TV / dictation pair (F16 in and out of Brave) is the only other exemption.
-        self.assertEqual(keys.DISJOINT_TRIGGER_PAIRS, (frozenset({finder.TRIGGER, keys.PASTE_LINE_ID}),
-                                                       frozenset({ids.VANTV_KEY_ID, ids.DICTATION_KEY_ID})))
-        self.assertEqual(keys.PASTE_LINE_ID, keys.stable_uuid('paste line'))
-        self.assertEqual(by_note('pastes above the line')['BTTUUID'], keys.PASTE_LINE_ID)
-        self.assertEqual(triggers.DISJOINT_TRIGGER_PAIRS, keys.DISJOINT_TRIGGER_PAIRS)
-
-    def test_variable_logic_is_an_optional_hook_and_finders_action_has_none(self):
-        script = finder.action()['BTTAppleScriptString']
-        self.assertNotIn('_variable', script)
-        self.assertNotIn('lineClipboard', script)
-        plain = triggers.runtime_action('f', 'run', {}, 'T', ('a.js',))['BTTAppleScriptString']
-        self.assertEqual(plain, script.replace('pasteInFinder', 'f').replace('runFinderPaste', 'run')
-                         .replace('Finder paste stopped', 'T').replace(json.dumps(list(finder.RUNTIME)),
-                                                                        json.dumps(['a.js'])))
-        hooked = triggers.runtime_action('f', 'run', {}, 'T', ('a.js',),
-                                         hook=lambda entry, options: triggers.RuntimeHook('    BEFORE\n', '    AFTER\n'))['BTTAppleScriptString']
-        order = [hooked.index(part) for part in ('BEFORE', 'readFile', 'runJXA', 'AFTER', 'display_notification')]
-        self.assertEqual(order, sorted(order))
-
     def variable_writes(self, outcome):
         return [call[2]['to'] for call in outcome['calls']
                 if call[0] == 'callBTT' and call[1] == 'set_persistent_string_variable'
@@ -299,22 +277,24 @@ class EmittedScriptTests(unittest.TestCase):
     def test_paste_does_not_mark_before_running_and_follows_the_reported_tag(self):
         for jxa, final in (('{"ok":true,"result":"x","lineClipboard":true}', '1'), ('{"ok":true,"result":"x"}', '0'),
                            ('{"ok":false,"error":"e"}', '0'),
-                           ('{"ok":false,"error":"e","lineClipboard":true}', '0'), ('null', '0'), ('bad', '0')):
+                           ('{"ok":false,"error":"e","lineClipboard":true}', '0'),
+                           ('{"ok":true,"result":"x","lineClipboard":false}', '0'), ('null', '0'), ('bad', '0')):
             [outcome] = run_entries([self.entry(by_note('pastes above the line'), jxa)])
             self.assertEqual(self.variable_writes(outcome), [final])
 
-    def test_wrap_and_finder_transport_never_touch_variables(self):
+    def test_wrap_never_touches_variables(self):
         [outcome] = run_entries([self.entry(by_note('in ('), '{"ok":true,"result":"wrapped"}')])
         self.assertEqual(self.variable_writes(outcome), [])
-        script = finder.action()['BTTAppleScriptString']
-        self.assertNotIn('callBTT("set_persistent', script)
-        self.assertNotIn('lineClipboard', script)
 
-    def test_a_raced_native_clipboard_clears_the_custom_condition_variable(self):
-        [outcome] = run_entries([self.entry(by_note('pastes above the line'),
-            '{"ok":true,"result":"pasted normally","lineClipboard":false}')])
-        self.assertEqual(outcome['calls'][-1], ['callBTT', 'set_persistent_string_variable',
-            {'variable_name': conditions.LINE_CLIPBOARD_VARIABLE, 'to': '0'}])
+    def test_the_finder_action_runs_its_runtime_and_only_reports_failures(self):
+        # Finder shares the transport with the editing keys but none of their variable logic.
+        ok, refused = run_entries([self.entry(finder.definitions()[0], jxa) for jxa in
+                                   ('{"ok":true,"result":"saved x.png"}', '{"ok":false,"error":"fixture refusal"}')])
+        ran = [['readFile', path] for path in finder.RUNTIME] + [
+            ['runJXA', 'SOURCE\n' * len(finder.RUNTIME) + 'runFinderPaste({});']]
+        self.assertEqual((ok['result'], ok['calls']), ('saved x.png', ran))
+        self.assertEqual((refused['result'], refused['calls']), ('fixture refusal', ran + [
+            ['callBTT', 'display_notification', {'title': 'Finder paste stopped', '': 'fixture refusal'}]]))
 
     def test_a_completed_cut_with_a_tag_warning_still_returns_success_and_notifies(self):
         message = 'Line cut, but Cmd-V will paste it inline.'

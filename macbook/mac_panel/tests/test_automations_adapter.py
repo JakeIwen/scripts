@@ -224,11 +224,14 @@ class AutomationsEndpointTests(unittest.TestCase):
         self.assertTrue(payload['error'])
 
     def test_panel_routes_exposes_automation_read_and_write(self):
-        routes = PanelRoutes(runner=FakeRunner([]))
+        self.write()
+        runner = FakeRunner([json_command(self.status()), CommandResult(0, 'ran\n')])
+        routes = PanelRoutes(runner=runner, history=object())
         try:
-            self.assertIs(routes.adapters[Section.AUTOMATIONS], routes.automations)
-            self.assertIs(routes.reads['/api/automations'].__self__, routes.automations)
-            self.assertIs(routes.writes['/api/automations'].__self__, routes.automations)
+            [record] = routes.dispatch('GET', '/api/automations').body['automations']
+            self.assertEqual(record['status']['summary'], 'Watching')
+            posted = routes.dispatch('POST', '/api/automations', {'tool': 'fixture', 'action': 'run-now'})
+            self.assertEqual(posted.body, {'message': 'ran'})
         finally:
             routes.close()
 
