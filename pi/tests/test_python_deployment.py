@@ -22,10 +22,8 @@ from pi.tests.python_deployment_harness import (
     REPOSITORY_ROOT,
     DEPLOY_SCRIPT,
     SAMPLE,
+    SAMPLE_MODULE,
 )
-
-
-SAMPLE_MODULE = "pi/apps/video_library/video_library_server.py"
 
 
 class PythonDeploymentTests(PythonDeploymentHarness):

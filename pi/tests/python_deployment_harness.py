@@ -19,6 +19,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 DEPLOY_SCRIPT = REPOSITORY_ROOT / "pi" / "deploy_python.py"
 # The unit transaction tests deploy when one service is enough.
 SAMPLE = "video-library.service"
+SAMPLE_MODULE = "pi/apps/video_library/video_library_server.py"
 
 
 class PythonDeploymentHarness(unittest.TestCase):

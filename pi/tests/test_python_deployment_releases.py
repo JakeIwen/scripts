@@ -13,10 +13,8 @@ from pi.tests.python_deployment_services import FakeSystemServices
 from pi.tests.python_deployment_harness import (
     PythonDeploymentHarness,
     SAMPLE,
+    SAMPLE_MODULE,
 )
-
-
-SAMPLE_MODULE = "pi/apps/video_library/video_library_server.py"
 
 
 class InterruptedArchive(io.BytesIO):
