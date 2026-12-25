@@ -4,9 +4,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {generateMenuDefinition} = require('./btt_test_support.cjs');
 
 const code = fs.readFileSync(path.join(__dirname, '../bettertouchtool/install_strip_metadata_menu.js'), 'utf8');
-const payload = JSON.parse(fs.readFileSync(path.join(__dirname, '../build/Strip Metadata Tools.json'), 'utf8'));
+// From the installer's own definition(), so no earlier `build/` output is read.
+const payload = generateMenuDefinition({env: process.env}, 'install_strip_metadata_menu', 'parent');
 
 function setup(overrides = {}, additional = []) {
     const parent = {BTTUUID: payload.BTTTriggerParentUUID, BTTTriggerType: 767,

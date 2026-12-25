@@ -1,4 +1,5 @@
-"""macOS integration tests. Build app first; exiftool is a test-only dependency."""
+"""macOS integration tests. The app is built from source into a temporary folder;
+exiftool is a test-only dependency."""
 from concurrent.futures import ThreadPoolExecutor
 import base64
 import hashlib
@@ -10,11 +11,27 @@ import subprocess
 import tempfile
 import unittest
 import unicodedata
+from unittest import mock
 import zlib
 
+import build_strip_metadata_app as builder
+
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/Strip Metadata.app/Contents/MacOS/StripMetadata"
 EXIFTOOL = shutil.which("exiftool") or "/opt/homebrew/bin/exiftool"
+BINARY = None  # set by setUpModule
+
+
+def setUpModule():
+    """Builds the app from the current source, never reusing a `build/` left in the checkout."""
+    global BINARY
+    temp = tempfile.TemporaryDirectory(prefix="strip-app-")
+    unittest.addModuleCleanup(temp.cleanup)
+    root = Path(temp.name)
+    (root / "scripts").symlink_to(ROOT / "scripts")  # the builder reads its source under ROOT
+    app = root / "build" / "Strip Metadata.app"
+    with mock.patch.object(builder, "ROOT", root), mock.patch.object(builder, "APP", app):
+        builder.main()
+    BINARY = app / "Contents/MacOS/StripMetadata"
 
 
 def command(*args, check=True):
