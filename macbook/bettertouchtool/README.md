@@ -773,7 +773,7 @@ and report identities. Recreate venvs rather than moving them.
   within one paragraph, and whole-field selections in the URL bar, are allowed.
   `tests/firefox_editor_fixture.cjs` models those Firefox semantics from its
   accessibility sources for both `tests/text_markers.test.cjs` and the editing keys'
-  `tests/editing_keys.test.cjs`. The first reproduces the refused paragraph-start
+  `tests/editing_keys*.test.cjs`. The first reproduces the refused paragraph-start
   selection and the URL-bar select-all, and verifies consecutive transforms,
   Unicode length changes, repeated text, document-end selections, boundary refusals
   and selection movement during reselection.
