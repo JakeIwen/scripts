@@ -106,6 +106,7 @@ class ActionRecoveryCLITests(unittest.TestCase):
         result = self.invoke('--apply')
         # Exit 2 is the argument parser's refusal; a failure further into the apply path exits 1.
         self.assertEqual(result.returncode,2,result.stderr)
+        self.assertIn('--database is read-only',result.stderr)
 
     def test_existing_action_id_elsewhere_is_not_reparented(self):
         self.insert(4,'action',ZGESTURETYPE=-1,ZACTION=248,ZLAUNCHPATH='Partymode')
