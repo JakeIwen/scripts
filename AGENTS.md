@@ -607,6 +607,8 @@ compare it with this checkout. Deployed files may differ from the repository.
   CoreGraphics enumeration so status-only commands do not import macOS bindings.
   `dashboard.py` is the HTTP adapter, `runtime.py` owns callback/poll ordering,
   and `status.py` renders the read-only automation contract.
+  Its tests (`macbook/tests/test_display_cab_dimmer*.py`) share
+  `macbook/tests/cab_dimmer_support.py`.
 - Automations: `shared/python/tool_automation.py` (stdlib, 3.9) is the one
   definition of a panel automation: the `shared/automations/<tool>.json`
   declaration (title, optional service label and settings tool, a status
