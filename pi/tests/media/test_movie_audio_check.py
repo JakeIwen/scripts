@@ -13,7 +13,7 @@ from pi.apps.video_library.config import (
 )
 from pi.apps.video_library.players.sonos_check import RearMovieCheck
 from pi.apps.video_library.players.vlc_player import VlcController
-from pi.tests.media.test_video_library_server import (
+from pi.tests.media.video_library_support import (
     FakeClock, FakeSonosVolume, MediaFixture, add_sample_library,
 )
 from pi.apps.video_library.legacy_progress import ProgressStore

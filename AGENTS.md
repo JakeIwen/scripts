@@ -1065,6 +1065,9 @@ compare it with this checkout. Deployed files may differ from the repository.
   and never turn lock or I/O errors into unweighted counts.
 - Network storage deployment test filesystem fixtures live in
   `pi/tests/network/_network_storage_support.py`.
+- Video library tests are split by topic (`pi/tests/media/test_video_library_*.py`)
+  and share their fakes and media fixture in
+  `pi/tests/media/video_library_support.py`.
 - Deferred video checkpoints are indexed once per identity-sync transaction by
   `pi/apps/video_library/deferred_positions.py`; preserve chronological replay,
   exact path matching and removal after successful resolution. Scan/query and
