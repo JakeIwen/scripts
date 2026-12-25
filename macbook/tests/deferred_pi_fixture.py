@@ -1,8 +1,9 @@
 """Fake vanpi for the `add-agent --host vanpi` tests: a stand-in pi_agent.py and
 ssh under a temporary HOME, driven by files in one state directory.
 
-The job runs under `env -i`, so both fakes find that directory from a baked-in
-path. Nothing here reaches the real Pi.
+The job runs under `env -i`, so neither fake can take that directory from the
+environment: the launcher has it baked in and ssh derives it from its own path
+(`$0`). Nothing here reaches the real Pi.
 """
 import datetime
 import functools
