@@ -1,0 +1,23 @@
+[Unit]
+Description=BBR congestion control for the offsite NAS over Tailscale
+# tailscale0 is recreated with tailscaled, which drops the route.
+After=tailscaled.service
+PartOf=tailscaled.service
+# Unconfigured hosts skip the unit instead of failing it.
+ConditionPathExists=/etc/vanpi-nas-bbr-route.conf
+# The interface may stay unconfigured for a long time without internet.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/pi/scripts/nas_bbr_route.sh start
+ExecStop=/home/pi/scripts/nas_bbr_route.sh stop
+Restart=on-failure
+RestartSec=60
+# Exit 2 is a bad configuration, which retrying cannot fix.
+RestartPreventExitStatus=2
+TimeoutStartSec=120
+
+[Install]
+WantedBy=tailscaled.service

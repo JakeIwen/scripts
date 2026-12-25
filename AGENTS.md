@@ -52,6 +52,7 @@ compare it with this checkout. Deployed files may differ from the repository.
 | `pi/scripts/backup/offsite_backup.sh` (`pause`, `resume`, `source-control` with `--remote`) | van-dashboard guarded backup controls and root CLI | `pi/scripts/backup/offsite_control.py`; target `controls` and independent scheduled `source_controls` revisions from `dashboard`. The scheduler honors `schedule-controls.json` under the control lock; Run Now waits for a new scheduled receipt, not a manual run. [Operator recovery](pi/docs/backup/OFFSITE_SCHEDULE.md#source-controls) |
 | `/usr/local/lib/vanpi-backup-deploy/recover` | independent root cron `/etc/cron.d/vanpi-backup-deploy` | `pi/backup_deploy_bootstrap.py` and `pi/scripts/backup/backup_bootstrap_*.py`; outside cohort rollback |
 | `pi/scripts/smart_watch.sh` | `vanpi-smart-watch.timer`; alerts on the `NTFY_WARNING_URL` topic | the script; see `pi/docs/monitoring/SMART.md` |
+| `pi/scripts/nas_bbr_route.sh` (`start`, `stop`, `status`) | `vanpi-nas-bbr-route.service`, tied to `tailscaled.service` | the script; host-local `/etc/vanpi-nas-bbr-route.conf`; see `pi/docs/networking/NAS_BBR_ROUTE.md` |
 | `pi/scripts/alias_media.sh` | Pi `am`/`an` functions and qBittorrent's completion command (`alias_media.sh new`) | thin wrapper; `pi/apps/media_organizer/alias_main.py` in the package release |
 | `python3 -P -m pi.apps.media_organizer mirror-sync` | `pi/scripts/backup/pi_backup.sh`, as `pi`, right before the media rsync | `pi/apps/media_organizer/mirror_sync.py` in the package release |
 | `/run/lock/media-mirror.lock` | `pi_backup.sh` holds it exclusively for the whole media rsync | organizer moves hold it shared (`locking.backup_sync_excluded`; path in its `config.py`) |
@@ -68,6 +69,11 @@ compare it with this checkout. Deployed files may differ from the repository.
 
 - `pi/`: Raspberry Pi apps, backup, disk, service, deployment, and setup tooling;
   `pi/README.md` is the documentation index.
+- `pi/scripts/nas_bbr_route.sh` with `pi/services/vanpi-nas-bbr-route.service`:
+  BBR congestion control for new connections to the offsite NAS's Tailscale
+  address only, through rule and table 5199. The address is never committed.
+  Docs: `pi/docs/networking/NAS_BBR_ROUTE.md`; tests:
+  `pi/tests/network/test_nas_bbr_route.py`.
 - `shared/metered/`: Python 3.9+ wire records, exact-SSID rules, consumer registry
   and locked revision/receipt stores. `records.py` owns wire vocabulary;
   `consumers.json` is the only consumer-id/host registry. `config.py` owns
