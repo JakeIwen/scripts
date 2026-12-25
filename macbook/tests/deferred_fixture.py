@@ -36,7 +36,8 @@ class DeferredHarness(unittest.TestCase):
         self.root = self.tmp / "root"
         WarningTopic.received, WarningTopic.paths = [], []
         server = ThreadingHTTPServer(("127.0.0.1", 0), WarningTopic)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        # shutdown() waits out one poll interval: at the 0.5 s default, every test paid it.
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         secrets = self.tmp / "secrets"

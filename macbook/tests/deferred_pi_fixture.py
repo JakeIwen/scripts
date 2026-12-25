@@ -5,8 +5,11 @@ The job runs under `env -i`, so both fakes find that directory from a baked-in
 path. Nothing here reaches the real Pi.
 """
 import datetime
+import functools
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 
 from macbook.tests.deferred_fixture import DeferredHarness, WarningTopic
@@ -136,9 +139,10 @@ if args[0] == "stop":
 sys.exit(2)
 '''
 
-# Runs the remote command locally with /bin/sh, as the Pi's login shell would.
+# Runs the remote command locally with /bin/sh, as the Pi's login shell would. It
+# finds the state directory from its own path, so every test can share one file.
 FAKE_SSH = r'''#!/bin/sh
-FAKE=@FAKE@
+FAKE=${0%/home/.local/bin/ssh}/fake-pi
 echo "$*" >> "$FAKE/ssh-calls"
 [ -e "$FAKE/unreachable" ] && { echo "ssh: connect to host vanpi: timed out" >&2; exit 255; }
 while :; do
@@ -153,6 +157,17 @@ exec /bin/sh -c "$*"
 '''
 
 
+@functools.cache
+def shared_ssh():
+    """The one fake ssh of this process, for tests to hard-link: macOS checks every
+    newly written executable on its first run, which cost each test that wait."""
+    folder = tempfile.TemporaryDirectory(prefix="deferred-ssh-")
+    path = Path(folder.name) / "ssh"
+    path.write_text(FAKE_SSH)
+    path.chmod(0o755)
+    return folder, path  # the folder object removes itself when the process exits
+
+
 class PiHarness(DeferredHarness):
     def setUp(self):
         super().setUp()
@@ -164,9 +179,7 @@ class PiHarness(DeferredHarness):
         (skill / "pi_agent.py").write_text(FAKE_LAUNCHER.replace("@FAKE@", repr(str(self.fake))))
         bin_dir = home / ".local" / "bin"
         bin_dir.mkdir(parents=True)
-        ssh = bin_dir / "ssh"
-        ssh.write_text(FAKE_SSH.replace("@FAKE@", "'%s'" % self.fake))
-        ssh.chmod(0o755)
+        os.link(shared_ssh()[1], bin_dir / "ssh")
         self.env.update(HOME=str(home))
         self.prompt = self.tmp / "prompt.md"
         self.prompt.write_text("Check the Pi thing.\n")

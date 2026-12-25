@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import re
 import stat
-import time
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -211,7 +210,6 @@ class LaunchAndCollectTests(PiHarness):
         self.assertEqual(self.alerts(), [f"Deferred job failed: {job.name}"])
         status_calls = len(self.calls("status"))
         self.control("next-exit", "0")
-        time.sleep(1.1)  # a new run id needs a new second
         self.deferred("retry", job.name)
         self.deferred("run-due")
         self.assertFalse(job.exists())
