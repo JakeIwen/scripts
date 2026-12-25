@@ -9,6 +9,7 @@ from pi.apps.video_library import routes
 from pi.apps.video_library.legacy_progress import ProgressStore
 from pi.apps.video_library.service import VideoService
 from pi.tests.media.video_library_support import (
+    FakeClock,
     FakePlayer,
     FakeSonosVolume,
     MediaFixture,
