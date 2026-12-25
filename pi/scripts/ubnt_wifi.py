@@ -81,99 +81,98 @@ def _decode_hex(value):
         raise UbntWifiError("UBNT returned an invalid encoded network name") from exc
 
 
-def parse_snapshot(output, checked_at=None):
-    """Parse the manager's credential-free, hex-encoded dashboard records."""
-    state = None
-    profiles = []
-    observations = []
-    scan_age = None
-    for raw_line in output.splitlines():
-        fields = raw_line.rstrip("\r").split("|")
-        if fields[0] == "scan" and len(fields) == 2:
-            scan_age = _int(fields[1], 0, 10 * 24 * 60 * 60)
-        elif fields[0] == "state" and len(fields) in (6, 8, 9):
-            ccq_raw = _int(fields[3], 0, 1000)
-            signal = _int(fields[6], -200, 100) if len(fields) >= 8 else None
-            noise = _int(fields[7], -200, 100) if len(fields) >= 8 else None
-            state = {
-                "configured_ssid": _decode_hex(fields[1]),
-                "associated_ssid": _decode_hex(fields[2]),
-                "ccq_percent": round(ccq_raw / 10, 1) if ccq_raw is not None else None,
-                "automatic_paused": fields[4] == "yes",
-                "manual_hold_remaining_seconds": _int(fields[8], 0) if len(fields) == 9 else None,
-                "selector_running": fields[5] == "yes",
-                "signal_dbm": signal,
-                "noise_dbm": noise,
-                "snr_db": signal - noise if signal is not None and noise is not None else None,
-            }
-        elif fields[0] == "profile" and len(fields) in (4, 11):
-            security = fields[3]
-            if security not in ("wpa", "wep", "none"):
-                continue
-            profile = {
-                "name": _decode_hex(fields[1]),
-                "ssid": _decode_hex(fields[2]),
-                "security": security,
-                "priority": None,
-                "bssid": "",
-                "has_password": None,
-                "output_power_dbm": None,
-                "rate_module": None,
-                "rate_auto": None,
-                "rate_mcs": None,
-            }
-            if len(fields) == 11:
-                priority = _int(fields[4], 0, 1_000_000)
-                bssid = fields[5].upper()
-                has_password = fields[6]
-                output_power = _int(fields[7], 0, 23)
-                rate_module = fields[8]
-                rate_auto = fields[9]
-                rate_mcs = _int(fields[10], 0, 15)
-                if (
-                    priority is None
-                    or (bssid and not BSSID_RE.fullmatch(bssid))
-                    or has_password not in ("yes", "no")
-                    or output_power is None
-                    or rate_module not in ("atheros", "ewma_ht")
-                    or rate_auto not in ("enabled", "disabled")
-                    or rate_mcs is None
-                ):
-                    continue
-                profile.update(
-                    {
-                        "priority": priority,
-                        "bssid": bssid,
-                        "has_password": has_password == "yes",
-                        "output_power_dbm": output_power,
-                        "rate_module": rate_module,
-                        "rate_auto": rate_auto == "enabled",
-                        "rate_mcs": rate_mcs,
-                    }
-                )
-            profiles.append(profile)
-        elif fields[0] == "network" and len(fields) == 8:
-            quality = _int(fields[1], 0, 100)
-            frequency = _int(fields[4], 0)
-            channel = _int(fields[5], 0)
-            signal = _int(fields[7], -200, 100)
-            security = fields[3]
-            if quality is None or security not in ("wpa", "wep", "none", "enterprise"):
-                continue
-            observations.append(
-                {
-                    "ssid": _decode_hex(fields[2]),
-                    "security": security,
-                    "quality_percent": quality,
-                    "frequency_mhz": frequency,
-                    "channel": channel,
-                    "bssid": fields[6].upper(),
-                    "signal_dbm": signal,
-                }
-            )
-    if state is None:
-        raise UbntWifiError("UBNT manager returned no dashboard state")
+def _parse_state(fields):
+    ccq_raw = _int(fields[3], 0, 1000)
+    signal = _int(fields[6], -200, 100) if len(fields) >= 8 else None
+    noise = _int(fields[7], -200, 100) if len(fields) >= 8 else None
+    return {
+        "configured_ssid": _decode_hex(fields[1]),
+        "associated_ssid": _decode_hex(fields[2]),
+        "ccq_percent": round(ccq_raw / 10, 1) if ccq_raw is not None else None,
+        "automatic_paused": fields[4] == "yes",
+        "manual_hold_remaining_seconds": _int(fields[8], 0) if len(fields) == 9 else None,
+        "selector_running": fields[5] == "yes",
+        "signal_dbm": signal,
+        "noise_dbm": noise,
+        "snr_db": signal - noise if signal is not None and noise is not None else None,
+    }
 
+
+def _parse_profile_settings(fields):
+    """The extra columns of an 11-field profile record, or None if any is invalid."""
+    priority = _int(fields[4], 0, 1_000_000)
+    bssid = fields[5].upper()
+    has_password = fields[6]
+    output_power = _int(fields[7], 0, 23)
+    rate_module = fields[8]
+    rate_auto = fields[9]
+    rate_mcs = _int(fields[10], 0, 15)
+    if (
+        priority is None
+        or (bssid and not BSSID_RE.fullmatch(bssid))
+        or has_password not in ("yes", "no")
+        or output_power is None
+        or rate_module not in ("atheros", "ewma_ht")
+        or rate_auto not in ("enabled", "disabled")
+        or rate_mcs is None
+    ):
+        return None
+    return {
+        "priority": priority,
+        "bssid": bssid,
+        "has_password": has_password == "yes",
+        "output_power_dbm": output_power,
+        "rate_module": rate_module,
+        "rate_auto": rate_auto == "enabled",
+        "rate_mcs": rate_mcs,
+    }
+
+
+def _parse_profile(fields):
+    security = fields[3]
+    if security not in ("wpa", "wep", "none"):
+        return None
+    profile = {
+        "name": _decode_hex(fields[1]),
+        "ssid": _decode_hex(fields[2]),
+        "security": security,
+        "priority": None,
+        "bssid": "",
+        "has_password": None,
+        "output_power_dbm": None,
+        "rate_module": None,
+        "rate_auto": None,
+        "rate_mcs": None,
+    }
+    if len(fields) == 11:
+        settings = _parse_profile_settings(fields)
+        if settings is None:
+            return None
+        profile.update(settings)
+    return profile
+
+
+def _parse_network(fields):
+    quality = _int(fields[1], 0, 100)
+    frequency = _int(fields[4], 0)
+    channel = _int(fields[5], 0)
+    signal = _int(fields[7], -200, 100)
+    security = fields[3]
+    if quality is None or security not in ("wpa", "wep", "none", "enterprise"):
+        return None
+    return {
+        "ssid": _decode_hex(fields[2]),
+        "security": security,
+        "quality_percent": quality,
+        "frequency_mhz": frequency,
+        "channel": channel,
+        "bssid": fields[6].upper(),
+        "signal_dbm": signal,
+    }
+
+
+def _merge_networks(observations, profiles, state):
+    """One row per SSID and security (the strongest), marked against the saved profiles."""
     profile_map = {}
     for profile in profiles:
         profile_map.setdefault((profile["ssid"], profile["security"]), []).append(
@@ -205,21 +204,49 @@ def parse_snapshot(output, checked_at=None):
             item["ssid"].casefold(),
         )
     )
+    return networks
+
+
+def _strength_order(item):
+    """Sort key: strongest signal first, unknown signal last, then best quality."""
+    return (
+        item["signal_dbm"] is None,
+        -(item["signal_dbm"] if item["signal_dbm"] is not None else 0),
+        -item["quality_percent"],
+    )
+
+
+def _strongest_match(profile, observations):
+    matches = [observation for observation in observations
+               if observation["ssid"] == profile["ssid"]
+               and observation["security"] == profile["security"]
+               and (not profile["bssid"] or
+                    observation["bssid"].upper() == profile["bssid"].upper())]
+    return min(matches, key=_strength_order) if matches else None
+
+
+def _is_current(item, pin, saved_in_range, observations, state):
+    """True only when no other saved profile or visible AP could be the associated one."""
+    return ((state["ccq_percent"] or 0) > 0
+            and item["ssid"] == state["associated_ssid"]
+            and sum(other["ssid"] == item["ssid"]
+                    for other in saved_in_range) == 1
+            and not any(
+                other["ssid"] == item["ssid"]
+                and other["security"] != item["security"]
+                for other in observations)
+            and (not pin or not any(
+                other["ssid"] == item["ssid"] and other["bssid"] != pin
+                for other in observations)))
+
+
+def _saved_in_range(profiles, observations, state):
     saved_in_range = []
     saved_pins = []
     for profile in profiles:
-        matches = [observation for observation in observations
-                   if observation["ssid"] == profile["ssid"]
-                   and observation["security"] == profile["security"]
-                   and (not profile["bssid"] or
-                        observation["bssid"].upper() == profile["bssid"].upper())]
-        if not matches:
+        observation = _strongest_match(profile, observations)
+        if observation is None:
             continue
-        observation = min(matches, key=lambda item: (
-            item["signal_dbm"] is None,
-            -(item["signal_dbm"] if item["signal_dbm"] is not None else 0),
-            -item["quality_percent"],
-        ))
         saved_in_range.append({
             "profile": profile["name"], "ssid": observation["ssid"],
             "security": observation["security"], "bssid": observation["bssid"],
@@ -230,22 +257,36 @@ def parse_snapshot(output, checked_at=None):
         })
         saved_pins.append(profile["bssid"])
     for item, pin in zip(saved_in_range, saved_pins):
-        item["current"] = ((state["ccq_percent"] or 0) > 0
-                           and item["ssid"] == state["associated_ssid"]
-                           and sum(other["ssid"] == item["ssid"]
-                                   for other in saved_in_range) == 1
-                           and not any(
-                               other["ssid"] == item["ssid"]
-                               and other["security"] != item["security"]
-                               for other in observations)
-                           and (not pin or not any(
-                               other["ssid"] == item["ssid"] and other["bssid"] != pin
-                               for other in observations)))
-    saved_in_range.sort(key=lambda item: (
-        item["signal_dbm"] is None,
-        -(item["signal_dbm"] if item["signal_dbm"] is not None else 0),
-        -item["quality_percent"], item["profile"].casefold(),
-    ))
+        item["current"] = _is_current(item, pin, saved_in_range, observations, state)
+    saved_in_range.sort(key=lambda item: (*_strength_order(item), item["profile"].casefold()))
+    return saved_in_range
+
+
+def parse_snapshot(output, checked_at=None):
+    """Parse the manager's credential-free, hex-encoded dashboard records."""
+    state = None
+    profiles = []
+    observations = []
+    scan_age = None
+    for raw_line in output.splitlines():
+        fields = raw_line.rstrip("\r").split("|")
+        if fields[0] == "scan" and len(fields) == 2:
+            scan_age = _int(fields[1], 0, 10 * 24 * 60 * 60)
+        elif fields[0] == "state" and len(fields) in (6, 8, 9):
+            state = _parse_state(fields)
+        elif fields[0] == "profile" and len(fields) in (4, 11):
+            profile = _parse_profile(fields)
+            if profile is not None:
+                profiles.append(profile)
+        elif fields[0] == "network" and len(fields) == 8:
+            network = _parse_network(fields)
+            if network is not None:
+                observations.append(network)
+    if state is None:
+        raise UbntWifiError("UBNT manager returned no dashboard state")
+
+    networks = _merge_networks(observations, profiles, state)
+    saved_in_range = _saved_in_range(profiles, observations, state)
     profiles.sort(key=lambda item: item["name"].casefold())
     checked_at = int(time.time() if checked_at is None else checked_at)
     return {
