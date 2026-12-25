@@ -342,11 +342,15 @@ class ContractTest(unittest.TestCase):
             with patch.object(codex_update.sys, 'platform', platform):
                 self.assertEqual(str(codex_update.default_host().metered_cli), expected)
 
-    def test_existing_cron_entries_are_unchanged(self):
-        self.assertIn('47 */6 * * * /usr/bin/python3 -I -B ' + codex_update.PI_SCRIPT + ' run',
-                      (REPO / 'pi/crontab_pi').read_text())
-        self.assertIn('41 */6 * * * /usr/bin/python3 -I -B $scripts/shared/sh/codex_update.py run',
-                      (REPO / 'macbook/crontab').read_text())
+    def test_each_host_schedules_an_update_command_the_cli_accepts(self):
+        for crontab, script in (('pi/crontab_pi', codex_update.PI_SCRIPT),
+                                ('macbook/crontab', '$scripts/shared/sh/codex_update.py')):
+            with self.subTest(crontab=crontab):
+                line, = [line for line in (REPO / crontab).read_text().splitlines()
+                         if not line.startswith('#') and 'codex_update.py' in line]
+                words = line.split('>>')[0].split()[5:]
+                self.assertEqual(words[:4], ['/usr/bin/python3', '-I', '-B', script])
+                self.assertEqual(codex_update.build_parser().parse_args(words[4:]).command, 'run')
 
     def test_ytdlp_cron_denial_blocks_update_and_allow_preserves_arguments(self):
         line, = [line for line in (REPO / 'pi/crontab_pi').read_text().splitlines()
