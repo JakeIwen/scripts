@@ -106,6 +106,19 @@ class NasBbrRouteTests(unittest.TestCase):
         status = self.run_script('status')
         self.assertEqual((status.returncode, status.stdout), (0, 'active\n'))
 
+    def test_only_the_private_table_and_rule_are_ever_touched(self):
+        for verb in ('start', 'status', 'stop'):
+            self.run_script(verb)
+        calls = self.get('calls')
+        routes = [call for call in calls if ' route ' in call]
+        changes = [call for call in calls if ' rule ' in call and not call.endswith('rule show')]
+        self.assertTrue(routes and changes)
+        for call in routes:
+            self.assertIn(' table 5199', call)
+        for call in changes:
+            self.assertTrue(call.endswith(' pref 5199'), call)
+        self.assertIn(f'ip -4 rule add to {ADDRESS} lookup 5199 pref 5199', calls)
+
     def test_starting_again_keeps_one_rule_and_follows_a_new_address(self):
         self.run_script('start')
         self.assertEqual(self.run_script('start').returncode, 0)
