@@ -187,6 +187,10 @@ class AddAgentTests(DeferredHarness):
         self.assertEqual(self.meta(job)["attempts"], "0")
         self.assertFalse((self.fake / "claude-calls").exists())
         self.assertEqual(WarningTopic.received, [])
+        record = self.listed(job)
+        self.assertEqual(record["not_ready_checks"], 1)
+        self.assertIsNotNone(record["last_not_ready"])
+        self.assertEqual(record["ready"], "exit 1")
 
     def test_python_walrus_in_ready_survives_listing_and_both_runs(self):
         ready = ("/usr/bin/python3 -c 'from pathlib import Path; "
@@ -276,14 +280,6 @@ class AddAgentTests(DeferredHarness):
         record = self.listed(self.add_agent())
         self.assertTrue(record["agent"])
         self.assertIsNone(record["ready"])
-
-    def test_failing_ready_check_is_recorded_as_not_ready(self):
-        job = self.add_agent("--ready", "exit 1")
-        self.deferred("run-due")
-        record = self.listed(job)
-        self.assertEqual(record["not_ready_checks"], 1)
-        self.assertIsNotNone(record["last_not_ready"])
-        self.assertEqual(record["ready"], "exit 1")
 
     def test_defaults_are_haiku_and_medium(self):
         self.add_agent()
