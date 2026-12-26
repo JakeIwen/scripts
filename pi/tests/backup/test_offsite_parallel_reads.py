@@ -2,6 +2,7 @@
 import json
 import unittest
 
+from pi.tests.backup.offsite_overlap_fixtures import RcloneProtocolFixture
 from pi.tests.backup.offsite_remote_fixtures import RemoteFixture, SmbFixture
 
 PARALLEL = '--smb-parallel'
@@ -120,6 +121,16 @@ class SmbParallelReadTests(unittest.TestCase):
                 result, calls = self.command(fixture, operation, *args, flag)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertEqual(calls, [])
+
+
+class ParallelRcloneTests(RcloneProtocolFixture):
+    def test_parallel_restore_alongside_upload_then_exclusive_data_check(self):
+        self.run_overlap(self.seed_borg(), reader_first=False, restore_options=('--smb-parallel',))
+        checked = self.f.run('check', '--remote', '--label', self.f.label,
+                             '--read-data-subset', '100%', '--smb-parallel')
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertIn('no errors were found', checked.stdout)
+        self.assertFalse(self.repository_locks())
 
 
 def restic_args(executions):

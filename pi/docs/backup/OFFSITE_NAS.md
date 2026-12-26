@@ -364,8 +364,9 @@ accept `--smb-parallel`. Spell out all flags on both commands; abbreviations are
 not accepted. Use the option only for a supervised, unmetered run. It raises
 restic's rclone backend concurrency from five to eight for that data command
 alone. It does not change the selected data, receipt lookup, verification,
-locks, admission or uploads. A REST receiver refuses the option, recording a
-failed check or restore attempt if it reaches transport configuration.
+locks, admission or uploads. A REST receiver refuses the option. If the command
+reaches transport configuration, that failure replaces the latest check or
+restore evidence, not the backup result.
 
 Small SMB reads can spend most of their time waiting for replies. More concurrent
 reads can overlap those waits but cannot increase the NAS's total upload bandwidth.
@@ -373,20 +374,21 @@ Each restore worker can hold a pack in memory. Eight is a trial, not a guarantee
 socket count or speedup. Omit the flag to use the default on the next run. Never
 interrupt a transfer to change this setting.
 
-For **either** parallel command, apply the restore memory preflight and watchdog
-above, even when no upload is active: at least 1536 MiB available at launch,
-`MemoryMax=1G`, `MemorySwapMax=0`, and stop only the trial job if available memory
-stays below 384 MiB for two consecutive 30-second samples. Check the actual unit
+For **either** parallel command, use the `vanpi-offsite` unit and apply the restore
+memory preflight, limits and watchdog above to the trial job even when no upload
+is active. The flag does not enforce these safeguards. Check the actual unit
 limits and memory events. Keep repository checks exclusive. Do not run extra
 transfers for a comparison.
 
 Record the setting and result in the operational handoff. Compare at least three
 60-second intervals during sustained data reads, not startup or local verification.
 Measure received bytes per second across the same live rclone sockets, counting
-active streams and noting round-trip time. Use the same operation and route,
-round-trip times within 20%, and no competing transfers. A data check is not a
-restore benchmark. Fall back to the default on new memory pressure, guard failures,
-or less than 10% aggregate gain with a proportional drop in per-stream rate.
+active streams and noting round-trip time. Pair each interval with a default-mode
+interval for the same operation and route, round-trip times within 20%, and no
+competing transfers. A data check is not a restore benchmark. Treat differences
+within the observed variation as inconclusive. Fall back to the default on new
+memory pressure, guard failures, or less than 10% aggregate gain with a
+proportional drop in per-stream rate across matched intervals.
 Consider a default change only after separate review and two matched trials with
 at least 20% aggregate gain, similar per-stream rates and no new pressure or guard
 failures. Otherwise keep the result provisional.
@@ -402,10 +404,11 @@ random test ports, never live devices or credentials. Set `OFFSITE_RESTIC` and
 repository test runner's import-root environment. It covers real authenticated
 append-only backup, forbidden tagging, check/read-data, receipt extraction,
 verified restore, immediate A-to-B auth refusal, admission interruption and a
-changed Time Machine image. The Linux lane also runs `test_offsite_rest_overlap.py`
-and `test_offsite_rclone_overlap.py` with two live restic locks on one test
-repository. The latter uses pinned `OFFSITE_RCLONE` with a loopback WebDAV
-origin, not a DSM SMB connection. The test skip in the default suite names
+changed Time Machine image. The Linux lane also exercises two live restic locks
+on one test repository in `test_offsite_rest_overlap.py`,
+`test_offsite_rclone_overlap.py` and `test_offsite_parallel_reads.py`. The rclone
+cases use pinned `OFFSITE_RCLONE` with a loopback WebDAV origin, not a DSM SMB
+connection. The test skip in the default suite names
 these opt-in binary requirements. The Mac arm64 acceptance archive checksums are:
 
 - restic: `7be0a144ccc377880f294204aa271d76e4b79554b42a751151d425ce6ebac143`
