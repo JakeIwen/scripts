@@ -156,13 +156,13 @@ class ConcurrentRemoteCase(LockFixtureCase):
             except subprocess.TimeoutExpired:
                 super().stop(child)
 
-    def run_overlap(self, receipt, *, reader_first):
+    def run_overlap(self, receipt, *, reader_first, restore_options=()):
         sample = self.f.cfg.borg / 'sample'
         sample.write_text('new backup content')
         target = self.f.root / 'restored'
         target.mkdir()
         restore = ('restore-test', '--label', self.f.label, '--receipt', receipt['receipt'],
-                   '--path', str(sample), '--target', str(target))
+                   '--path', str(sample), '--target', str(target), *restore_options)
         backup = ('backup', '--remote', '--label', self.f.label, '--only', 'borg')
         first, second = (restore, backup) if reader_first else (backup, restore)
         first_gate, second_gate = ((self.reader_gate, self.writer_gate) if reader_first

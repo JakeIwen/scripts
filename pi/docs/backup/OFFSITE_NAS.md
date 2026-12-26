@@ -357,6 +357,40 @@ password. Native Borg restore likewise requires its independent passphrase.
 Local-v1 seed snapshots whose incomplete tag was successfully removed remain
 local-v1 recovery points; they are not falsely advertised as new v2 receipts.
 
+## Parallel SMB reads
+
+On a shared-folder target, `restore-test` and `check --remote --read-data-subset SPEC`
+accept `--smb-parallel`. Spell out all flags on both commands; abbreviations are
+not accepted. Use the option only for a supervised, unmetered run. It raises
+restic's rclone backend concurrency from five to eight for that data command
+alone. It does not change the selected data, receipt lookup, verification,
+locks, admission or uploads. A REST receiver refuses the option, recording a
+failed check or restore attempt if it reaches transport configuration.
+
+Small SMB reads can spend most of their time waiting for replies. More concurrent
+reads can overlap those waits but cannot increase the NAS's total upload bandwidth.
+Each restore worker can hold a pack in memory. Eight is a trial, not a guaranteed
+socket count or speedup. Omit the flag to use the default on the next run. Never
+interrupt a transfer to change this setting.
+
+For **either** parallel command, apply the restore memory preflight and watchdog
+above, even when no upload is active: at least 1536 MiB available at launch,
+`MemoryMax=1G`, `MemorySwapMax=0`, and stop only the trial job if available memory
+stays below 384 MiB for two consecutive 30-second samples. Check the actual unit
+limits and memory events. Keep repository checks exclusive. Do not run extra
+transfers for a comparison.
+
+Record the setting and result in the operational handoff. Compare at least three
+60-second intervals during sustained data reads, not startup or local verification.
+Measure received bytes per second across the same live rclone sockets, counting
+active streams and noting round-trip time. Use the same operation and route,
+round-trip times within 20%, and no competing transfers. A data check is not a
+restore benchmark. Fall back to the default on new memory pressure, guard failures,
+or less than 10% aggregate gain with a proportional drop in per-stream rate.
+Consider a default change only after separate review and two matched trials with
+at least 20% aggregate gain, similar per-stream rates and no new pressure or guard
+failures. Otherwise keep the result provisional.
+
 ## Verification
 
 The ordinary suite exercises private config, known-ID admission/refusal, local-v1

@@ -35,7 +35,12 @@ def parser(cfg):
         command.add_argument('--remote', action='store_true', help='use the registered remote target of remote.json over Tailscale')
     receipts = sub.add_parser('receipts', help='list validated encrypted remote completion receipts')
     receipts.add_argument('--label', required=True)
-    restore = sub.add_parser('restore-test', help='restore one remote path using a completion receipt and verify bytes')
+    restore = sub.add_parser('restore-test', allow_abbrev=False,
+                             help='restore one remote path using a completion receipt and verify bytes')
+    for command in (restore, check):
+        command.add_argument('--smb-parallel', action='store_true',
+                             help='try more simultaneous SMB reads for a verified restore or remote data subset; '
+                                  'requires extra memory')
     restore.add_argument('--label', required=True)
     restore.add_argument('--receipt', required=True)
     restore.add_argument('--path', required=True)
@@ -98,9 +103,12 @@ def shared_folder(sub):
 
 
 def repository(cfg, args, commands):
+    parallel = getattr(args, 'smb_parallel', False)
+    if parallel and args.command == 'check' and not (args.remote and args.read_data_subset):
+        raise ValueError('--smb-parallel requires check --remote --read-data-subset or restore-test')
     if getattr(args, 'remote', False) or args.command in ('receipts', 'restore-test'):
         from offsite_remote import RemoteRepository
-        return RemoteRepository(cfg, commands, args.label)
+        return RemoteRepository(cfg, commands, args.label, parallel_reads=parallel)
     return LocalRepository(cfg, commands, args.label)
 
 

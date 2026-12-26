@@ -466,6 +466,7 @@ The receiver in [OFFSITE_NAS.md](OFFSITE_NAS.md) remains the preferred design; u
 only because the NAS owner grants no admin access. Backup, check, receipts,
 restore-test, pause and resume behave as for the receiver: `backup` and `check`
 select the remote target with `--remote`; `receipts` and `restore-test` always use it.
+For a monitored read on an unmetered link, see [parallel SMB reads](OFFSITE_NAS.md#parallel-smb-reads).
 
 ### What it gives up
 

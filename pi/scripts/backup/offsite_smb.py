@@ -27,6 +27,8 @@ from offsite_repository import no_core_dumps
 SERVE_ARGS = ('serve', 'restic', '--stdio', '--append-only')
 # A lingering server is recognised by its program path followed by these arguments.
 SERVE_PREFIX = SERVE_ARGS[:3]
+# Extra in-flight pack reads hide SMB round trips, but each restore worker can hold a pack in RAM.
+PARALLEL_READ_OPTIONS = ('-o', 'rclone.connections=8')
 COPY_STATS_INTERVAL = 10
 COPY_STATS_ARGS = ('--stats', f'{COPY_STATS_INTERVAL}s', '--stats-one-line',
                    '--stats-log-level', 'NOTICE', '--use-json-log')

@@ -72,13 +72,24 @@ class RcloneConcurrentBackupTests(ConcurrentRemoteCase):
         # On-the-fly remote: neither the worker nor rclone needs a config file.
         self.f.loopback = f"rclone::webdav,url='{url}':"
 
-    def test_restore_starts_first_and_upload_finishes_while_restore_is_blocked(self):
+    def seed_borg(self):
         self.use_webdav(f'http://127.0.0.1:{self.port}')
         seeded = self.f.run('backup', '--remote', '--label', self.f.label, '--only', 'borg')
         self.assertEqual(seeded.returncode, 0, seeded.stdout + seeded.stderr)
         receipt = json.loads(seeded.stdout)['sources']['borg']
         self.use_webdav(self.start_gates(self.port, 'PUT'))
-        self.run_overlap(receipt, reader_first=True)
+        return receipt
+
+    def test_restore_starts_first_and_upload_finishes_while_restore_is_blocked(self):
+        self.run_overlap(self.seed_borg(), reader_first=True)
+
+    def test_parallel_restore_alongside_upload_then_exclusive_data_check(self):
+        self.run_overlap(self.seed_borg(), reader_first=False, restore_options=('--smb-parallel',))
+        checked = self.f.run('check', '--remote', '--label', self.f.label,
+                             '--read-data-subset', '100%', '--smb-parallel')
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertIn('no errors were found', checked.stdout)
+        self.assertFalse(self.repository_locks())
 
 
 if __name__ == '__main__':

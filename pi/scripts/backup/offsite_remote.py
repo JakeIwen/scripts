@@ -283,7 +283,7 @@ def _retry_diagnostic(phase, attempt, settled, paused, reason, stages):
 class RemoteRepository(LocalRepository):
     remote = True
 
-    def __init__(self, cfg, commands, label, *, registering=False):
+    def __init__(self, cfg, commands, label, *, registering=False, parallel_reads=False):
         """registering=True: the label has no registration yet (init-remote), so only
         REGISTERING_COMMANDS run, with no marker check and no verify()."""
         super().__init__(cfg, commands, label)
@@ -291,6 +291,7 @@ class RemoteRepository(LocalRepository):
         for name, path in remote_commands(cfg.code_root).items():
             commands.cfg.commands.setdefault(name, path)
         self.registering = registering
+        self.parallel_reads = parallel_reads
         self.marker = self.transport = self.auth = self.rclone_env = self.transport_kind = None
         self.options, self.secrets, self.verified = (), (), False
         self.schedule = self.upload_window = None
@@ -321,6 +322,8 @@ class RemoteRepository(LocalRepository):
                 raise ValueError('Remote target is not a registered seeded repository')
         transport = transport_config(cfg.state / REMOTE_CONFIG)
         kind = TransportKind(transport.get('kind', TransportKind.REST))
+        if self.parallel_reads and kind != TransportKind.SMB:
+            raise ValueError('--smb-parallel requires a shared-folder SMB target')
         secret = transport['password' if kind == TransportKind.SMB else 'transport_password']
         password(cfg)
         if secret == cfg.password.read_text().strip():
@@ -641,6 +644,11 @@ class RemoteRepository(LocalRepository):
                 and command != VERIFY_COMMAND):
             raise RuntimeError('Shared-folder repository identity must be verified before any other restic command')
         options = self.options
+        if self.parallel_reads and self.verified and self.transport_kind == TransportKind.SMB:
+            # Only the data command, never identity checks or encrypted receipt lookups.
+            if ((command[:1] == ('restore',) and '--verify' in command)
+                    or command[:2] == ('check', '--read-data-subset')):
+                options = (*options, *offsite_smb.PARALLEL_READ_OPTIONS)
         if copy_stats:
             if (self.transport_kind != TransportKind.SMB or not self.verified or self.schedule is None
                     or command[:1] != ('copy',) or source_guard is None or kwargs.get('line') is None):
