@@ -1816,6 +1816,9 @@ The active design is represented by:
   Its frozen uplink collector checks local routes as root and runs only
   router/antenna SSH as `pi`, with no inherited root environment or lock
   descriptors. The live metering CLI decides from that evidence.
+  `restore-test` alone uses `icloud_uplink.py --offsite-restore`: ordinary
+  evidence, with a fixed reason for a router SSH timeout. Only a verified,
+  provably paused transfer can retry that inner timeout. See `OFFSITE.md`.
   `offsite_receipts.py` commits/read-verifies encrypted completion receipts instead
   of deleting snapshot tags on append-only targets, and owns check/restore evidence.
   `offsite_dashboard.py` owns durable per-label/source `history.json` (`latest` and

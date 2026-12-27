@@ -212,6 +212,24 @@ def uplink_command_refusal(output, diagnostics):
     return f'uplink:{COMMAND_ERRORS[CommandFailed]}'
 
 
+def restore_probe_refusal(exc, started):
+    # A restore must start over on failure. Only a collector-confirmed router
+    # timeout can wait for fresh admission, and only with the payload stopped.
+    fallback = f'uplink:{COMMAND_ERRORS[CommandFailed]}'
+    if exc.name != 'uplink' or exc.returncode != 1:
+        return fallback
+    try:
+        payload = strict.strict_json(exc.output)
+        reason = strict.ProbeReason.ROUTER_SSH_TIMEOUT.value
+        if (not isinstance(payload, dict) or payload.keys() != {'error', 'checked_at', 'reason'}
+                or payload['error'] != strict.PROBE_ERROR or payload['reason'] != reason):
+            return fallback
+        strict.check_fresh(payload, started)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return fallback
+    return PausedRetryOnly(f'uplink:{reason}')
+
+
 def antenna_command_failure(exc):
     if isinstance(exc, CommandTimedOut):
         return COMMAND_ERRORS[CommandTimedOut]
@@ -283,7 +301,7 @@ def _retry_diagnostic(phase, attempt, settled, paused, reason, stages):
 class RemoteRepository(LocalRepository):
     remote = True
 
-    def __init__(self, cfg, commands, label, *, registering=False, parallel_reads=False):
+    def __init__(self, cfg, commands, label, *, registering=False, parallel_reads=False, restore_test=False):
         """registering=True: the label has no registration yet (init-remote), so only
         REGISTERING_COMMANDS run, with no marker check and no verify()."""
         super().__init__(cfg, commands, label)
@@ -292,6 +310,7 @@ class RemoteRepository(LocalRepository):
             commands.cfg.commands.setdefault(name, path)
         self.registering = registering
         self.parallel_reads = parallel_reads
+        self.restore_test = restore_test
         self.marker = self.transport = self.auth = self.rclone_env = self.transport_kind = None
         self.options, self.secrets, self.verified = (), (), False
         self.schedule = self.upload_window = None
@@ -449,9 +468,16 @@ class RemoteRepository(LocalRepository):
 
     def _router_request(self):
         if self.schedule is None:
-            return None, ()
+            return None, (strict.RESTORE_FLAG,) if self.restore_test else ()
         window = self.upload_window() if self.upload_window else None
         return window, (strict.WINDOW_ROUTER_FLAG if window is not None else strict.ROUTER_FLAG,)
+
+    def _uplink_failure(self, exc, started, diagnostics):
+        if self.schedule is not None:
+            return uplink_command_refusal(exc.output, diagnostics)
+        if self.restore_test:
+            return restore_probe_refusal(exc, started)
+        return f'uplink:{COMMAND_ERRORS[CommandFailed]}'
 
     def _admission_refusal(self, stages, diagnostics, timeouts=ADMISSION_TIMEOUTS, *, require_fresh=False):
         # Only fixed stage and reason tokens can reach stderr, status, history or notifications.
@@ -527,8 +553,8 @@ class RemoteRepository(LocalRepository):
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, OverflowError) as exc:
             if isinstance(exc, strict.ProbeRefused):
                 return report_strict_refusal(exc, diagnostics)
-            if failure is None and stage == 'uplink' and unlimited and isinstance(exc, CommandFailed):
-                return uplink_command_refusal(exc.output, diagnostics)
+            if failure is None and stage == 'uplink' and isinstance(exc, CommandFailed):
+                return self._uplink_failure(exc, started, diagnostics)
             if failure is None:
                 failure = next((reason for kind, reason in COMMAND_ERRORS.items() if isinstance(exc, kind)),
                                'invalid-response')

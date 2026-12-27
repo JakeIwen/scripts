@@ -91,6 +91,7 @@ ROUTER_ROUTES = ("printf '__VAN_DASH_DEFAULT_POLICY__='; "
                  "/usr/sbin/mwan3 policies")
 
 
+ORDINARY_ROUTER_QUERY = ROUTER_ROUTES + '\n' + ROUTER_IDENTITIES
 RUNUSER = '/usr/sbin/runuser'
 SSH_STOP_POLL_SECONDS = 0.2
 SSH_STOP_GRACE_SECONDS = 0.25
@@ -226,6 +227,15 @@ def collect_offsite(flag, command=run_probe_command, wall_clock=time.time):
     import offsite_unlimited as strict
     if os.geteuid() != 0:
         raise ValueError('offsite probes require the transfer identity')
+    if flag == strict.RESTORE_FLAG:
+        # Preserve ordinary admission; distinguish only the inner router deadline,
+        # which otherwise exits before the worker can observe its outer timeout.
+        try:
+            return collect(command, wall_clock)
+        except subprocess.TimeoutExpired as exc:
+            if exc.cmd and exc.cmd[0] == RUNUSER and exc.cmd[-1] == ORDINARY_ROUTER_QUERY:
+                raise strict.ProbeRefused(strict.ProbeReason.ROUTER_SSH_TIMEOUT) from None
+            raise
     if flag in (strict.ANTENNA_FLAG, strict.ANTENNA_MEMBER_FLAG):
         selected = flag == strict.ANTENNA_MEMBER_FLAG
         antenna = ssh_evidence_command(command, True, 'ath0 ')
@@ -276,7 +286,7 @@ def collect(command=run_probe_command, wall_clock=time.time):
     evidence = local_routes(command, wall_clock, json.loads)
     router_command = ssh_evidence_command(command, as_pi, '__VAN_DASH_DEFAULT_POLICY__=')
     query = router_command(probe_ssh_args(connectivity_status.ROUTER_TARGET, as_pi=as_pi)
-                           + [ROUTER_ROUTES + '\n' + ROUTER_IDENTITIES], timeout=10)
+                           + [ORDINARY_ROUTER_QUERY], timeout=10)
     query.check_returncode()
     policy, members = connectivity_status.parse_mwan3_default_route(query.stdout)
     evidence['router'] = {'reachable': True, 'default_policy': policy, 'route_members': members}

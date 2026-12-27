@@ -15,6 +15,7 @@ import time
 
 from offsite_config import REMOTE_CONSUMER
 
+RESTORE_FLAG = '--offsite-restore'
 ROUTER_FLAG = '--offsite-unlimited'
 WINDOW_ROUTER_FLAG = '--offsite-upload-window'
 ANTENNA_FLAG = '--offsite-unlimited-antenna'

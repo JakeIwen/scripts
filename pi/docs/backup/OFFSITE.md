@@ -304,6 +304,18 @@ what to check:
   and `remote-query-failed` distinguish a timed-out router SSH call, a failed SSH
   launch/connection and a router query that started but exited unsuccessfully.
   An unrecognized collector error still reports `uplink:exit`.
+  `restore-test` uses ordinary uplink evidence, not the scheduled upload policy.
+  Its frozen collector (`--offsite-restore`) also distinguishes the inner
+  `router-ssh-timeout`. Run the restore in `vanpi-offsite.service` for supervised
+  retries; a direct command or `vanpi-offsite-read` cannot pause. Only a verified
+  restore with a proven paused payload can retry that timeout. An idle guard
+  (even after the restore finishes) cannot retry it. Other collector exits,
+  including an antenna timeout, still report `uplink:exit` and stop.
+  A restore starts over after interruption; scheduled uploads already have a
+  network retry floor. This extra pause does not apply to `check --remote`:
+  killing a paused check could leave an exclusive repository lock blocking
+  backups. A killed restore can leave a shared lock blocking checks. Never
+  remove a lock automatically.
   `router-unreachable` means the collector could not reach the router;
   `incomplete-evidence-or-invalid-policy` means the admission CLI could not
   evaluate the evidence or policy. `denied` is a negative verdict with no
@@ -334,8 +346,9 @@ can retry: they must first prove all payload threads are stopped. They allow
 up to 10 seconds for that proof so a thread blocked on disk I/O can finish its
 read and stop. An unproved pause stops the transfer without retrying. After
 proof they wait five seconds before the first fresh check and, if it still
-times out, finds stale uplink evidence or sees `uplink:clientwan-disconnecting`
-or either strict offline reason, ten seconds before the second, then 15 seconds
+times out (including a verified restore's `uplink:router-ssh-timeout`), finds
+stale uplink evidence or sees `uplink:clientwan-disconnecting` or either strict
+offline reason, ten seconds before the second, then 15 seconds
 between checks while the latest refusal remains retryable. The transition
 shapes excluded from the idle retry and the strict offline reasons are retryable
 only during an identity-verified transfer with a proven pause. The paused checks allow up to 15 seconds

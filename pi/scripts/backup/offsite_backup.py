@@ -108,7 +108,8 @@ def repository(cfg, args, commands):
         raise ValueError('--smb-parallel requires check --remote --read-data-subset or restore-test')
     if getattr(args, 'remote', False) or args.command in ('receipts', 'restore-test'):
         from offsite_remote import RemoteRepository
-        return RemoteRepository(cfg, commands, args.label, parallel_reads=parallel)
+        return RemoteRepository(cfg, commands, args.label, parallel_reads=parallel,
+                                restore_test=args.command == 'restore-test')
     return LocalRepository(cfg, commands, args.label)
 
 
