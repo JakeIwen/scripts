@@ -1,8 +1,17 @@
-:root { color-scheme: light; --text: #14181e; --muted: #384250; --accent: #244eae; --error: #991e21; }
+:root {
+  color-scheme: dark;
+  /* Use PPause's purple at full opacity so the desktop can't wash out small text. */
+  --bar: #6c60be;
+  --text: #fff;
+  --accent: #ecffff;
+  --error: #fff5b5;
+}
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
 body { color: var(--text); font: 12px/16px -apple-system, BlinkMacSystemFont, sans-serif; }
 .scrub {
+  background: var(--bar);
+  border-radius: 10px;
   height: 40px;
   padding: 1px 6px;
   display: grid;
@@ -23,7 +32,7 @@ body { color: var(--text); font: 12px/16px -apple-system, BlinkMacSystemFont, sa
 }
 .line.message { color: var(--error); }
 .row { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; }
-.time { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Keep the track still when either clock crosses an hour during a drag. */
 .row .time { min-width: 8ch; }
 .row .time.right { min-width: 9ch; }
