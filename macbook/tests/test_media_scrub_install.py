@@ -1,7 +1,9 @@
 """The media-scrub installer: plan, transaction, rollback and wiring against an in-memory BTT."""
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import copy
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,13 +13,13 @@ import install_media_scrub as cli
 import btt_apple_events
 import media_scrub_install as install
 from macbook.bettertouchtool.btt_common import MEDIA
-from macbook.tests.media_scrub_fake_btt import OLD_SCRIPT, FakeMediaBTT
+from macbook.tests.media_scrub_fake_btt import LOCAL_SCRIPT, OLD_SCRIPT, FakeMediaBTT, media_fixture, previous_media
 
 # Over SOCKET_LIMIT, like the real page, so every page write must take the Apple Events path.
 PAD = "<!-- pad -->" * 1000
 PAGE = "<!doctype html><title>page</title>" + PAD
 PAGE_V2 = "<!doctype html><title>v2</title>" + PAD
-SOURCE = "// new script running media_scrub.py"
+SOURCE = (cli.DIRECTORY / "play_status.js").read_text(encoding="utf-8")
 SCRUB, PPAUSE = install.SCRUB, install.PPAUSE
 
 
@@ -58,8 +60,9 @@ class PlanTests(unittest.TestCase):
 
     def test_ppause_edits_keep_other_script_settings(self):
         plan = plan_for(FakeMediaBTT())
-        self.assertEqual(plan["settings"], {"BTTScriptType": 3, "BTTAppleScriptString": SOURCE,
-                                            "BTTScriptFunctionToCall": "itemScript", "BTTScriptLocation": 0})
+        settings = plan["expected"][PPAUSE]["BTTMenuScriptSettings"]
+        self.assertEqual(settings, {"BTTScriptType": 3, "BTTAppleScriptString": SOURCE,
+                                    "BTTScriptFunctionToCall": "itemScript", "BTTScriptLocation": 0})
 
     def refuses(self, change, scrub=None):
         fake = FakeMediaBTT()
@@ -81,20 +84,27 @@ class PlanTests(unittest.TestCase):
         self.refuses(lambda m: None, scrub={"BTTUUID": SCRUB, "BTTTriggerParentUUID": "elsewhere"})
         self.refuses(lambda m: m["BTTMenuItems"].append(dict(m["BTTMenuItems"][0])))
 
-    def test_either_known_script_is_an_acceptable_prior(self):
-        fake = FakeMediaBTT()
-        fake.media["BTTMenuItems"][2]["BTTMenuConfig"]["BTTMenuScriptSettings"]["BTTAppleScriptString"] = \
-            "'/x/media_scrub.py' status"
-        self.assertTrue(plan_for(fake)["edits"])
+    def test_accepts_ssh_local_and_icon_only_scripts_but_not_just_their_filenames(self):
+        for source in (OLD_SCRIPT, LOCAL_SCRIPT, SOURCE):
+            fake = FakeMediaBTT()
+            fake.find(PPAUSE)["BTTMenuConfig"]["BTTMenuScriptSettings"]["BTTAppleScriptString"] = source
+            self.assertTrue(plan_for(fake)["edits"])
+        for source in ("// play_status", "return 'media_scrub.py';", SOURCE + "other();",
+                       "// was ssh pi@vanpi play_status\nreturn 1;", "/* media_scrub.py status --text */ return 2;"):
+            fake = FakeMediaBTT()
+            fake.find(PPAUSE)["BTTMenuConfig"]["BTTMenuScriptSettings"]["BTTAppleScriptString"] = source
+            with self.subTest(source=source), self.assertRaises(install.Refusal):
+                plan_for(fake)
 
-    def test_render_play_status_substitutes_a_json_quoted_path(self):
-        template = (cli.DIRECTORY / "play_status.js").read_text()
-        rendered = install.render_play_status(template, '/a b/it\'s "x"/media_scrub.py')
-        self.assertIn('const cli = "/a b/it\'s \\"x\\"/media_scrub.py";', rendered)
-        self.assertNotIn("__MEDIA_SCRUB_PATH__", rendered)
-        for bad in ("relative", "/bad\npath"):
-            with self.assertRaises(ValueError):
-                install.render_play_status(template, bad)
+    def test_missing_prior_fields_are_refused_before_any_write(self):
+        for uid, key in ((PPAUSE, "BTTMenuItemMinWidth"), (PPAUSE, "BTTMenuItemMaxWidth"),
+                         (PPAUSE, "BTTMenuScriptUpdateInterval"), (SCRUB, "BTTMenuItemMaxWidth"),
+                         (SCRUB, "BTTMenuItemMinWidth"), (SCRUB, "BTTMenuItemText")):
+            fake = FakeMediaBTT(media=previous_media())
+            del fake.find(uid)["BTTMenuConfig"][key]
+            with self.subTest(uid=uid, key=key), self.assertRaisesRegex(install.Refusal, key):
+                cli.build_plan(fake)
+            self.assertEqual(fake.commands("update_menu_item", "update_trigger", "add_new_trigger"), [])
 
 
 class ApplyTests(unittest.TestCase):
@@ -104,7 +114,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(item["BTTTriggerType"], 778)
         config = item["BTTMenuConfig"]
         self.assertEqual((config["BTTMenuItemWebViewPlain"], config["BTTMenuItemKeepActiveInBackground"]), (0, 0))
-        self.assertEqual((config["BTTMenuItemMinWidth"], config["BTTMenuItemMaxHeight"]), (220, 40))
+        self.assertEqual((config["BTTMenuItemMinWidth"], config["BTTMenuItemMaxHeight"]), (300, 40))
         self.assertEqual(config["BTTMenuItemText"], PAGE)
         ppause = fake.find(PPAUSE)["BTTMenuConfig"]
         self.assertEqual(ppause["BTTMenuScriptUpdateInterval"], 1)
@@ -210,7 +220,7 @@ class ApplyTests(unittest.TestCase):
             if command == "add_new_trigger":
                 fake.find(PPAUSE)["BTTMenuConfig"]["BTTMenuScriptUpdateInterval"] = 2  # BTT reverted it
         fake.before = drop_interval
-        with self.assertRaisesRegex(install.InstallFailed, "Readback failed.*PPause update interval"):
+        with self.assertRaisesRegex(install.InstallFailed, "Readback failed.*PPause BTTMenuScriptUpdateInterval"):
             run_apply(fake, plan_for(fake))
         self.assertEqual(snapshot(fake), original)
 
@@ -333,23 +343,24 @@ class DisabledSiblingTests(unittest.TestCase):
 
 
 class SavedStoreTests(unittest.TestCase):
-    def saved(self, plan, **overrides):
-        records = {uid: {"parent": MEDIA, "ZORDER": order, "ZGESTURETYPE": 773, "ZENABLEDNEW": 1, "config": {}}
-                   for uid, order in plan["final_orders"].items()}
-        records[SCRUB].update(ZGESTURETYPE=778, config=install.scrub_config(PAGE))
-        records[PPAUSE]["config"] = {"BTTMenuScriptUpdateInterval": 1, "BTTMenuScriptSettings": plan["settings"]}
-        for uid, change in overrides.items():
-            records[uid].update(change)
-        return records
-
     def test_saved_records_are_checked_for_order_parent_config_and_ppause(self):
-        plan = plan_for(FakeMediaBTT())
-        self.assertEqual(install.saved_errors(self.saved(plan), plan), [])
-        for uid, change in {"fwd": {"ZORDER": 3}, "row": {"parent": "other"}, SCRUB: {"ZGESTURETYPE": 773},
-                            SCRUB: {"ZENABLEDNEW": 0}, PPAUSE: {"config": {"BTTMenuScriptUpdateInterval": 2}}}.items():
-            with self.subTest(uid=uid):
-                self.assertTrue(install.saved_errors(self.saved(plan, **{uid: change}), plan))
-        missing = self.saved(plan)
+        fake = FakeMediaBTT(media=previous_media())
+        plan = plan_for(fake)
+        run_apply(fake, plan)
+        self.assertEqual(install.saved_errors(fake.saved(), plan), [])
+        for uid, change in (("fwd", {"ZORDER": 3}), ("row", {"parent": "other"}), (SCRUB, {"ZGESTURETYPE": 773}),
+                            (SCRUB, {"ZENABLEDNEW": 0}), (PPAUSE, {"ZENABLEDNEW": 0}), (PPAUSE, {"ZGESTURETYPE": 778})):
+            with self.subTest(uid=uid, change=change):
+                saved = fake.saved()
+                saved[uid].update(change)
+                self.assertTrue(install.saved_errors(saved, plan))
+        for uid, config in plan["expected"].items():
+            for key in config:
+                with self.subTest(uid=uid, key=key):
+                    saved = fake.saved()
+                    saved[uid]["config"][key] = "drift"
+                    self.assertIn(key, " ".join(install.saved_errors(saved, plan)))
+        missing = fake.saved()
         del missing[SCRUB]
         self.assertTrue(install.saved_errors(missing, plan))
 
@@ -360,6 +371,206 @@ class SavedStoreTests(unittest.TestCase):
         clock = iter(range(0, 1000, 20))
         with self.assertRaisesRegex(RuntimeError, "not saved the slider: a"):
             install.wait_saved(lambda: ["a"], sleep=lambda s: None, monotonic=lambda: next(clock))
+
+
+class InstalledBarTests(unittest.TestCase):
+    """Exercise the existing-item migration and its documented undo through the real installer."""
+
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.output = stack.enter_context(redirect_stdout(io.StringIO()))
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        database = root / "db"
+        database.touch()  # a private empty SQLite store for the real backup writer
+        self.fake = FakeMediaBTT(media=previous_media())
+        self.original = copy.deepcopy(self.fake.media)
+        self.healthy = {"reason": None, "audit": {"status": "healthy", "checkpoint_id": "abc", "findings": []}}
+        stack.enter_context(patch.object(cli, "BACKUPS", root / "backups"))
+        stack.enter_context(patch.object(cli, "current_database", return_value=database))
+        stack.enter_context(patch.object(cli.btt_socket, "call", self.fake))
+        stack.enter_context(patch.object(btt_apple_events, "write_large", self.fake.write_large))
+        self.before = stack.enter_context(patch.object(cli, "before_install", return_value=self.healthy))
+        self.after = stack.enter_context(patch.object(cli, "after_install"))
+        self.records = stack.enter_context(patch.object(cli, "records", side_effect=lambda db: self.fake.saved()))
+        self.wait = stack.enter_context(patch.object(install, "wait_saved", side_effect=_wait))
+
+    def migrate(self):
+        self.assertEqual(cli.main(["--apply"]), 0)
+        self.after.assert_called_once_with(self.healthy, sorted([PPAUSE, SCRUB]), cli.INSTALLER, wrote=True)
+        self.after.reset_mock()
+        self.fake.log.clear()
+        self.fake.large_log.clear()
+        (backup,) = cli.BACKUPS.glob("*/backup.json")
+        return backup
+
+    def test_migration_only_edits_the_two_widths_and_the_two_scripts_then_is_a_noop(self):
+        self.assertEqual(cli.main(["--inspect"]), 0)
+        self.assertIn("icon only (no poll)", self.output.getvalue())
+        self.assertIn("BTTMenuItemMinWidth -> 60", self.output.getvalue())
+        self.assertIn("300x40 in place", self.output.getvalue())
+        self.assertNotIn("status --text", self.output.getvalue())
+        self.assertFalse(cli.BACKUPS.exists())
+        self.migrate()
+        expected = copy.deepcopy(self.original)
+        button, slider = [c["BTTMenuConfig"] for c in expected["BTTMenuItems"] if c["BTTUUID"] in (PPAUSE, SCRUB)]
+        button.update(BTTMenuItemMinWidth=60, BTTMenuItemMaxWidth=60)
+        button["BTTMenuScriptSettings"]["BTTAppleScriptString"] = SOURCE
+        slider.update(BTTMenuItemMinWidth=300, BTTMenuItemMaxWidth=300, BTTMenuItemText=cli.build_page(str(cli.SCRIPT)))
+        self.assertEqual(self.fake.media, expected, "orders 6/7, enabled flags, labels, icon and click action must survive")
+        self.assertEqual(cli.main(["--apply"]), 0)
+        self.after.assert_called_once_with(self.healthy, [], cli.INSTALLER, wrote=False)
+        self.assertEqual(self.fake.commands(*btt_apple_events.WRITE_COMMANDS, "update_trigger", "delete_trigger"), [])
+
+    def test_undo_verifies_saved_targets_and_restores_the_complete_menu_before_checkpoint(self):
+        backup = self.migrate()
+        installed = self.fake.saved()
+        self.wait.reset_mock()
+        self.records.side_effect = [installed, installed, FakeMediaBTT(media=self.original).saved()]
+        def delayed_save(check):
+            self.assertTrue(check(), "the compact widths and new page are not valid undo targets")
+            self.after.assert_not_called()
+            self.assertEqual(check(), [])
+        self.wait.side_effect = delayed_save
+        cli.undo_install(backup)
+        self.wait.assert_called_once()
+        self.assertEqual(self.fake.media, self.original)
+        self.assertEqual(self.fake.large_log, ["update_menu_item"], "restore the old inline page via Apple Events")
+        self.assertEqual(self.fake.commands("add_new_trigger", "update_trigger", "delete_trigger"), [])
+        self.assertEqual(len(list(cli.BACKUPS.glob("*/backup.json"))), 2)
+        self.after.assert_called_once_with(self.healthy, sorted([PPAUSE, SCRUB]), cli.INSTALLER, wrote=True)
+
+    def assert_valid_widths(self, initial):
+        configs = {item["BTTUUID"]: copy.deepcopy(item["BTTMenuConfig"]) for item in initial["BTTMenuItems"]}
+        for _, params in self.fake.commands("update_menu_item"):
+            config = configs[params["uuid"]]
+            config.update(json.loads(params["json"]))
+            self.assertLessEqual(config["BTTMenuItemMinWidth"], config["BTTMenuItemMaxWidth"],
+                                 "a field-level rollback must keep intermediate width bounds valid")
+
+    def test_a_save_failure_during_migration_restores_both_items(self):
+        prior = self.fake.saved()
+        self.records.side_effect = [prior]
+        with self.assertRaises(install.InstallFailed) as caught:
+            cli.main(["--apply"])
+        self.assertFalse(caught.exception.incomplete)
+        self.assert_valid_widths(self.original)
+        self.assertEqual(self.fake.media, self.original)
+        self.after.assert_not_called()
+
+    def test_late_drift_of_an_already_restored_width_is_reported(self):
+        prior = self.fake.saved()
+        def edit_after_restoration(command, params):
+            if command == "get_trigger" and params["uuid"] == MEDIA:
+                self.fake.find(SCRUB)["BTTMenuConfig"]["BTTMenuItemMaxWidth"] = 315
+        def stale_store(database):
+            self.fake.before = edit_after_restoration
+            return prior
+        self.records.side_effect = stale_store
+        with self.assertRaisesRegex(install.InstallFailed, "ROLLBACK INCOMPLETE") as caught:
+            cli.main(["--apply"])
+        self.assertTrue(caught.exception.incomplete)
+        self.assertEqual(self.fake.find(SCRUB)["BTTMenuConfig"]["BTTMenuItemMaxWidth"], 315)
+        self.after.assert_not_called()
+
+    def test_duplicate_slider_exports_must_still_agree_at_backup(self):
+        plan = cli.build_plan(self.fake)
+        def incomplete_copy(command, **params):
+            response = self.fake(command, **params)
+            if command != "get_trigger" or params["uuid"] != SCRUB:
+                return response
+            exported = json.loads(response)
+            del exported[0]["BTTMenuConfig"]["BTTMenuItemMaxWidth"]
+            return json.dumps(exported)
+        with self.assertRaisesRegex(install.Refusal, "Slider export disagrees"):
+            install.apply_plan(incomplete_copy, plan, backup=lambda s: self.fail("unsafe backup"),
+                               saved_check=lambda: [], large=self.fake.write_large)
+        self.assertEqual(self.fake.media, self.original)
+
+    def test_a_save_failure_during_undo_rolls_back_to_the_merged_bar(self):
+        backup = self.migrate()
+        installed = copy.deepcopy(self.fake.media)
+        self.records.side_effect = [self.fake.saved(), self.fake.saved()]
+        with self.assertRaises(install.InstallFailed) as caught:
+            cli.undo_install(backup)
+        self.assertFalse(caught.exception.incomplete)
+        self.assert_valid_widths(installed)
+        self.assertEqual(self.fake.media, installed)
+        self.after.assert_not_called()
+
+    def test_runtime_width_mismatches_cause_rollback_on_either_item(self):
+        for uid in (PPAUSE, SCRUB):
+            for key in ("BTTMenuItemMinWidth", "BTTMenuItemMaxWidth"):
+                with self.subTest(uid=uid, key=key):
+                    self.fake.log.clear()
+                    prior = self.fake.find(uid)["BTTMenuConfig"][key]
+                    def revert_one(command, parameters):
+                        if command == "get_trigger" and len(self.fake.commands("update_menu_item")) == 2:
+                            self.fake.before = None
+                            self.fake.find(uid)["BTTMenuConfig"][key] = prior
+                    self.fake.before = revert_one
+                    with self.assertRaisesRegex(install.InstallFailed, key):
+                        cli.main(["--apply"])
+                    self.assertEqual(self.fake.media, self.original)
+                    self.after.assert_not_called()
+
+    def assert_refused(self, backup, reason):
+        with self.assertRaisesRegex(install.Refusal, reason):
+            cli.undo_install(backup)
+        self.assertEqual(self.fake.commands(*btt_apple_events.WRITE_COMMANDS, "update_trigger", "delete_trigger"), [])
+        self.after.assert_not_called()
+
+    def test_undo_refuses_later_edits_even_outside_owned_fields_and_saved_only_drift(self):
+        backup = self.migrate()
+        installed = copy.deepcopy(self.fake.media)
+        for uid, key in ((PPAUSE, "BTTMenuItemMinWidth"), (PPAUSE, "BTTMenuScriptSettings"),
+                         (PPAUSE, "BTTMenuItemSFSymbolName"), (SCRUB, "BTTMenuItemText"),
+                         (SCRUB, "BTTMenuElementTooltip"), ("fwd", "BTTMenuElementIdentifier")):
+            with self.subTest(uid=uid, key=key):
+                self.fake.media = copy.deepcopy(installed)
+                self.fake.find(uid)["BTTMenuConfig"][key] = "manual"
+                self.assert_refused(backup, "Media changed")
+        self.fake.media = copy.deepcopy(installed)
+        self.fake.find(PPAUSE)["BTTMenuItemActions"] = []
+        self.assert_refused(backup, "Media changed")
+        self.fake.media = installed
+        saved = self.fake.saved()
+        saved[PPAUSE]["config"]["BTTMenuItemMaxWidth"] = 250
+        self.records.side_effect = [saved]
+        self.assert_refused(backup, "Saved state changed")
+
+    def test_undo_requires_healthy_guard_and_reproducible_private_backup(self):
+        backup = self.migrate()
+        for baseline in ({"reason": "baseline_drift"}, {"audit": None},
+                         {"audit": dict(self.healthy["audit"], checkpoint_id=None)},
+                         {"audit": dict(self.healthy["audit"], findings=["unexpected"])}):
+            self.before.return_value = baseline
+            self.assert_refused(backup, "healthy BTT Guard")
+        self.before.return_value = self.healthy
+        backup.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "private"):
+            cli.undo_install(backup)
+        backup.chmod(0o600)
+        snapshot = json.loads(backup.read_text())
+        incomplete = copy.deepcopy(snapshot)
+        del incomplete["scrub"]["BTTMenuConfig"]["BTTMenuItemMaxWidth"]
+        backup.write_text(json.dumps(incomplete))
+        self.assert_refused(backup, "Slider export disagrees")
+        snapshot["edits"][0]["new"] = "unrelated"
+        backup.write_text(json.dumps(snapshot))
+        self.assert_refused(backup, "Backup does not match")
+        del snapshot["media"]["BTTMenuItems"][2]["BTTMenuConfig"]["BTTMenuItemMinWidth"]
+        backup.write_text(json.dumps(snapshot))
+        self.assert_refused(backup, "reversible prior")
+
+    def test_undo_refuses_an_initial_add_backup(self):
+        self.fake.media = media_fixture()
+        self.assertEqual(cli.main(["--apply"]), 0)
+        (backup,) = cli.BACKUPS.glob("*/backup.json")
+        self.after.reset_mock()
+        self.fake.log.clear()
+        self.assert_refused(backup, "already installed slider")
 
 
 class MainWiringTests(unittest.TestCase):
@@ -445,13 +656,15 @@ class MainWiringTests(unittest.TestCase):
         self.assertEqual(fake.commands("update_menu_item", "add_new_trigger"), [])
         before.assert_not_called()
 
-    def test_plan_bakes_the_absolute_script_path_into_page_and_ppause(self):
+    def test_only_the_page_needs_the_absolute_script_path(self):
         fake = FakeMediaBTT()
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "has space" / "media_scrub.py"
             plan = cli.build_plan(fake, script)
-        self.assertIn(json.dumps(str(script)), plan["play_source"])
-        self.assertIn(json.dumps({"cli_path": str(script)}), plan["page"])
+        source = plan["expected"][PPAUSE]["BTTMenuScriptSettings"]["BTTAppleScriptString"]
+        self.assertEqual(source, SOURCE)
+        self.assertNotIn(str(script), source)
+        self.assertIn(json.dumps({"cli_path": str(script)}), plan["expected"][SCRUB]["BTTMenuItemText"])
 
 
 if __name__ == "__main__":

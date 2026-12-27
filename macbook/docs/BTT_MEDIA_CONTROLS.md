@@ -9,10 +9,10 @@
 This mode colors the text of every direct Media button/submenu launcher black,
 including hover and dark appearances. Native macOS attributed-text conversion
 preserves the characters, fonts, point sizes, alignment, and line breaks instead
-of rebuilding the labels. The center play/status button also gets an explicit
-black SF Symbol tint, including hover/dark states. Playback-status text inherits
-the black text style when refreshed; its content script and icon shape/size are
-unchanged. Color emoji retain their native artwork.
+of rebuilding the labels. The center PPause button also gets an explicit black
+SF Symbol tint, including hover/dark states. Its content script and icon shape
+and size are unchanged. The adjacent Web View styles its own text. Color emoji
+retain their native artwork.
 
 It also installs the original Touch Bar image assets for the four main speaker
 controls: four arrows pointing inward for Sonos join, four pointing outward for
@@ -38,8 +38,7 @@ full RGBA otherwise. It restricts file reads to the verified preset bundle.
 Other configuration fields and action trees are still checked strictly. This
 avoids false readback errors and repeated reinstallation of unchanged icons.
 
-To update only the center play/status icon and text to black (without revisiting
-the speaker icons or other labels):
+The status style command updates only the native PPause button's icon and label styling.
 
 ```zsh
 /usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py style status --apply
@@ -101,7 +100,43 @@ Omit `--with-escape` to restore RPS alone. Omit `--apply` for read-only checks.
 The agent cannot exercise actual keyboard dispatch from its sandbox; saved
 configuration checks do not represent a live sync or physical-key test.
 
-## Playback-status cleanup and compact row spacing
+## Playback status and track position
+
+The main Media menu has a 60×40 native PPause button and a 300×40 playback
+status bar. Click the icon to play or pause. Drag the slider below the title
+and release to seek. The Web View alone polls the local watcher. It shows
+Connecting… for up to three seconds on open, Nothing playing when idle, and
+Status unavailable when the feed goes stale.
+
+Run from the main checkout. Inspect first, then keep the private `backup.json`
+path printed by the install.
+
+```zsh
+cd ~/dev/scripts/macbook/bettertouchtool
+/usr/bin/python3 -B install_media_scrub.py --inspect
+/usr/bin/python3 -B install_media_scrub.py --apply
+```
+
+### Undo the status bar update
+
+For an update to an existing slider, **undo before reverting the code** from
+the same checkout and revision used to install. Enter the absolute path to
+that update's private `backup.json` at the prompt, without shell quotes.
+
+```zsh
+cd ~/dev/scripts/macbook/bettertouchtool
+python3 -B -c 'import install_media_scrub as m; m.undo_install(input("> "))'
+```
+
+The function requires a healthy Guard checkpoint. It reconstructs the installed
+targets, rejects mismatched backup edits or later changes, and checks the saved
+store before writing. It takes another backup and uses the same guarded installer
+to restore both widths, the prior PPause script and the prior slider page. It
+verifies runtime and waits for the saved store before requesting a checkpoint.
+Check for both the verification and Guard checkpoint messages. A first install
+that added a new item cannot be undone with this recipe.
+
+## Compact row spacing
 
 ```zsh
 /usr/bin/python3 -B ~/dev/scripts/macbook/bettertouchtool/btt.py status --apply
@@ -110,10 +145,8 @@ configuration checks do not represent a live sync or physical-key test.
 This makes a verified private full Media backup and reduces the main menu's
 vertical spacing from 5 to 2.5. It preserves actions, submenus, positions, sizes,
 horizontal spacing, and the working drag/modifier settings. Reruns do not halve the
-spacing again. No restart or menu import. PPause's script belongs to
-`install_media_scrub.py` (PPause runs `macbook/scripts/media_scrub.py
-status --text` locally, fed by one SSH session per Media-bar open, beside the scrub
-slider it adds). Idle status is blank; no fresh sample shows `Status unavailable`.
+spacing again. No restart or menu import. This command leaves PPause's script and
+the playback status bar untouched.
 `btt.py status` reports the proposed changes without writing a backup or modifying BTT.
 
 ## Persistent submenu recovery

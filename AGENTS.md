@@ -31,7 +31,7 @@ compare it with this checkout. Deployed files may differ from the repository.
 | `macbook/scripts/light_mode_control.py` | Mac Panel Overview switch and expiry thread | `macbook/scripts/light_mode/`; `shared/python/light_mode_contract.py` owns status and lease path |
 | `macbook/scripts/deferred.zsh` | `com.jacobr.deferred-jobs` LaunchAgent and Mac Panel | the script and `shared/automations/` declaration |
 | `macbook/scripts/van_lighting.py` | BTT Media > Lighting: Solder SW (`toggle switch.solder_flood`) and the Lighting Colour web view (`lights`, `set`, JSON) | the script; `macbook/bettertouchtool/install_lighting_menu.py` installs both callers |
-| `macbook/scripts/media_scrub.py` (`status [--text]`, `seek --b64`) | BTT Media bar: PPause's content script and the scrub-slider Web View | `macbook/scripts/media_scrub/`; `macbook/bettertouchtool/install_media_scrub.py` installs both callers |
+| `macbook/scripts/media_scrub.py` (`status [--text]`, `seek --b64`) | BTT Media bar: playback status and slider Web View | `macbook/scripts/media_scrub/`; `macbook/bettertouchtool/install_media_scrub.py` installs the Web View and icon-only PPause |
 | `pi/scripts/media_position.py` (`serve` JSON-lines protocol, `status`, `seek`) | the Mac `media_scrub` watcher over one `ssh pi@vanpi.lan` session per Media-bar open | the script; its docstring is the wire contract the Mac side mirrors |
 | `macbook/bettertouchtool/dictation_menu.js` (with `text_selection.js`) | the BTT dictation-key trigger reads both by absolute path at each F16 press | `macbook/bettertouchtool/install_dictation_key.py` installs the caller |
 | `macbook/scripts/iterm_tile.js` | BTT Media > Mac: iTerm↑ (`external`) and iTerm↓ (`builtin`) | the script; `macbook/bettertouchtool/install_mac_menu.py` installs both callers |
@@ -188,7 +188,10 @@ compare it with this checkout. Deployed files may differ from the repository.
   resolver during a website outage. Its on-demand `--fix` refreshes local
   resolver caches only after confirming a repeated Mac-side discrepancy.
 - `macbook/scripts/media_scrub.py` (stable entry; package `macbook/scripts/media_scrub/`,
-  stdlib, `/usr/bin/python3` 3.9) feeds the BTT Media bar's PPause text and scrub slider.
+  stdlib, `/usr/bin/python3` 3.9) feeds the BTT Media bar's playback status Web View.
+  The title and times share one control with the slider. Only this view polls;
+  native PPause keeps its click action and `play_status.js` returns an empty label.
+  `status --text` remains available for CLI callers.
   While the bar is open, one detached `watch` process holds a single
   `ssh pi@vanpi.lan` session running `pi/scripts/media_position.py serve` (0.5 s samples
   of Van TV, else the video library's VLC; seeks go down the same session's stdin), so

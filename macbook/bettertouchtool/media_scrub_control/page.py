@@ -1,4 +1,4 @@
-"""Build the self-contained BTT track-scrub slider page; Python 3.9+, stdlib only."""
+"""Build the self-contained BTT playback status and scrubber page; Python 3.9+, stdlib only."""
 import json
 from pathlib import Path
 
@@ -52,7 +52,7 @@ def build_page(cli_path: str) -> str:
     source = "\n".join("<script>\n" + (ASSETS / name).read_text(encoding="utf-8") + "\n</script>" for name in SCRIPTS)
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-            "<title>Track scrub</title><style>" + css + "</style></head><body>"
+            "<title>Playback status</title><style>" + css + "</style></head><body>"
             "<main id=\"scrub-root\"></main>"
             "<script id=\"scrub-config\" type=\"application/json\">" + config + "</script>"
             + source + "<script>" + BOOTSTRAP + "</script></body></html>\n")

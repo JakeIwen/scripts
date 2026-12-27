@@ -67,6 +67,86 @@ test('polls every 500 ms, never overlapping, and only while started', async () =
   assert.equal(h.statusCalls.length, 2);
 });
 
+test('a hung first call expires from the start deadline without another poll', () => {
+  const h = harness();
+  h.controller.start();
+  assert.equal(h.last().title, 'Connecting…');
+  assert.equal(h.last().disabled, true);
+  assert.equal(h.last().total, '');
+  const [deadline] = h.deadlines.values();
+  assert.ok(deadline.ms >= 3000 && deadline.ms <= 3001);
+  h.clock.now += deadline.ms;
+  h.runDeadlines();
+  assert.equal(h.last().title, 'Status unavailable');
+  assert.equal(h.deadlines.size, 0);
+  assert.equal(h.statusCalls.length, 1);
+  assert.equal(h.timeouts.size, 0);
+});
+
+test('initial failures share one grace period, and a good sample ends it immediately', async () => {
+  const h = harness();
+  h.controller.start();
+  await h.reply({ok: false});
+  h.clock.now += 2200;
+  h.controller.start();
+  h.runTimers();
+  await h.reply({ok: false});
+  assert.equal(h.last().title, 'Connecting…');
+  assert.ok([...h.deadlines.values()][0].ms <= 801, 'failures and repeated starts cannot extend the wait');
+  h.clock.now += 801;
+  h.runDeadlines();
+  assert.equal(h.last().title, 'Status unavailable');
+  h.runTimers();
+  await h.reply(sample());
+  assert.equal(h.last().title, 'A Movie');
+  const early = await playing();
+  early.runTimers();
+  await early.reply({ok: false});
+  assert.equal(early.last().title, 'Status unavailable', 'a later error is never hidden by the initial wait');
+});
+
+test('a reopen clears the last sample and ignores a late reply while keeping one poll in flight', async () => {
+  const h = await playing({title: 'Previous track'});
+  h.runTimers();
+  h.controller.stop();
+  h.clock.now += 10000;
+  h.controller.start();
+  assert.equal(h.last().title, 'Connecting…');
+  assert.equal(h.last().elapsed, '--:--');
+  assert.equal(h.last().disabled, true);
+  assert.ok([...h.deadlines.values()][0].ms >= 3000);
+  await h.reply(sample({title: 'Old reply'}));
+  assert.equal(h.last().title, 'Connecting…');
+  assert.equal(h.frames.size, 0);
+  h.controller.release(100);
+  assert.equal(h.seekCalls.length, 0);
+  h.runTimers();
+  await h.reply(sample({title: 'New track'}));
+  assert.equal(h.last().title, 'New track');
+  assert.equal(h.statusCalls.length, 3);
+});
+
+test('the status line distinguishes playback, pause, idle, unavailable and an untitled track', async () => {
+  const h = await playing({title: '  Film  ', position: 3725, duration: 41126});
+  assert.equal(h.last().playback, 'Playing');
+  assert.equal(h.last().title, 'Film');
+  assert.deepEqual([h.last().elapsed, h.last().remaining, h.last().total], ['1:02:05', '-10:23:21', '11:25:26']);
+  h.runTimers();
+  await h.reply(sample({state: 'PAUSED', title: '  ', seekable: false}));
+  assert.equal(h.last().title, 'Untitled');
+  assert.equal(h.last().playback, 'Paused');
+  assert.equal(h.last().disabled, true);
+  h.runTimers();
+  await h.reply(sample({source: 'none', state: 'STOPPED', title: '', duration: 0, seekable: false}));
+  assert.equal(h.last().title, 'Nothing playing');
+  assert.equal(h.last().playback, '');
+  assert.equal(h.last().total, '');
+  assert.equal(h.last().disabled, true);
+  h.runTimers();
+  await h.reply({ok: false});
+  assert.equal(h.last().title, 'Status unavailable');
+});
+
 test('stop cancels the poll timer and animation frame; a start during a pending call does not overlap', async () => {
   const h = await playing();
   assert.equal(h.timeouts.size, 1);
@@ -125,9 +205,14 @@ test('a paused sample expires through the deadline timer alone, with no frames a
   assert.equal(h.frames.size, 0);
   assert.equal(h.last().disabled, false);
   assert.equal(h.deadlines.size, 1);
-  h.clock.now += 3000; // the poll stalls: no reply, no frame
+  h.clock.now += 2001; // the poll stalls: no reply, no frame
   h.runDeadlines();
   assert.equal(h.last().disabled, true);
+  assert.equal(h.last().title, 'A Movie', 'the seek limit is shorter than the status lifetime');
+  h.clock.now += 1000;
+  h.runDeadlines();
+  assert.equal(h.last().title, 'Status unavailable');
+  assert.equal(h.last().elapsed, '--:--');
   assert.equal(h.deadlines.size, 0, 'nothing left to wait for');
 });
 
@@ -144,6 +229,11 @@ test('the seek-ack timeout fires from its timer when the poll stalls and frames 
   h.runDeadlines();
   assert.equal(h.last().message, 'Seek not confirmed');
   assert.notEqual(h.last().value, 500);
+  assert.equal(h.deadlines.size, 1, 'the error must give way to the unavailable status even with no replies');
+  h.clock.now += 3001;
+  h.runDeadlines();
+  assert.equal(h.last().message, '');
+  assert.equal(h.last().title, 'Status unavailable');
   assert.equal(h.deadlines.size, 0);
 });
 
@@ -361,7 +451,9 @@ test('transport runs fixed zsh -c commands and validates output', async () => {
 // View with a minimal fake DOM: markup properties are tracked so a test can prove none is used.
 function fakeDocument() {
   const document = {createElement: tag => {
-    const node = {tag, children: [], listeners: {}, _text: '', ownerDocument: document,
+    const node = {tag, children: [], listeners: {}, attributes: {}, _text: '', ownerDocument: document,
+      setAttribute(name, value) { this.attributes[name] = value; },
+      getAttribute(name) { return this.attributes[name]; },
       append(...kids) { this.children.push(...kids); },
       addEventListener(name, fn) { this.listeners[name] = fn; }};
     Object.defineProperty(node, 'innerHTML', {set() { throw new Error('innerHTML used'); }});
@@ -371,26 +463,39 @@ function fakeDocument() {
   }};
   return document;
 }
-test('view renders titles and times through textContent only and forwards slider events', () => {
+test('one status line above an accessible range renders text only and forwards slider events', () => {
   const document = fakeDocument();
   const container = document.createElement('main');
   const events = [];
   const view = View.mount(container, {input: v => events.push(['input', v]), change: v => events.push(['change', v])});
   const [wrapper] = container.children;
-  const [row, line] = wrapper.children;
+  assert.equal(wrapper.children.length, 2);
+  const [summary, row] = wrapper.children;
+  const [playback, line, total] = summary.children;
   const [elapsed, range, remaining] = row.children;
-  const hostile = '<img src=x onerror=alert(1)>';
-  view.update({disabled: false, max: 100, value: 40, elapsed: '0:40', remaining: '-1:00', title: hostile, message: ''});
+  assert.equal(range.type, 'range');
+  assert.equal(range.getAttribute('aria-label'), 'Track position');
+  assert.equal(summary.getAttribute('role'), 'status');
+  const hostile = '<img src=x onerror=alert(1)>' + '界'.repeat(2000);
+  view.update({disabled: false, max: 100, value: 40, elapsed: '0:40', remaining: '-1:00',
+    playback: 'Paused', total: '1:40', title: hostile, message: ''});
+  assert.equal(playback.textContent, 'Paused');
   assert.equal(line.textContent, hostile);
+  assert.equal(line.title, hostile);
+  assert.equal(total.textContent, '1:40');
+  assert.equal(range.getAttribute('aria-valuetext'), '0:40 of 1:40');
   assert.equal([elapsed.textContent, remaining.textContent].join('|'), '0:40|-1:00');
   assert.equal(range.disabled, false);
   assert.equal(range.max, '100');
   assert.equal(range.value, '40');
-  view.update({disabled: true, max: 0, value: 0, elapsed: '--:--', remaining: '--:--', title: 'T', message: 'Seek failed'});
-  assert.equal(line.textContent, 'Seek failed');
-  assert.equal(range.disabled, true);
   range.value = '12';
   range.listeners.input();
   range.listeners.change();
   assert.deepEqual(events, [['input', 12], ['change', 12]]);
+  view.update({disabled: true, max: 0, value: 0, elapsed: '--:--', remaining: '--:--',
+    playback: '', total: '', title: 'Status unavailable', message: 'Seek failed'});
+  assert.equal(line.textContent, 'Seek failed');
+  assert.equal(playback.textContent, '');
+  assert.equal(range.disabled, true);
+  assert.equal(range.getAttribute('aria-valuetext'), 'Status unavailable');
 });

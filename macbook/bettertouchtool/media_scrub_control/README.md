@@ -1,9 +1,11 @@
 # Media scrub control
 
-Framework-free track-scrub slider for the Media bar's Web View item (type 778, about
-220 x 40 px, light-mode blurred bar). Python 3.9+ builds one inline document; no
-dependencies or external assets. It shows elapsed time, a range input and remaining
-time for media playing on the Pi, and a second line with the title or a short message.
+Playback status and track position share the Media bar's 300×40 Web View (type 778).
+The first line shows Playing or Paused, the title and total duration. A long title
+truncates visually and remains available on hover. Elapsed and remaining time flank
+the labeled range below. A seek error temporarily takes the title's place.
+The adjacent native PPause icon handles play/pause clicks without polling.
+Python 3.9+ builds one inline document with no dependencies or external assets.
 
 ## Public interfaces
 
@@ -19,7 +21,7 @@ time for media playing on the Pi, and a second line with the title or a short me
   and no shell. `start()`/`stop()` are idempotent. Polling: one `status` every 500 ms,
   scheduled only after the previous reply, so calls never overlap. While PLAYING and seekable a
   `requestAnimationFrame` loop extrapolates position by `rate`, counted from the sample's
-  `age`, clamped to the duration; it stops when paused, not seekable or stopped.
+  `age`, clamped to the duration. It stops when paused, unseekable or stopped.
 - `view.js` (`MediaScrubView.mount`): the DOM. Everything shown goes through `textContent`.
 
 ## Seek ordering
@@ -40,6 +42,13 @@ changed mid-drag sends nothing.
 `BTTWillCloseWindow` and a hidden `visibilitychange` stop the poll timer and the frame loop.
 The installer sets `BTTMenuItemKeepActiveInBackground` to 0 so BTT does not keep the page
 running while the bar is closed.
+
+Each open clears the old sample and shows Connecting… until the first good sample
+or a three-second deadline. A call still pending from the previous open occupies its
+poll slot until it returns, then its reply is discarded. An idle sample shows
+Nothing playing. Once a sample arrives, a failed poll shows Status unavailable
+immediately. The same timer handles a stalled poll, disabling seeking after two
+seconds of sample age and expiring the displayed status after three seconds.
 
 ## Tests
 

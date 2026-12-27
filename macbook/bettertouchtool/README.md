@@ -898,29 +898,29 @@ and report identities. Recreate venvs rather than moving them.
   ```sh
   /usr/bin/python3 -B macbook/bettertouchtool/install_mac_menu.py --apply --refresh
   ```
-- `install_media_scrub.py`: guarded installer for the Media track-scrub slider, a 220x40
-  Web View item (type 778, `BTTMenuItemWebViewPlain` 0, `BTTMenuItemKeepActiveInBackground` 0)
-  directly after PPause, built from `media_scrub_control/` (README there). It also points
-  PPause at the local `macbook/scripts/media_scrub.py status --text --wait 2` snapshot
-  (`play_status.js` with this checkout's absolute path) and sets its
-  `BTTMenuScriptUpdateInterval` to 1; `tune_media_status.js` accepts that script or the old
-  ssh one and never writes either. One transaction: `--inspect` (the default) prints the
-  PPause change, the new or updated item and every sibling's `(uuid, old, new)` order; `--apply`
-  backs up the Media export and the SQLite store, writes through BTT's socket CLI (PPause
-  fields, then `add_new_trigger` under Media, or `update_menu_item` when the item exists),
-  converges Media's integer orders on the planned map whether or not BTT renumbers siblings
-  itself (new item at PPause+1, later siblings +1; an installed item keeps its position),
-  reads everything back and waits for the saved store. Each field it may write is recorded
-  first; on failure it deletes only an item it created and restores each field only while it
-  still holds the value this attempt wrote, so a concurrent edit is kept and named. Anything
-  unrestored ends in `ROLLBACK INCOMPLETE` with the backup path and a nonzero exit. It refuses,
-  changing nothing, when Media or PPause differ from the inspected shape (PPause's script must
-  be the old ssh one or a `media_scrub.py` one). Guard is checkpointed after saved verification
-  (`--no-checkpoint` skips). The install logic is `media_scrub_install.py`; writes over the socket's ~8 KB limit (the
-  slider's inline page) go through Apple Events via `btt_apple_events.py`. Tests use the
-  in-memory Media socket `macbook/tests/media_scrub_fake_btt.py`. The paths baked into BTT are
-  this checkout's, so apply it from the checkout BTT should use (the main one), and re-apply
-  after editing `media_scrub_control/` or `play_status.js`.
+- `install_media_scrub.py` installs the main Media bar's 300×40 playback status
+  Web View (type 778). It shows the title and total duration above the slider,
+  with elapsed and remaining time on either side. The 60×40 native PPause button
+  keeps its icon, action and active one-second content script. `play_status.js`
+  returns an empty label. Only the Web View polls the local watcher through
+  `macbook/scripts/media_scrub.py`. See [the control](media_scrub_control/README.md).
+  `tune_media_status.js` recognizes this script and its SSH and local CLI predecessors
+  but owns only the menu's row spacing.
+  `--inspect` (default) previews the fields and orders. `--apply` backs up Media
+  and the SQLite store, patches both items in place, checks the runtime export
+  and waits for the saved store before asking Guard to checkpoint the verified
+  edits (`--no-checkpoint` skips). A first install inserts the slider after
+  PPause and shifts later siblings one place. An existing slider keeps its order.
+  `media_scrub_install.py` refuses unknown scripts or missing reversible values.
+  On failure it restores only fields still at their intended values and deletes
+  only a slider it created. `ROLLBACK INCOMPLETE` identifies remaining changes.
+  The page exceeds the socket limit and travels through `btt_apple_events.py`.
+  Apply from the main checkout because the page embeds the CLI's absolute path.
+  Reapply after changing the page. The icon-only script is matched exactly to
+  avoid overwriting local edits. Before changing `play_status.js` (even comments),
+  teach both `_known_play_script` and `statusPlan` to accept the previous shipped
+  version and test that upgrade. For a verified in-place update,
+  [undo before reverting the code](../docs/BTT_MEDIA_CONTROLS.md#undo-the-status-bar-update).
 
   ```sh
   /usr/bin/python3 -B macbook/bettertouchtool/install_media_scrub.py --apply
@@ -933,8 +933,7 @@ and report identities. Recreate venvs rather than moving them.
 - `install_performance_audio_menu.*`, `install_strip_metadata_menu.*`,
   `install_custom_conversion.*`, `build_performance_audio_menu.py`, `tools_menu_style.py`:
   installers and builders with distinct menu-tree or styling behavior.
-- `play_status.js` (PPause's content script, a template whose quoted path placeholder
-  `install_media_scrub.py` fills), `recent_notes_content_script.js`,
+- `play_status.js` (PPause's icon-only content script), `recent_notes_content_script.js`,
   `btt_widget_spotify.scpt`: content-script sources. Notes' provider is
   `../scripts/notes_menu.py`; screenshots use `../scripts/capture_btt_menu.zsh`.
 - `btt_touchbar_folder_to_floating_submenu.py` and

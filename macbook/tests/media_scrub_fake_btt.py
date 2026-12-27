@@ -11,9 +11,21 @@ import json
 
 from macbook.bettertouchtool.btt_common import MEDIA
 from macbook.bettertouchtool.btt_apple_events import SOCKET_LIMIT, WRITE_COMMANDS
-from macbook.bettertouchtool.media_scrub_install import PPAUSE
+from macbook.bettertouchtool.media_scrub_install import PPAUSE, SCRUB
 
-OLD_SCRIPT = "// ssh pi@vanpi.lan play_status"
+OLD_SCRIPT = """async function itemScript(itemUUID) {
+    const unavailable = '__BTT_PLAY_STATUS_UNAVAILABLE__';
+    const command = "/usr/bin/ssh pi@vanpi.lan 'play_status 2>/dev/null' || echo " + unavailable;
+    const text = await runShellScript({script: command, launchPath: '/bin/zsh', parameters: '-c'});
+    return JSON.stringify({BTTMenuItemText: text});
+}"""
+LOCAL_SCRIPT = """async function itemScript(itemUUID) {
+    const unavailable = '__BTT_PLAY_STATUS_UNAVAILABLE__';
+    const cli = "/Users/example/macbook/scripts/media_scrub.py";
+    const command = '/usr/bin/python3 -B ' + cli + ' status --text --wait 2 2>/dev/null || echo ' + unavailable;
+    const text = await runShellScript({script: command, launchPath: '/bin/zsh', parameters: '-c'});
+    return JSON.stringify({BTTMenuItemText: text});
+}"""
 
 
 def media_fixture():
@@ -22,6 +34,10 @@ def media_fixture():
                 "BTTTriggerParentUUID": MEDIA, "BTTMenuConfig": {"BTTMenuElementIdentifier": name}}
     ppause = button(PPAUSE, 2, "PPause")
     ppause["BTTMenuConfig"].update({
+        "BTTMenuItemMinWidth": 80, "BTTMenuItemMaxWidth": 250,
+        "BTTMenuItemMinHeight": 40, "BTTMenuItemMaxHeight": 40,
+        "BTTMenuItemSFSymbolName": "play.fill", "BTTMenuItemImageWidth": 30, "BTTMenuItemImageHeight": 30,
+        "BTTMenuAttributedText": "native label", "BTTMenuItemShowIcon": 1,
         "BTTMenuItemScriptActive": 1, "BTTMenuScriptUpdateInterval": 2,
         "BTTMenuScriptSettings": {"BTTScriptType": 3, "BTTAppleScriptString": OLD_SCRIPT,
                                   "BTTScriptFunctionToCall": "itemScript", "BTTScriptLocation": 0}})
@@ -30,6 +46,33 @@ def media_fixture():
             "BTTMenuConfig": {"BTTMenuElementIdentifier": "Media", "BTTMenuVerticalSpacing": 2.5},
             "BTTMenuItems": [button("prev", 0, "Prev"), button("rew", 1, "Rew"), ppause,
                              button("fwd", 3, "Fwd"), button("row", 4, "Row"), button("tools", 5, "Tools")]}
+
+
+def previous_media():
+    """The separate PPause label and 220 px slider, with a full-size inline page."""
+    media = media_fixture()
+    children = media["BTTMenuItems"]
+    for index, item in enumerate(children, 4):
+        item["BTTOrder"] = index if index <= 6 else index + 1
+    ppause = children[2]
+    ppause.update(BTTEnabled=1, BTTEnabled2=1)
+    config = ppause["BTTMenuConfig"]
+    config["BTTMenuScriptUpdateInterval"] = 1
+    config["BTTMenuScriptSettings"]["BTTAppleScriptString"] = LOCAL_SCRIPT
+    children.insert(3, {
+        "BTTUUID": SCRUB, "BTTTriggerType": 778, "BTTTriggerParentUUID": MEDIA, "BTTOrder": 7,
+        "BTTEnabled": 1, "BTTEnabled2": 1, "BTTMenuName": "media-scrub",
+        "BTTMenuConfig": {
+            "BTTMenuElementIdentifier": "media-scrub", "BTTMenuItemText": "<!doctype html>" + "<!-- old -->" * 1000,
+            "BTTMenuItemWebViewPlain": 0, "BTTMenuItemKeepActiveInBackground": 0,
+            "BTTMenuItemMinWidth": 220, "BTTMenuItemMaxWidth": 220,
+            "BTTMenuItemMinHeight": 40, "BTTMenuItemMaxHeight": 40,
+            "BTTMenuItemBackgroundType": 4, "BTTMenuAlwaysUseLightMode": 1,
+            "BTTMenuItemVisibleWhileActive": 1, "BTTMenuItemVisibleWhileInactive": 1,
+            "BTTMenuElementTooltip": "Custom tooltip",
+        },
+    })
+    return media
 
 
 class FakeMediaBTT:
@@ -106,6 +149,12 @@ class FakeMediaBTT:
 
     def orders(self):
         return {child["BTTUUID"]: child["BTTOrder"] for child in self.media["BTTMenuItems"]}
+
+    def saved(self):
+        return {child["BTTUUID"]: {"parent": MEDIA, "ZORDER": child["BTTOrder"],
+                                   "ZGESTURETYPE": child["BTTTriggerType"], "ZENABLEDNEW": child.get("BTTEnabled2", 1),
+                                   "config": copy.deepcopy(child["BTTMenuConfig"])}
+                for child in self.media["BTTMenuItems"]}
 
     def commands(self, *names):
         return [entry for entry in self.log if entry[0] in names]
