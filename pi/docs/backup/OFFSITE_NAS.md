@@ -217,9 +217,14 @@ the Pi's `tailscale0`, then repeats during and after the operation. After
 repository identity verification, a confirmed pause lets the managed worker retry
 `metered:identity-unknown`, `metered:uplink-offline`, and failed tunnel pings after
 `tailscale-status:peer-offline`, `tailscale-status:self-offline`, or
-`tailscale-status:self-and-peer-offline` for up to four minutes. The strict router
-collector's `uplink:clientwan-offline` retries the same way, but only for a
-well-formed link-down shape: mwan3 tracks `clientwan` offline while it is still
+`tailscale-status:self-and-peer-offline` for up to four minutes. Only a verified
+`restore-test` already in a confirmed pause can keep waiting through
+`metered:incomplete-default-policy`. That refusal cannot start a pause, extend
+its deadline or authorize a resume.
+
+The strict router collector's `uplink:clientwan-offline` can **start** a pause
+on a managed transfer after repository identity verification. Retrying requires
+proof that the payload stopped and a well-formed link-down report: mwan3 tracks `clientwan` offline while it is still
 up and associated; netifd reports the `clientwan` interface down (with
 its mwan3 tracker online, offline, connecting, disconnecting, or disabled with
 tracking paused, as mwan3track leaves it after a lost DHCP lease); the station

@@ -58,6 +58,8 @@ CONTROL_SESSION_REASONS = frozenset({'peer-offline', 'self-offline', 'self-and-p
 # A reassociating uplink can briefly lose its identity or online state. Wait only
 # with a stopped, verified payload; a policy denial is not a link transition.
 PAUSED_METERED_DENIALS = frozenset({'identity-unknown', 'uplink-offline'})
+# Default routes can lag reassociation. This may continue a restore pause, never start one.
+RESTORE_PAUSE_CONTINUATIONS = frozenset({'metered:incomplete-default-policy'})
 # Give uplink transitions time to settle without extending the probe deadline.
 PAUSED_RETRY_DELAYS = (5, 10)
 PAUSED_RETRY_INTERVAL = 15
@@ -429,8 +431,9 @@ class RemoteRepository(LocalRepository):
         with self.commands.limit_probe_deadline(deadline) as deadline:
             for delay in chain(PAUSED_RETRY_DELAYS, repeat(PAUSED_RETRY_INTERVAL)):
                 settle_start = time.monotonic()
-                if (not _retryable_admission(reason, allow_paused_only=self.verified)
-                        or not self._settle_paused(delay, deadline)):
+                retryable = (_retryable_admission(reason, allow_paused_only=self.verified)
+                             or (self.restore_test and self.verified and reason in RESTORE_PAUSE_CONTINUATIONS))
+                if not retryable or not self._settle_paused(delay, deadline):
                     break
                 settled = time.monotonic() - settle_start
                 attempts += 1

@@ -351,7 +351,16 @@ stale uplink evidence or sees `uplink:clientwan-disconnecting` or either strict
 offline reason, ten seconds before the second, then 15 seconds
 between checks while the latest refusal remains retryable. The transition
 shapes excluded from the idle retry and the strict offline reasons are retryable
-only during an identity-verified transfer with a proven pause. The paused checks allow up to 15 seconds
+only during an identity-verified transfer with a proven pause.
+
+In `restore-test` only, `metered:incomplete-default-policy` can keep an
+identity-verified payload paused while the router rebuilds its default route.
+It cannot start a pause: as the first refusal it stops the restore immediately.
+It neither resets the 240-second window nor permits a resume. A fresh full
+admission must pass before the payload runs again. `metered:policy-hold`
+still stops the restore immediately.
+
+The paused checks allow up to 15 seconds
 each for metered admission, metered status and antenna; 10 each for Tailscale
 status and route; and the usual 35 for the uplink collector. All paused checks
 must finish with uplink evidence no more than 30 seconds old, measured from both

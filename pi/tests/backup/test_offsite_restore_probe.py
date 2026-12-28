@@ -1,5 +1,6 @@
-"""Retry only the ordinary router SSH timeout during a verified restore."""
+"""Guard verified restore retries through router timeouts and reassociation."""
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 from io import StringIO
 import json
 import os
@@ -11,19 +12,25 @@ from unittest.mock import patch
 
 import icloud_uplink
 import offsite_backup
+from offsite_config import REMOTE_CONSUMER
 import offsite_remote
 import offsite_unlimited as strict
-from offsite_repository import CommandFailed, Interrupted, durable_json
+from offsite_repository import CommandFailed, CommandTimedOut, Interrupted, durable_json
 from offsite_schedule_state import SCHEDULE
 from pi.tests.backup.offsite_remote_fixtures import RetryClock, SmbFixture
 from pi.tests.backup.offsite_unlimited_fixtures import (
     ADMIT_CALL, GuardCommands, PIN, Probes, SENSITIVE,
 )
+from shared.metered.admission import cloud_permits
+from shared.metered.config import first_run_config
+from shared.metered.records import Approval, ApprovalKind, HostPolicy
 
 RESTORE_FLAG = '--offsite-restore'
 RESTORE_CALL = ('uplink', (RESTORE_FLAG,))
 ROUTER_TIMEOUT = 'router-ssh-timeout'
 TUNNEL_CALL = ('tailscale', ('status', '--json'))
+IDENTITY = 'metered:identity-unknown'
+INCOMPLETE = 'metered:incomplete-default-policy'
 
 
 class OrdinaryProbes(Probes):
@@ -117,8 +124,19 @@ class RestoreCommands(GuardCommands):
     def __init__(self, fixture):
         super().__init__(fixture)
         self.ordinary = OrdinaryProbes()
+        # Set to decide admission with the real evaluator instead of the canned verdict.
+        self.host_policy: Optional[HostPolicy] = None
+        # One state change per admission pass, applied just before its router probe.
+        self.passes = []
 
     def run(self, name, *args, **kwargs):
+        if name == 'uplink' and args in ((), (RESTORE_FLAG,), (strict.ROUTER_FLAG,)) and self.passes:
+            self.passes.pop(0)()
+        if self.host_policy and (name, args) == ADMIT_CALL:
+            self.calls.append((name, args))
+            allowed, reason = cloud_permits(json.loads(kwargs['input_text']), first_run_config(),
+                                            self.host_policy, None, time.time(), REMOTE_CONSUMER)
+            return json.dumps({'allowed': allowed, 'reason': reason})
         if name != 'uplink' or args not in ((), (RESTORE_FLAG,)):
             return super().run(name, *args, **kwargs)
         self.calls.append((name, args))
@@ -223,6 +241,124 @@ class RestoreAdmissionTests(RetryClock, unittest.TestCase):
             self.repo.network_guard()
         self.assertEqual(clock.events, ['paused'])
         self.assertGreaterEqual(self.commands.calls.count(RESTORE_CALL), 2)
+
+    def router_states(self):
+        """Queue-able ordinary router reports, judged by the real admission evaluator."""
+        ready = OrdinaryProbes().router
+        reports = {
+            'ready': ready,
+            'unidentified': ready.replace('02:00:00:00:00:01', '00:00:00:00:00:00'),
+            'incomplete': ready.replace(' clientwan (100%)\n', ''),
+            'metered': ready.replace(PIN, first_run_config().metered_ssids[0]),
+        }
+        return {name: partial(setattr, self.commands.ordinary, 'router', report)
+                for name, report in reports.items()}
+
+    def start_reassociation(self, *names, repo=None):
+        repo = repo or self.repo
+        self.commands.passes.clear()
+        self.commands.ordinary.router = OrdinaryProbes().router
+        states = self.router_states()
+        self.commands.host_policy = HostPolicy()
+        repo.verify()
+        self.commands.calls.clear()
+        self.commands.passes = [states[name] for name in names]
+        return repo
+
+    def assert_stops(self, repo, reason):
+        with self.assertRaisesRegex(Interrupted, rf'\[after-identity-verification:{reason}\]'):
+            repo.network_guard()
+
+    def test_lagging_default_route_continues_one_pause_until_a_full_success(self):
+        self.start_reassociation('unidentified', 'incomplete', 'incomplete', 'ready')
+        clock = self.fake_clock()
+        self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused', 'resumed'])
+        route = ('route', ('-j', '-4', 'route', 'get', self.commands.address))
+        self.assertEqual(self.commands.calls,
+                         [RESTORE_CALL, ADMIT_CALL] * 4 + [TUNNEL_CALL, route])
+        self.assertIn(f'retry starting [after-identity-verification:{IDENTITY}]', self.diagnostics_text)
+        self.assertEqual(self.diagnostics_text.count(f'result=after-identity-verification:{INCOMPLETE}'), 2)
+
+    def test_empty_default_route_is_denied_despite_an_exemption_or_approval(self):
+        now = time.time()
+        approval = Approval(ApprovalKind.UNTIL, now + 600, None, 'test', now)
+        self.router_states()['incomplete']()
+        evidence = json.loads(self.commands.ordinary.ordinary_cli(RESTORE_FLAG)[1])
+        self.assertEqual(evidence['router']['route_members'], [])
+        self.assertEqual(evidence['wireless_uplinks']['clientwan']['ssid_verified'], PIN)
+        for policy in (HostPolicy(exempt=[REMOTE_CONSUMER]),
+                       HostPolicy(approvals={REMOTE_CONSUMER: approval})):
+            self.assertEqual(cloud_permits(evidence, first_run_config(), policy, None, time.time(), REMOTE_CONSUMER),
+                             (False, 'incomplete default-policy evidence'))
+
+    def test_first_incomplete_denial_never_starts_a_pause(self):
+        self.start_reassociation('incomplete')
+        clock = self.fake_clock()
+        self.assert_stops(self.repo, INCOMPLETE)
+        self.assertEqual((clock.events, clock.sleeps), ([], []))
+        self.assertEqual(self.commands.calls, [RESTORE_CALL, ADMIT_CALL])
+
+    def test_unverified_pause_is_not_continued_by_an_incomplete_denial(self):
+        states = self.router_states()
+        self.commands.host_policy = HostPolicy()
+        self.commands.passes = [states['ready'], states['incomplete']]
+        clock = self.fake_clock()
+        run = self.commands.run
+        timed_out = []
+
+        def first_admission_times_out(name, *args, **kwargs):
+            if (name, args) == ADMIT_CALL and not timed_out:
+                timed_out.append(True)
+                raise CommandTimedOut(SENSITIVE)
+            return run(name, *args, **kwargs)
+
+        with patch.object(self.commands, 'run', side_effect=first_admission_times_out):
+            with self.assertRaisesRegex(Interrupted, rf'\[before-identity-verification:{INCOMPLETE}\]'):
+                self.repo.network_guard()
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(sum(clock.sleeps), 5)
+
+    def test_cost_hold_after_an_incomplete_denial_does_not_thaw(self):
+        self.start_reassociation('unidentified', 'incomplete', 'metered', 'ready')
+        clock = self.fake_clock()
+        self.assert_stops(self.repo, 'metered:policy-hold')
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls, [RESTORE_CALL, ADMIT_CALL] * 3)
+
+    def test_incomplete_denials_do_not_extend_the_original_deadline(self):
+        self.start_reassociation('unidentified', *(['incomplete'] * 16), 'ready')
+        clock = self.fake_clock()
+        self.assert_stops(self.repo, INCOMPLETE)
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(sum(clock.sleeps), 225)
+        self.assertEqual(set(self.commands.calls), {RESTORE_CALL, ADMIT_CALL})
+
+    def test_other_manual_commands_stop_on_the_incomplete_denial(self):
+        for command, args in (('check', ('--remote',)), ('receipts', ()), ('backup', ('--remote',))):
+            with self.subTest(command=command):
+                repo = self.start_reassociation('unidentified', 'incomplete', 'ready',
+                                                repo=self.repository(command, *args))
+                clock = self.fake_clock()
+                self.assert_stops(repo, INCOMPLETE)
+                self.assertEqual(clock.events, ['paused'])
+                self.assertEqual(self.commands.calls, [('uplink', ()), ADMIT_CALL] * 2)
+
+    def test_scheduled_backup_stops_on_the_incomplete_denial(self):
+        repo = self.repository('backup', '--remote')
+        schedule = dict(schema=1, label=self.f.label, enabled=True, enabled_at=int(time.time()) - 60,
+                        repo_id=self.repo.verify()['repo_id'], ssid=PIN)
+        durable_json(self.f.cfg.state / SCHEDULE, schedule)
+        repo.require_unlimited(schedule)
+        repo.verify()
+        self.commands.calls.clear()
+        self.commands.passes = [
+            partial(setattr, self.commands, 'admit', {'allowed': False, 'reason': reason})
+            for reason in ('selected uplink identity is unknown', 'incomplete default-policy evidence')]
+        clock = self.fake_clock()
+        self.assert_stops(repo, INCOMPLETE)
+        self.assertEqual(clock.events, ['paused'])
+        self.assertEqual(self.commands.calls.count(ADMIT_CALL), 2)
 
     def test_metering_hold_without_timeout_remains_terminal(self):
         self.repo.verify()
