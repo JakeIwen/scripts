@@ -153,6 +153,12 @@ other saved network wins when available. If `config/prefer_denlink` exists,
 `denlink` has priority 1000. Overrides use `priority|profile filename` lines in
 `persistent/config/wifi-priority`.
 
+The `lion_fone` profile is deliberate even though the router normally joins the
+same phone over 5 GHz. When Jacob is outside the van he switches the phone's
+hotspot to 2.4 GHz, and the antenna reaches it from there. Keep the profile. The
+router gives traffic on this path the same TTL as its own hotspot link; see
+"Hotspot TTL" in [`vanrouter/README.md`](../vanrouter/README.md).
+
 Runtime locks, scans, cooldowns, and logs are kept in `/tmp` or `/var/log`, not
 under `/etc/persistent`.
 

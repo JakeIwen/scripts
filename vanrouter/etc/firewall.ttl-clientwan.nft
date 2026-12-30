@@ -1,0 +1,3 @@
+oifname "wl1-sta0" ip ttl set 68
+# The antenna routes the phone's 2.4 GHz hotspot and takes one off the TTL.
+oifname "wan" ip ttl set 69

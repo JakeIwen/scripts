@@ -17,11 +17,47 @@ tag. The existing remote logger retains those records on vanpi, allowing a
 future incident to distinguish a Wi-Fi/hotspot gateway failure from loss beyond
 the phone.
 
-The live `clientwan` mwan3 tracker is deliberately slow to react: five failed
+The live `clientwan` mwan3 tracker is deliberately slow to give up: five failed
 rounds mark it offline and three successful recovery rounds bring it back
 (two-down/one-up was too aggressive). This avoids withdrawing the only
 usable default route and flushing connection tracking for very short cellular
 or hotspot interruptions.
+
+Recovery rounds are one second apart (`recovery_interval`). At the earlier five
+seconds, clients got "unreachable" for a median of 9 seconds after the hotspot
+was already passing traffic again (26 outages, December 25-30, 2026). The
+policy's `last_resort` stays `unreachable`, so clients fail at once when there is
+no uplink; with `default` they would wait about four seconds on the idle antenna.
+
+```sh
+ssh root@192.168.6.1 'uci set mwan3.clientwan.recovery_interval=1 && uci commit mwan3 && /etc/init.d/mwan3 restart'
+```
+
+The restart interrupts routing for a moment. To undo it, run the same command
+with `recovery_interval=5`.
+
+## Hotspot TTL
+
+`/etc/firewall.ttl-clientwan.nft` fixes the IPv4 TTL of traffic to the phone's
+hotspot, so the carrier counts it as the phone's own. The router reaches the
+phone two ways, and both must arrive with the same TTL:
+
+- 5 GHz, through the router's own client (`wl1-sta0`): set to 68.
+- 2.4 GHz, through the antenna (`wan`): set to 69, because the antenna routes the
+  packets and takes one off. Jacob switches the phone to 2.4 GHz when he is
+  outside the van, and the antenna picks it up.
+
+The `wan` rule also covers whatever else the antenna joins, such as Starlink,
+where it has no effect beyond breaking `traceroute` through that uplink. The
+UCI section `firewall.ttl_clientwan` includes the file at the end of fw4's
+`mangle_postrouting` chain. Deploy from the repository root:
+
+```sh
+scp -O vanrouter/etc/firewall.ttl-clientwan.nft root@192.168.6.1:/etc/firewall.ttl-clientwan.nft
+ssh root@192.168.6.1 'fw4 check && /etc/init.d/firewall reload && nft list chain inet fw4 mangle_postrouting'
+```
+
+To undo the antenna half, delete the `wan` line and run the second command again.
 
 Inspect the current router-side log and durable vanpi history with:
 

@@ -26,6 +26,7 @@ vanrouter/etc/init.d/*
 !vanrouter/etc/init.d/uplink-https-monitor
 !vanrouter/etc/sysupgrade.conf
 !vanrouter/etc/mwan3.user
+!vanrouter/etc/firewall.ttl-clientwan.nft
 vanrouter/build/
 macbook/build/
 .local/btt-guard/
