@@ -325,7 +325,9 @@ abruptly stopped restic process can leave a lock. `restic:repository-locked`
 in the run status and history means a repository lock refused the operation;
 it does not establish whether the lock is stale. An exclusive lock blocks the
 identity check before a scheduled Time Machine reservation. Normal fault
-backoff and alerting apply. Offsite never removes repository locks automatically.
+backoff and alerting apply. Offsite never unlocks remote repositories. Only the
+[private local Time Machine stage](OFFSITE_SCHEDULE.md#local-staging-locks)
+has automatic lock recovery.
 Before considering manual `restic unlock`, confirm no
 offsite run is active or can start on the Pi, and no other host is using the
 repository. `offsite_backup.sh` has no unlock command.

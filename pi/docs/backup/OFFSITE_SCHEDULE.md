@@ -6,8 +6,8 @@ last **scheduled** success. A source needs a completed backup and a verified
 encrypted receipt to advance. A manual command, a locally seeded snapshot,
 `systemctl` success, or a partial upload does not advance the schedule.
 
-The timer does not initialize remote repositories, prune them, unlock, repair indexes,
-change iCloud settings or restart Tailscale. The existing [on-demand commands](OFFSITE.md)
+The timer never initializes, prunes, unlocks or repairs remote repositories.
+It does not change iCloud settings or restart Tailscale. The existing [on-demand commands](OFFSITE.md)
 remain available. The consumer registry's on-demand description predates the
 optional timer; the timer uses the same `pi.offsite_backup` consumer, never an
 exemption. The native REST receiver is not a scheduled target.
@@ -267,8 +267,9 @@ minute. The bound limits priority, not how often a run is attempted.
 Repeating the upload is not a byte-offset resume. Restic can reuse
 indexed data; interrupted uploads can leave unused files and require rereading
 or resending data. A crash after receipt publication but before local progress
-is saved can cause another backup. Do not automatically remove repository locks,
-leftover packs or incomplete snapshots. `restic:repository-locked` is a run
+is saved can cause another backup. Do not automatically remove remote locks,
+leftover packs or incomplete snapshots. The [local staging lock rule](#local-staging-locks)
+does not apply to remote repositories. `restic:repository-locked` is a run
 cause, not a separate schedule state or alert. Normal fault backoff and
 watchdog alerts apply; see
 [manual lock recovery](OFFSITE_NAS.md#completion-and-recovery).
@@ -334,6 +335,36 @@ is restored or the operator resolves the stage. Other manual selections are
 unaffected. Pausing a source cancels Run Now even after sealing. On resume,
 weekly timing applies again; use Run Now again to finish early. A copy-phase
 deadline keeps the same two-hour gap even though the Mac is no longer gated.
+
+### Local staging locks
+
+A killed copy can leave a shared restic lock on its local source. Other reads
+can succeed until the next capture needs exclusive maintenance. A killed
+maintenance command can itself leave an exclusive lock. Recovery is limited
+to scheduled preparation of the verified, private `bigboi` stage. Never expose
+this store to other hosts, other PID namespaces or writers outside the
+`job-offsite` lock. This proof would not work on a shared repository.
+
+Before retention, the worker checks the exclusive job and shared disk holds,
+mount, checkpoint, marker and local repository identity. It authenticates each
+lock with the pinned local restic, checks its file hash, ownership and exact
+record shape, and requires the local host and user, a dead PID in the host
+namespace and at least 30 minutes of age by both record and file. It checks
+all locks before removing any. Each removal rechecks the remaining inventory,
+owner absence and file identity, then flushes the directory. An interruption
+can leave a smaller set for the next attempt. The journal reports a count
+when possible. The usual lock-taking commands still have to succeed.
+
+A young lock can age into eligibility. A reused PID may require operator
+investigation: the worker refuses the whole batch while that PID exists,
+even if the new process is unrelated. Never kill a process to clear a lock.
+Investigate if a lock cannot be proved abandoned, the inventory exceeds 256,
+or an interrupted write left restic temporaries or a mode-0600 lock instead
+of the finished mode-0400 file. Retrying alone will not fix those files.
+Recovery never removes those files or establishes data integrity. Check for
+blockers before an approved manual reset: reset does not run this recovery,
+and a blocked reset requires operator intervention. Never bypass a refusal by
+removing live locks or discarding a pending stage.
 
 ### Staging opt-in and recovery
 

@@ -22,10 +22,14 @@ from offsite_repository import Commands, Interrupted, durable_json
 from offsite_schedule import run_attempt
 from offsite_schedule_state import SCHEDULE, load_progress
 from offsite_smb import check_rclone_version, restic_options
+from offsite_tm_maintenance import INITIAL_PID_NAMESPACE
 from offsite_tm_state import ENABLED, STAGE_LABEL
 
 RESTIC = os.environ.get('OFFSITE_RESTIC')
 RCLONE = os.environ.get('OFFSITE_RCLONE')
+requires_host_pid_namespace = unittest.skipUnless(
+    sys.platform == 'linux' and os.stat('/proc/self/ns/pid').st_ino == INITIAL_PID_NAMESPACE,
+    'local stage lock recovery needs Linux fdinfo and the initial PID namespace')
 
 
 class FixtureCommands(Commands):

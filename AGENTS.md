@@ -1845,6 +1845,9 @@ The active design is represented by:
   capture-age credit and guarded `offsite_backup.sh tm-stage-reset` operation.
   `offsite_tm_store.py` pins the private encrypted repository on bigboi;
   `offsite_tm_maintenance.py` verifies its contents, space and local retention.
+  Only scheduled preparation can remove proven abandoned restic locks there:
+  this private store must have one host, one PID namespace and one writer lane.
+  Never apply that proof to a NAS, another repository or a registry lock.
   `offsite_tm_stage.py` seals a coherent capture and releases the source before
   `offsite_tm_copy.py` copies it and verifies its NAS receipt. Only a measured
   unsealed capacity refusal permits sticky direct fallback; never bypass or

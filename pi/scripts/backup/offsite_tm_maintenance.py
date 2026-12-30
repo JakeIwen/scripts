@@ -1,15 +1,20 @@
 """Bounded space accounting and local-only retention for the pinned Time Machine store."""
 from contextlib import contextmanager
+from datetime import datetime
+import hashlib
 import json
 import os
+import pwd
 import re
 import stat
 import sys
 import time
 
-from backup_locks import TIME_MACHINE
-from offsite_config import GUARD_SECONDS, HOST, INCOMPLETE_TAG, REPO_ID_PATTERN
-from offsite_tm_state import CAPACITY_MESSAGE, StageCapacity, StagePhase
+from backup_locks import LockClass, TIME_MACHINE, lock_path, require_held
+from offsite_config import GUARD_SECONDS, HOST, INCOMPLETE_TAG, JOB_KIND, REPO_ID_PATTERN
+from offsite_repository import _write_diagnostics
+from offsite_tm_state import CAPACITY_MESSAGE, STAGE_LABEL, StageCapacity, StagePhase, load_stage
+from offsite_unlimited import strict_json
 
 GIB = 1024**3
 LOGICAL_LIMIT = 900 * GIB
@@ -26,7 +31,15 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 OBJECT_ID = re.compile(REPO_ID_PATTERN)
 REPO_CONFIG_NAME = 'config'
-OBJECT_DIRS = frozenset({'index', 'keys', 'locks', 'snapshots'})
+LOCKS = 'locks'
+OBJECT_DIRS = frozenset({'index', 'keys', LOCKS, 'snapshots'})
+LOCK_MIN_AGE = 30 * 60
+LOCK_BYTE_LIMIT = 16 * 1024
+LOCK_COUNT_LIMIT = 256
+# Linux's initial PID namespace, not a container's view of a possibly live owner.
+INITIAL_PID_NAMESPACE = 4026531836
+LOCK_TIME = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:[0-5]\d)', re.ASCII)
+LOCK_REFUSAL = 'Cannot prove Time Machine staging lock abandoned'
 HEX_SHARD = re.compile(r'[0-9a-f]{2}')
 BOOTSTRAP_BYTE_LIMIT = 64 * 1024
 BOOTSTRAP_FILES_LIMIT = 4
@@ -170,27 +183,141 @@ def clear_bootstrap(store):
     for path, expected in sorted(checked.bootstrap_files.items()):
         store.guard()
         if len(path) == 1:
-            remove_bootstrap_file(store, store.repo_fd, path[0], expected)
+            remove_checked_file(store, store.repo_fd, path[0], expected)
         else:
             with descriptor('keys', parent=store.repo_fd) as fd:
                 require_entry(fd, store.boundary, store.cfg.owner, directory=True)
-                remove_bootstrap_file(store, fd, path[1], expected)
+                remove_checked_file(store, fd, path[1], expected)
     store.guard()
     if RepoWalk(store, bootstrap=True, incomplete=True).run().bootstrap_files:
         raise RuntimeError('Unexpected metadata appeared during Time Machine bootstrap cleanup')
 
 
-def remove_bootstrap_file(store, parent, name, expected):
+def remove_checked_file(store, parent, name, expected, *, lock_pid=None):
+    changed = 'Time Machine bootstrap entry changed before removal' if lock_pid is None else LOCK_REFUSAL
     info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     if not stat.S_ISREG(info.st_mode) or metadata_signature(info) != expected:
-        raise RuntimeError('Time Machine bootstrap entry changed before removal')
+        raise RuntimeError(changed)
     with descriptor(name, FILE_FLAGS, parent=parent) as fd:
         opened = require_entry(fd, store.boundary, store.cfg.owner, directory=False)
         if metadata_signature(opened) != expected:
-            raise RuntimeError('Time Machine bootstrap entry changed before removal')
+            raise RuntimeError(changed)
         store.commands.allowed()
+        if lock_pid is not None:
+            require_dead_owner(lock_pid)
+            if metadata_signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != expected:
+                raise RuntimeError(changed)
         os.unlink(name, dir_fd=parent)
     os.fsync(parent)
+
+
+def require_dead_owner(pid):
+    # ESRCH is the only positive evidence. A reused PID, even an unrelated one, blocks cleanup.
+    if type(pid) is int and 1 < pid < 2**22:  # Linux PID_MAX_LIMIT on the 64-bit Pi.
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    raise RuntimeError(LOCK_REFUSAL)
+
+
+def lock_owner(text, cutoff):
+    # Pinned restic omits zero uid/gid. Never include decoded fields in failure messages.
+    try:
+        row = strict_json(text)
+        if not isinstance(row, dict) or type(row.get('exclusive')) is not bool:
+            raise ValueError
+        stamp = row.get('time')
+        if not isinstance(stamp, str) or not LOCK_TIME.fullmatch(stamp):
+            raise ValueError
+        if datetime.fromisoformat(stamp).timestamp() > cutoff:
+            raise ValueError
+        uid, gid = os.geteuid(), os.getegid()
+        expected: dict[str, str | int] = {'hostname': os.uname().nodename, 'username': pwd.getpwuid(uid).pw_name}
+        for key, value in (('uid', uid), ('gid', gid)):
+            if value:
+                expected[key] = value
+                if type(row.get(key)) is not int:
+                    raise ValueError
+        if (not expected['hostname'] or row.keys() != expected.keys() | {'exclusive', 'time', 'pid'}
+                or any(row[key] != value for key, value in expected.items())):
+            raise ValueError
+    except (KeyError, ValueError, TypeError, OverflowError, RecursionError, OSError):
+        raise RuntimeError(LOCK_REFUSAL) from None
+    require_dead_owner(row['pid'])
+    return row['pid']
+
+
+def lock_inventory(store, directory):
+    require_entry(directory, store.boundary, store.cfg.owner, directory=True)
+    entries = {}
+    with os.scandir(directory) as contents:
+        for item in contents:
+            if len(entries) >= LOCK_COUNT_LIMIT or not OBJECT_ID.fullmatch(item.name):
+                raise RuntimeError(LOCK_REFUSAL)
+            info = item.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                raise RuntimeError(LOCK_REFUSAL)
+            entries[item.name] = metadata_signature(info)
+    return entries
+
+
+def recovery_guard(store, directory, expected):
+    store.guard()
+    if (sys.platform != 'linux' or os.stat('/proc/self/ns/pid').st_ino != INITIAL_PID_NAMESPACE
+            or store.cfg.owner != os.geteuid() or store.is_bootstrap or not store.stage.local_id
+            or store.stage.local_id == store.stage.repo_id or store.stage.phase != StagePhase.PREPARING
+            or load_stage(store.cfg) != store.stage):
+        raise RuntimeError(LOCK_REFUSAL)
+    # A killed worker's children inherit these holds. Do not trust a stale record alone.
+    locks = store.commands.locks
+    disk = locks.resources.get((LockClass.DISK, STAGE_LABEL))
+    if disk is None:
+        raise RuntimeError(LOCK_REFUSAL)
+    try:
+        require_held(locks.admitted.fd, lock_path(LockClass.JOB, JOB_KIND))
+        require_held(disk.fd, lock_path(LockClass.DISK, STAGE_LABEL), exclusive=False)
+    except (OSError, RuntimeError):
+        # A lost hold during maintenance is not normal job contention at admission.
+        raise RuntimeError(LOCK_REFUSAL) from None
+    with descriptor(LOCKS, parent=store.repo_fd) as current:
+        if identity(current) != identity(directory) or lock_inventory(store, current) != expected:
+            raise RuntimeError(LOCK_REFUSAL)
+
+
+def inspect_lock(store, directory, name, expected, cutoff):
+    with descriptor(name, FILE_FLAGS, parent=directory) as fd:
+        info = require_entry(fd, store.boundary, store.cfg.owner, directory=False)
+        if (metadata_signature(info) != expected or stat.S_IMODE(info.st_mode) != 0o400
+                or not 0 < info.st_size <= LOCK_BYTE_LIMIT or info.st_mtime > cutoff):
+            raise RuntimeError(LOCK_REFUSAL)
+        data = os.read(fd, LOCK_BYTE_LIMIT + 1)
+        if len(data) != info.st_size or hashlib.sha256(data).hexdigest() != name:
+            raise RuntimeError(LOCK_REFUSAL)
+    # Only local metadata inspection is lock-free. Retention and capture still take restic locks.
+    return lock_owner(store.local('cat', 'lock', name, '--no-lock'), cutoff)
+
+
+def recover_stage_locks(store):
+    """Only the private, single-host stage is serialized by job-offsite, never the NAS."""
+    with descriptor(LOCKS, parent=store.repo_fd) as directory:
+        remaining = lock_inventory(store, directory)
+        if not remaining:
+            return
+        recovery_guard(store, directory, remaining)
+        cutoff = time.time() - LOCK_MIN_AGE
+        owners = {name: inspect_lock(store, directory, name, remaining[name], cutoff)
+                  for name in sorted(remaining)}
+        # Refuse a mixed batch before touching the first lock. A crash leaves a safe subset to retry.
+        for name, pid in owners.items():
+            recovery_guard(store, directory, remaining)
+            for pending in remaining:
+                require_dead_owner(owners[pending])
+            remove_checked_file(store, directory, name, remaining.pop(name), lock_pid=pid)
+        recovery_guard(store, directory, remaining)
+        _write_diagnostics([f'offsite: recovered {len(owners)} abandoned local Time Machine staging locks'])
 
 
 class Space:
@@ -245,6 +372,8 @@ def maintain(store, *, reset=False):
     if stage.phase != (StagePhase.RESETTING if reset else StagePhase.PREPARING):
         raise RuntimeError('Time Machine stage maintenance is not admitted in this phase')
     checked = RepoWalk(store).run()
+    if not reset:
+        recover_stage_locks(store)
     ids = snapshots(store, checked.snapshots)
     keep = None if reset else stage.parent
     if keep is not None and keep not in ids:
