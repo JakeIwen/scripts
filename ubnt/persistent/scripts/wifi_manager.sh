@@ -56,7 +56,7 @@ LOG_KEEP_LINES=${UBNT_LOG_KEEP_LINES:-1000}
 # How long a request waits for the selector lock. Each bound plus the request's
 # own work must fit the Pi's SSH deadline for it (pi/scripts/ubnt_wifi.py);
 # see "Manager commands" in ubnt/README.md before raising one.
-LOCK_WAIT_SECONDS=45
+LOCK_WAIT_SECONDS=44
 SCAN_LOCK_WAIT_SECONDS=16
 SAVE_LOCK_WAIT_SECONDS=22
 STARLINK_LOCK_WAIT_SECONDS=120
@@ -113,12 +113,14 @@ main() {
             ;;
         save-current)
             [ "$#" -eq 2 ] || { usage; exit 1; }
-            acquire_lock_within "$LOCK_WAIT_SECONDS" || exit 1
+            # Never wait: the caller named the network it was on, and the
+            # selector can move the antenna to another one meanwhile.
+            acquire_lock || exit 1
             save_current_profile "$2"
             ;;
         disable)
             [ "$#" -eq 2 ] || { usage; exit 1; }
-            acquire_lock_within "$LOCK_WAIT_SECONDS" || exit 1
+            acquire_lock || exit 1
             disable_profile "$2"
             ;;
         dashboard-status)

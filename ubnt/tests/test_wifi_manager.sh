@@ -8,6 +8,14 @@ standard_scan_frequencies='2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452,
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/ubnt-manager-test.XXXXXX")
 trap 'rm -rf "$test_root"' EXIT HUP INT TERM
 
+# `set -e` ignores a failing `! grep`, so state the failure outright.
+refute_logged() {
+    if grep -q "$1" "$test_root/wifi.log"; then
+        printf 'unexpected in the log: %s\n' "$1" >&2
+        exit 1
+    fi
+}
+
 mkdir -p "$test_root/bin" "$test_root/config" "$test_root/profiles" "$test_root/state"
 export UBNT_UPTIME_FILE=/proc/uptime
 if [ ! -r "$UBNT_UPTIME_FILE" ]; then
@@ -86,7 +94,7 @@ export UBNT_AUTHORIZED_KEYS="$test_root/authorized_keys"
 
 "$manager" connect 'A Network With Spaces' >/dev/null
 [ ! -s "$MOCK_IWLIST_COUNT_FILE" ]
-! grep -q 'sensitive-test-value' "$test_root/wifi.log"
+refute_logged 'sensitive-test-value'
 grep -Fqx 'wireless.1.scan_list.status=enabled' "$test_root/system.cfg"
 grep -Fqx "wireless.1.scan_list.channels=$standard_scan_frequencies" "$test_root/system.cfg"
 [ "$(sed -n '1p' "$test_root/associated")" = 'A Network With Spaces' ]
@@ -231,7 +239,7 @@ grep -q '^wpasupplicant.profile.1.network.1.psk=new-test-password$' "$test_root/
 grep -Fqx 'wireless.1.scan_list.status=enabled' "$test_root/profiles/dendelion"
 grep -Fqx "wireless.1.scan_list.channels=$standard_scan_frequencies" \
     "$test_root/profiles/dendelion"
-! grep -q 'new-test-password' "$test_root/wifi.log"
+refute_logged 'new-test-password'
 ! find "$test_root/profiles" -maxdepth 1 -name '.dashboard-new.*' | grep -q .
 
 printf '%s\n' \
@@ -260,7 +268,7 @@ password_backup=$(find "$test_root/profiles/.disabled" -type f \
     -name 'WPA Template.settings-backup.*' | sed -n '1p')
 [ -n "$password_backup" ]
 grep -q '^aaa.1.wpa.psk=template-secret$' "$password_backup"
-! grep -q 'rotated-test-password' "$test_root/wifi.log"
+refute_logged 'rotated-test-password'
 ! find "$test_root/profiles" -maxdepth 1 -name '.dashboard-password.*' | grep -q .
 
 if printf '%s\n' \
@@ -398,7 +406,7 @@ printf 'A Network With Spaces\n' | PATH="$test_root/lock-bin:$PATH" \
 rm "$test_root/survey-ends"
 [ "$(wc -l < "$MOCK_RELOAD_CHANNELS" | tr -d '[:space:]')" -eq 1 ]
 [ "$(grep -c 'connection ready profile=A Network With Spaces' "$test_root/wifi.log")" -eq 1 ]
-! grep -q 'selector already running' "$test_root/wifi.log"
+refute_logged 'selector already running'
 # Both protection windows start when the lock is obtained.
 [ "$(sed -n '1p' "$test_root/held-hold")" = 2000 ]
 [ "$(cat "$test_root/held-transition")" = 2000 ]
@@ -423,13 +431,23 @@ refused_after() {
     rm "$test_root/state/lock/pid"
     rmdir "$test_root/state/lock"
 }
-refused_after 23 manual-connect-stdin 'A Network With Spaces'
-refused_after 23 forget-stdin 'A Network With Spaces'
-refused_after 23 provision-stdin 'new-network' none 00:11:22:33:44:55 ''
+refused_after 22 manual-connect-stdin 'A Network With Spaces'
+refused_after 22 forget-stdin 'A Network With Spaces'
+refused_after 22 provision-stdin 'new-network' none 00:11:22:33:44:55 ''
 refused_after 8 dashboard-scan ''
-refused_after 23 update-profile-stdin 'A Network With Spaces' keep '' '' 20 atheros enabled 4 yes
+refused_after 22 update-profile-stdin 'A Network With Spaces' keep '' '' 20 atheros enabled 4 yes
 refused_after 11 update-profile-stdin 'A Network With Spaces' keep '' '' 20 atheros enabled 4 no
 [ -f "$profile" ]
+
+# A queued save could store another network's configuration under this name.
+hold_lock
+refused_status=0
+PATH="$test_root/lock-bin:$PATH" "$manager" save-current 'A Network With Spaces' \
+    >/dev/null || refused_status=$?
+[ "$refused_status" -eq 1 ]
+[ "$(lock_polls)" -eq 0 ]
+rm "$test_root/state/lock/pid"
+rmdir "$test_root/state/lock"
 
 # A second selector still exits at once.
 hold_lock

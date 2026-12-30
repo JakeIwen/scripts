@@ -55,12 +55,13 @@ that follows must fit the Pi's SSH deadline (`pi/scripts/ubnt_wifi.py`), allowin
 
 | Request | Wait | Pi deadline | Note |
 | --- | --- | --- | --- |
-| connect, provision, apply profile, forget | 45 s | 240 s (260 s to apply) | covers the longest survey |
+| connect, provision, apply profile, forget | 44 s | 240 s (260 s to apply) | covers the longest survey |
 | scan | 16 s | 60 s | its own survey needs up to 34 s |
 | save profile without applying | 22 s | 35 s | covers a typical survey |
 | Starlink power-off | 120 s | 360 s | |
 
-`connect`, `save-current` and `disable` run by hand wait 45 seconds.
+`save-current` and `disable` don't wait. `save-current` names the network the
+antenna is on, and a survey can move it to another before a queued save runs.
 
 Manual connections never create an indefinite pause. They retain the existing
 120-second association/reload protection. An associated network without Internet
