@@ -360,17 +360,84 @@ printf '%s\n%s\n' "$((now - 601))" 'A Network With Spaces' > "$test_root/state/m
 [ ! -e "$test_root/state/paused" ]
 [ ! -e "$test_root/state/manual-hold" ]
 
-# A competing manual request cannot set a hold when it cannot acquire the lock.
-mkdir "$test_root/state/lock"
-printf '%s\n' "$$" > "$test_root/state/lock/pid"
-if printf 'A Network With Spaces\n' | "$manager" manual-connect-stdin >/dev/null; then
-    echo 'Locked manual operation unexpectedly succeeded.' >&2
-    exit 1
-fi
-[ ! -e "$test_root/state/manual-hold" ]
-[ ! -e "$test_root/state/paused" ]
+# Requests wait a bounded time for the selector lock; cron never waits. The
+# sleep stand-in counts polls and can end the competing survey on the first one.
+mkdir "$test_root/lock-bin"
+printf '%s\n' '#!/bin/sh' \
+    "printf '%s\\n' \"\$1\" >> '$test_root/lock-waits'" \
+    "if [ -f '$test_root/survey-ends' ] && [ \"\$(cat '$test_root/state/lock/pid' 2>/dev/null)\" = $$ ]; then" \
+    "    printf '2000.0 0.0\\n' > '$test_root/lock-uptime'" \
+    "    rm '$test_root/state/lock/pid'; rmdir '$test_root/state/lock'" \
+    'fi' \
+    'exec /bin/sleep 0.01' > "$test_root/lock-bin/sleep"
+printf '%s\n' '#!/bin/sh' \
+    "cp '$test_root/state/manual-hold' '$test_root/held-hold'" \
+    "cp '$test_root/state/transition_started' '$test_root/held-transition'" \
+    "exec '$test_root/bin/softrestart' \"\$@\"" > "$test_root/lock-bin/softrestart"
+chmod +x "$test_root/lock-bin/sleep" "$test_root/lock-bin/softrestart"
+hold_lock() {
+    mkdir "$test_root/state/lock"
+    printf '%s\n' "$$" > "$test_root/state/lock/pid"
+    : > "$test_root/lock-waits"
+    : > "$test_root/wifi.log"
+}
+lock_polls() { awk '$1 == 2' "$test_root/lock-waits" | wc -l | tr -d '[:space:]'; }
+
+previous_uptime_file=$UBNT_UPTIME_FILE
+export UBNT_UPTIME_FILE="$test_root/lock-uptime"
+printf '1000.0 0.0\n' > "$UBNT_UPTIME_FILE"
+rm -f "$test_root/state/transition_started" "$test_root/state/scan-completed"
+printf 'old-network\n' > "$test_root/associated"
+export MOCK_RELOAD_CHANNELS="$test_root/lock-reloads"
+: > "$MOCK_RELOAD_CHANNELS"
+hold_lock
+: > "$test_root/survey-ends"
+printf 'A Network With Spaces\n' | PATH="$test_root/lock-bin:$PATH" \
+    UBNT_SOFTRESTART="$test_root/lock-bin/softrestart" \
+    "$manager" manual-connect-stdin >/dev/null
+rm "$test_root/survey-ends"
+[ "$(wc -l < "$MOCK_RELOAD_CHANNELS" | tr -d '[:space:]')" -eq 1 ]
+[ "$(grep -c 'connection ready profile=A Network With Spaces' "$test_root/wifi.log")" -eq 1 ]
+! grep -q 'selector already running' "$test_root/wifi.log"
+# Both protection windows start when the lock is obtained.
+[ "$(sed -n '1p' "$test_root/held-hold")" = 2000 ]
+[ "$(cat "$test_root/held-transition")" = 2000 ]
+unset MOCK_RELOAD_CHANNELS
+
+# Past the bound a request refuses once, with the message and status the Pi
+# already handles, and changes nothing.
+refused_after() {
+    expected_polls=$1
+    request=$2
+    shift 2
+    hold_lock
+    refused_status=0
+    printf '%s\n' "$@" | PATH="$test_root/lock-bin:$PATH" \
+        "$manager" "$request" > "$test_root/refusal" || refused_status=$?
+    [ "$refused_status" -eq 1 ]
+    [ "$(lock_polls)" -eq "$expected_polls" ]
+    [ "$(grep -c "selector already running pid=$$" "$test_root/refusal")" -eq 1 ]
+    [ "$(grep -c 'selector already running' "$test_root/wifi.log")" -eq 1 ]
+    [ ! -e "$test_root/state/manual-hold" ]
+    [ ! -e "$test_root/state/paused" ]
+    rm "$test_root/state/lock/pid"
+    rmdir "$test_root/state/lock"
+}
+refused_after 23 manual-connect-stdin 'A Network With Spaces'
+refused_after 23 forget-stdin 'A Network With Spaces'
+refused_after 23 provision-stdin 'new-network' none 00:11:22:33:44:55 ''
+refused_after 8 dashboard-scan ''
+refused_after 23 update-profile-stdin 'A Network With Spaces' keep '' '' 20 atheros enabled 4 yes
+refused_after 11 update-profile-stdin 'A Network With Spaces' keep '' '' 20 atheros enabled 4 no
+[ -f "$profile" ]
+
+# A second selector still exits at once.
+hold_lock
+PATH="$test_root/lock-bin:$PATH" "$manager" auto >/dev/null
+[ "$(lock_polls)" -eq 0 ]
 rm "$test_root/state/lock/pid"
 rmdir "$test_root/state/lock"
+export UBNT_UPTIME_FILE="$previous_uptime_file"
 
 # Fresh observations select the matching AP and security, not a stronger
 # unrelated BSSID or an identically named open network. Saved profiles stay

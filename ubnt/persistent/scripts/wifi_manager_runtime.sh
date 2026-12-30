@@ -54,6 +54,7 @@ log_healthy_connection() {
 
 acquire_lock() {
     local lock_pid=""
+    local lock_report=${1:-report}
     if mkdir "$LOCK_DIR" 2>/dev/null; then
         printf '%s\n' "$$" > "$LOCK_DIR/pid"
         install_lock_traps
@@ -65,7 +66,7 @@ acquire_lock() {
         ''|*[!0-9]*) lock_pid= ;;
     esac
     if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
-        log_message "selector already running pid=$lock_pid"
+        [ "$lock_report" = quiet ] || log_message "selector already running pid=$lock_pid"
         return 1
     fi
 
@@ -79,6 +80,20 @@ acquire_lock() {
 
     log_message "unable to acquire selector lock"
     return 1
+}
+
+# Waits about $1 seconds for another selector, then reports the refusal once.
+acquire_lock_within() {
+    local lock_wait_limit=$1
+    local lock_waited=0
+    until acquire_lock quiet; do
+        if [ "$lock_waited" -ge "$lock_wait_limit" ]; then
+            acquire_lock
+            return $?
+        fi
+        sleep 2
+        lock_waited=$((lock_waited + 2))
+    done
 }
 
 install_lock_traps() {

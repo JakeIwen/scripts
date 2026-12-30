@@ -46,6 +46,22 @@ WPA/WPA2 Personal and open networks; WEP is reported to the UI as unsupported.
 After association, provisioning deliberately runs the same `save-current` and
 `cfgmtd` persistence path as an explicit profile save.
 
+One antenna operation runs at a time. Cron's `auto` exits at once when another
+holds the lock; a request waits for it, then runs once. The wait ends with exit
+status 1 and `selector already running` if the holder outlasts the bound.
+Protection windows start when the lock is obtained. Each bound plus the work
+that follows must fit the Pi's SSH deadline (`pi/scripts/ubnt_wifi.py`), allowing
+5 seconds to connect. Automatic surveys average 19 seconds and reach 34.
+
+| Request | Wait | Pi deadline | Note |
+| --- | --- | --- | --- |
+| connect, provision, apply profile, forget | 45 s | 240 s (260 s to apply) | covers the longest survey |
+| scan | 16 s | 60 s | its own survey needs up to 34 s |
+| save profile without applying | 22 s | 35 s | covers a typical survey |
+| Starlink power-off | 120 s | 360 s | |
+
+`connect`, `save-current` and `disable` run by hand wait 45 seconds.
+
 Manual connections never create an indefinite pause. They retain the existing
 120-second association/reload protection. An associated network without Internet
 gets up to ten minutes from the original request for captive-portal login

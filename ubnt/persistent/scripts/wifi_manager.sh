@@ -53,6 +53,14 @@ HEALTHY_LOG_INTERVAL=${UBNT_HEALTHY_LOG_INTERVAL:-3600}
 MAX_LOG_BYTES=${UBNT_MAX_LOG_BYTES:-262144}
 LOG_KEEP_LINES=${UBNT_LOG_KEEP_LINES:-1000}
 
+# How long a request waits for the selector lock. Each bound plus the request's
+# own work must fit the Pi's SSH deadline for it (pi/scripts/ubnt_wifi.py);
+# see "Manager commands" in ubnt/README.md before raising one.
+LOCK_WAIT_SECONDS=45
+SCAN_LOCK_WAIT_SECONDS=16
+SAVE_LOCK_WAIT_SECONDS=22
+STARLINK_LOCK_WAIT_SECONDS=120
+
 # Validate every sibling before runtime initialization or command dispatch.
 WIFI_MANAGER_SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd) || {
     printf 'Wi-Fi manager: cannot locate modules beside %s\n' "$0" >&2
@@ -88,7 +96,7 @@ main() {
             ;;
         connect)
             [ "$#" -eq 2 ] || { usage; exit 1; }
-            acquire_lock || exit 1
+            acquire_lock_within "$LOCK_WAIT_SECONDS" || exit 1
             run_requested_connect "$2"
             exit $?
             ;;
@@ -105,12 +113,12 @@ main() {
             ;;
         save-current)
             [ "$#" -eq 2 ] || { usage; exit 1; }
-            acquire_lock || exit 1
+            acquire_lock_within "$LOCK_WAIT_SECONDS" || exit 1
             save_current_profile "$2"
             ;;
         disable)
             [ "$#" -eq 2 ] || { usage; exit 1; }
-            acquire_lock || exit 1
+            acquire_lock_within "$LOCK_WAIT_SECONDS" || exit 1
             disable_profile "$2"
             ;;
         dashboard-status)
@@ -119,18 +127,13 @@ main() {
             ;;
         dashboard-scan)
             [ "$#" -eq 1 ] || { usage; exit 1; }
-            acquire_lock || exit 1
+            acquire_lock_within "$SCAN_LOCK_WAIT_SECONDS" || exit 1
             scan_networks || true
             emit_dashboard_snapshot
             ;;
         starlink-off)
             [ "$#" -eq 1 ] || { usage; exit 1; }
-            off_lock_wait=0
-            until acquire_lock; do
-                [ "$off_lock_wait" -lt 120 ] || exit 1
-                sleep 2
-                off_lock_wait=$((off_lock_wait + 2))
-            done
+            acquire_lock_within "$STARLINK_LOCK_WAIT_SECONDS" || exit 1
             starlink_power_off
             exit $?
             ;;
@@ -144,14 +147,14 @@ main() {
                 log_message "unknown manual profile"
                 exit 1
             }
-            acquire_lock || exit 1
+            acquire_lock_within "$LOCK_WAIT_SECONDS" || exit 1
             run_requested_connect "$manual_profile"
             exit $?
             ;;
         forget-stdin)
             [ "$#" -eq 1 ] || { usage; exit 1; }
             IFS= read -r input_profile || exit 1
-            acquire_lock || exit 1
+            acquire_lock_within "$LOCK_WAIT_SECONDS" || exit 1
             forget_profile "$input_profile"
             exit $?
             ;;
@@ -161,7 +164,7 @@ main() {
             IFS= read -r input_security || exit 1
             IFS= read -r input_bssid || exit 1
             IFS= read -r input_password || exit 1
-            acquire_lock || exit 1
+            acquire_lock_within "$LOCK_WAIT_SECONDS" || exit 1
             provision_profile "$input_ssid" "$input_security" "$input_bssid" "$input_password"
             exit $?
             ;;
@@ -176,7 +179,10 @@ main() {
             IFS= read -r input_rate_auto || exit 1
             IFS= read -r input_rate_mcs || exit 1
             IFS= read -r input_apply || exit 1
-            acquire_lock || exit 1
+            # Saving without applying has a much shorter caller deadline.
+            update_lock_wait=$LOCK_WAIT_SECONDS
+            [ "$input_apply" = yes ] || update_lock_wait=$SAVE_LOCK_WAIT_SECONDS
+            acquire_lock_within "$update_lock_wait" || exit 1
             update_profile_settings "$input_profile" "$input_password_action" \
                 "$input_password" "$input_bssid" "$input_txpower" \
                 "$input_rate_module" "$input_rate_auto" "$input_rate_mcs" \
