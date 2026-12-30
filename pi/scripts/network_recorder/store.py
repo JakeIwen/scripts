@@ -31,6 +31,32 @@ def connect_readonly(path):
     return connection
 
 
+def record_fingerprint(event, provenance):
+    """Physical identity: import time, backfill and rotated filename do not change it."""
+    key = {
+        k: v
+        for k, v in provenance.items()
+        if k
+        not in (
+            "file",
+            "format",
+            "source_ip",
+            "source_timezone",
+            "reported_at_raw",
+            "receipt_time_raw",
+            "uncertainty_seconds",
+        )
+    }
+    if not key:
+        key = {
+            "record": event.get("provenance"),
+            "time": event["time"],
+            "stream": event["stream"],
+            "message": event["message"],
+        }
+    return identity(event["source"], key)
+
+
 class Store:
     def __init__(
         self,
@@ -208,29 +234,7 @@ class Store:
             event.setdefault("monotonic", None)
             event.setdefault("boot_id", None)
             provenance = safe_object(event.get("provenance", {}))
-            # Imported_at/backfill and rotated filename do not change physical identity.
-            key = {
-                k: v
-                for k, v in provenance.items()
-                if k
-                not in (
-                    "file",
-                    "format",
-                    "source_ip",
-                    "source_timezone",
-                    "reported_at_raw",
-                    "receipt_time_raw",
-                    "uncertainty_seconds",
-                )
-            }
-            if not key:
-                key = {
-                    "record": event.get("provenance"),
-                    "time": event["time"],
-                    "stream": event["stream"],
-                    "message": event["message"],
-                }
-            fingerprint = identity(event["source"], key)
+            fingerprint = record_fingerprint(event, provenance)
             values = [
                 redact(event.get(k)) if isinstance(event.get(k), str) else event.get(k)
                 for k in COLUMNS
