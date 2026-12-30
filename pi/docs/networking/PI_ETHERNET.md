@@ -21,12 +21,17 @@ ssh vanpi 'sudo systemd-run --on-active=180 --unit=eth0-ipv6-rollback /bin/sh -c
   sudo nmcli device reapply eth0'
 ```
 
-From a new login, check that the address and default route are still there and
-the warnings have stopped. Then cancel the timer and save the profile, which
-writes it to `/etc/NetworkManager/system-connections/`:
+A minute later, from a new login, check that the address is still
+`192.168.6.103`, the default route is still there, and the last command prints 0:
 
 ```bash
 ssh vanpi 'ip -4 -br addr show eth0; ip route show default; journalctl -u NetworkManager --since "-1min" --no-pager | grep -c do-add-ip6-address'
+```
+
+Only then cancel the timer and save the profile, which writes it to
+`/etc/NetworkManager/system-connections/`:
+
+```bash
 ssh vanpi 'sudo systemctl stop eth0-ipv6-rollback.timer && sudo nmcli connection modify "Wired connection 1" ipv6.method disabled'
 ```
 

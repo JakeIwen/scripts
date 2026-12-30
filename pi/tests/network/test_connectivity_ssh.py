@@ -51,7 +51,7 @@ class LoginReuseTests(unittest.TestCase):
             connectivity.UBNT_TARGET, connectivity.UBNT_IDENTITY))
 
     def test_shared_ssh_arguments_never_reuse_a_login(self):
-        """The backup collectors build on these and need fresh evidence."""
+        """The backup and metered collectors build on these and add their own options."""
         def other_callers(command):
             connectivity.collect_clients(command=command)
             connectivity.collect_ubnt_association(

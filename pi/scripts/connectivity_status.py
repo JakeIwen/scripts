@@ -777,7 +777,8 @@ def _polling_ssh_args(target, identity=None):
     """``_ssh_args`` for the dashboard's poll, which keeps one login per device.
 
     systemd gives van-dashboard a private RUNTIME_DIRECTORY for the sockets.
-    Without one (a shell, the backup collectors) each call logs in as before.
+    Without one, as in a shell, each call logs in. The backup and metered
+    collectors build on ``_ssh_args`` and manage their own connections.
     Keepalives end a login whose device went away within 15 seconds, and the
     next poll then opens a new one.
     """
