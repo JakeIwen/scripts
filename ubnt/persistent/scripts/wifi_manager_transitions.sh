@@ -141,10 +141,17 @@ manual_transition_active() {
     now_uptime=$(uptime_seconds)
     [ -n "$now_uptime" ] || now_uptime=0
     transition_start=$(sed -n '1p' "$TRANSITION_FILE" 2>/dev/null)
+    # One grace per loss: the marker stands until the link returns, another
+    # SSID is configured, or an explicit transition overwrites it.
+    if [ "$transition_start" = expired ] && \
+        [ "$(sed -n '2p' "$TRANSITION_FILE" 2>/dev/null)" = "$configured_ssid" ]; then
+        return 1
+    fi
     case $transition_start in
         ''|*[!0-9]*)
             transition_start=$now_uptime
             printf '%s\n' "$transition_start" > "$TRANSITION_FILE"
+            rm -f "$STATE_DIR/fruitless_scan"
             ;;
     esac
     transition_age=$((now_uptime - transition_start))
@@ -153,7 +160,7 @@ manual_transition_active() {
         return 0
     fi
     log_message "transition grace expired target=$configured_ssid age=$transition_age"
-    rm -f "$TRANSITION_FILE"
+    printf 'expired\n%s\n' "$configured_ssid" > "$TRANSITION_FILE"
     return 1
 }
 

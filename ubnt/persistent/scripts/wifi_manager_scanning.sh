@@ -1,9 +1,35 @@
 #!/bin/sh
 # Owns surveys, channel hints, candidate ranking, and automatic selection.
 
+# An unreachable network is surveyed every cron minute. Repeating an unchanged
+# fruitless result would push useful lines out of the bounded log.
+fruitless_log_due() {
+    local fruitless_last=""
+    local fruitless_now=""
+    fruitless_last=$(sed -n '1p' "$STATE_DIR/fruitless_scan" 2>/dev/null)
+    case $fruitless_last in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    fruitless_now=$(uptime_seconds)
+    [ -n "$fruitless_now" ] || fruitless_now=0
+    [ $((fruitless_now - fruitless_last)) -ge "$HEALTHY_LOG_INTERVAL" ]
+}
+
+log_fruitless_scan() {
+    if [ "$1" != "$(sed -n '2p' "$STATE_DIR/fruitless_scan" 2>/dev/null)" ] || \
+        fruitless_log_due; then
+        log_message "$1"
+        printf '%s\n%s\n' "$(uptime_seconds)" "$1" > "$STATE_DIR/fruitless_scan"
+    fi
+}
+
+# Optional mode for automatic selection: "auto" or "quiet" (no start line);
+# both rate-limit an empty result. Other callers log every survey.
 scan_networks() {
+    local scan_mode=""
     local scan_pass=""
     local scan_pass_raw=""
+    scan_mode=${1:-}
     rm -f "$SCAN_COMPLETED_FILE"
     if ! normalize_runtime_scan_list full-scan preserve-gui; then
         log_message "unable to apply standard scan-frequency allowlist"
@@ -11,7 +37,8 @@ scan_networks() {
     fi
     : > "$SCAN_FILE"
     scan_pass=1
-    log_message "starting multi-pass site scan passes=$SCAN_PASSES"
+    [ "$scan_mode" = quiet ] || \
+        log_message "starting multi-pass site scan passes=$SCAN_PASSES"
     while [ "$scan_pass" -le "$SCAN_PASSES" ]; do
         scan_pass_raw="$SCAN_RAW.$scan_pass"
         : > "$scan_pass_raw"
@@ -25,7 +52,11 @@ scan_networks() {
         scan_pass=$((scan_pass + 1))
     done
     if [ ! -s "$SCAN_FILE" ]; then
-        log_message "multi-pass site scan contained no visible SSIDs"
+        if [ -n "$scan_mode" ]; then
+            log_fruitless_scan "multi-pass site scan contained no visible SSIDs"
+        else
+            log_message "multi-pass site scan contained no visible SSIDs"
+        fi
         return 1
     fi
     uptime_seconds > "$SCAN_COMPLETED_FILE"
@@ -224,6 +255,7 @@ auto_select() {
     local auto_ccq=""
     local selected_profile=""
     local connect_status=""
+    local scan_log_mode=""
     observe_external_config_change || true
     gui_grace_expired=no
     handle_gui_transition
@@ -264,11 +296,14 @@ auto_select() {
         fi
     fi
 
-    scan_networks || return 0
+    scan_log_mode=quiet
+    ! fruitless_log_due || scan_log_mode=auto
+    scan_networks "$scan_log_mode" || return 0
     selected_profile=$(choose_candidate "$auto_ssid") || {
-        log_message "no eligible saved profile found in scan"
+        log_fruitless_scan "no eligible saved profile found in scan"
         return 0
     }
+    rm -f "$STATE_DIR/fruitless_scan"
     log_message "automatic candidate profile=$selected_profile"
     connect_profile "$selected_profile" yes
     connect_status=$?

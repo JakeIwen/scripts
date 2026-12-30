@@ -148,6 +148,14 @@ window described above. Other manual/config transitions retain their
 120-second protection window, and an established connection must fail three
 checks before selection changes.
 
+A configured network that is not linked gets one 120-second window per loss.
+After it expires, `transition_started` holds `expired` and the SSID, and every
+cron run surveys for other saved profiles. A new window is granted only after
+the link returns, the configured SSID changes, or an explicit switch starts.
+The radio stays configured for the lost SSID meanwhile, so it can rejoin when
+that network reappears; a three-pass survey takes about 19 seconds of each
+minute.
+
 Unlisted profiles have priority 100. `denlink` normally has priority 10 so any
 other saved network wins when available. If `config/prefer_denlink` exists,
 `denlink` has priority 1000. Overrides use `priority|profile filename` lines in
@@ -170,7 +178,10 @@ The main runtime log is capped at 256 KiB and retains its most recent 1,000
 lines when rotated. Cron error logs use the same limits through an hourly
 rotation job. Healthy-link heartbeats are written only when the SSID changes or
 once per hour; switches, failures, cooldowns, and transitions are always logged.
-These defaults can be tuned with `UBNT_MAX_LOG_BYTES`, `UBNT_LOG_KEEP_LINES`,
+An automatic survey that finds nothing to join is likewise logged when that
+result changes and then once per `UBNT_HEALTHY_LOG_INTERVAL`; this covers both
+"no eligible saved profile" and a survey with no visible SSIDs. Candidates are
+always logged. These defaults can be tuned with `UBNT_MAX_LOG_BYTES`, `UBNT_LOG_KEEP_LINES`,
 and `UBNT_HEALTHY_LOG_INTERVAL`.
 
 ## Backup and deployment

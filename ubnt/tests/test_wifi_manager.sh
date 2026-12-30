@@ -428,4 +428,106 @@ for hint_case in stale missing shifted; do
     [ "$(cat "$MOCK_RELOAD_CHANNELS")" = "$standard_scan_frequencies" ]
 done
 
+# A lost configured network gets one grace window, then a scan every minute.
+grace_uptime() { printf '%s.0 0.0\n' "$1" > "$test_root/grace-uptime"; }
+logged() { grep -c "$1" "$test_root/wifi.log" || true; }
+grace_config() {
+    printf '%s\n' 'users.1.name=ubnt' 'users.1.password=live-admin-test-hash' \
+        "wireless.1.ssid=$1" 'wireless.1.scan_list.status=enabled' \
+        "wireless.1.scan_list.channels=$standard_scan_frequencies" \
+        'wpasupplicant.status=disabled' 'wpasupplicant.device.1.status=disabled' \
+        > "$test_root/system.cfg"
+    "$UBNT_MD5SUM" "$test_root/system.cfg" | awk '{print $1}' > \
+        "$test_root/state/observed-system-config.md5"
+    printf '%s\n' "$1" > "$test_root/associated"
+}
+mkdir "$test_root/grace-profiles"
+export UBNT_PROFILE_DIR="$test_root/grace-profiles"
+export UBNT_UPTIME_FILE="$test_root/grace-uptime"
+export MOCK_CCQ=0 MOCK_FIXTURE_FIRST=
+rm -f "$test_root/state/transition_started" "$test_root/state/cooldown."* \
+    "$test_root/state/fruitless_scan"
+grace_config unreachable-net
+: > "$test_root/wifi.log"
+: > "$MOCK_IWLIST_COUNT_FILE"
+grace_uptime 1000
+"$manager" auto >/dev/null
+[ ! -s "$MOCK_IWLIST_COUNT_FILE" ]
+grace_uptime 1120
+"$manager" auto >/dev/null
+[ "$(cat "$MOCK_IWLIST_COUNT_FILE")" -eq 3 ]
+grace_uptime 1180
+"$manager" auto >/dev/null
+[ "$(cat "$MOCK_IWLIST_COUNT_FILE")" -eq 6 ]
+grace_uptime 1240
+"$manager" auto >/dev/null
+[ "$(cat "$MOCK_IWLIST_COUNT_FILE")" -eq 9 ]
+[ "$(logged 'age=0$')" -eq 1 ]
+
+# Unchanged fruitless scans log once, then again after the heartbeat interval.
+[ "$(logged 'starting multi-pass')" -eq 1 ]
+[ "$(logged 'no eligible saved profile')" -eq 1 ]
+grace_uptime 4720
+"$manager" auto >/dev/null
+[ "$(logged 'starting multi-pass')" -eq 2 ]
+[ "$(logged 'no eligible saved profile')" -eq 2 ]
+# A changed outcome is logged at once, and so is a candidate.
+export MOCK_FIXTURE_FIRST="$test_root/empty-first-scan" UBNT_SCAN_PASSES=1
+: > "$MOCK_IWLIST_COUNT_FILE"
+grace_uptime 4780
+"$manager" auto >/dev/null
+: > "$MOCK_IWLIST_COUNT_FILE"
+grace_uptime 4840
+"$manager" auto >/dev/null
+[ "$(logged 'contained no visible SSIDs')" -eq 1 ]
+export MOCK_FIXTURE_FIRST= UBNT_SCAN_PASSES=3
+grep -v '^wireless.1.ap=' "$profile" > "$test_root/grace-profiles/A Network With Spaces"
+export UBNT_ASSOCIATE_FALLBACK_SECONDS=0 UBNT_ASSOCIATE_FAST_SECONDS=0
+grace_uptime 4900
+"$manager" auto >/dev/null
+unset UBNT_ASSOCIATE_FALLBACK_SECONDS UBNT_ASSOCIATE_FAST_SECONDS
+[ "$(logged 'automatic candidate profile=A Network With Spaces')" -eq 1 ]
+rm "$test_root/grace-profiles/A Network With Spaces" "$test_root/state/cooldown."*
+
+# A returned link re-arms the window for the next loss.
+grace_config unreachable-net
+rm -f "$test_root/state/transition_started"
+: > "$test_root/wifi.log"
+grace_uptime 5000
+"$manager" auto >/dev/null
+grace_uptime 5120
+"$manager" auto >/dev/null
+[ "$(sed -n '1p' "$test_root/state/transition_started")" = expired ]
+export MOCK_CCQ=900
+grace_uptime 5180
+"$manager" auto >/dev/null
+export MOCK_CCQ=0
+grace_uptime 5240
+"$manager" auto >/dev/null
+[ "$(logged 'age=0$')" -eq 2 ]
+
+# So does a different configured SSID.
+grace_uptime 5360
+"$manager" auto >/dev/null
+[ "$(sed -n '1p' "$test_root/state/transition_started")" = expired ]
+grace_config other-unreachable-net
+grace_uptime 5420
+"$manager" auto >/dev/null
+[ "$(logged 'target=other-unreachable-net age=0$')" -eq 1 ]
+
+# An explicit connect after expiry owns a full window from its own start.
+grace_uptime 5540
+"$manager" auto >/dev/null
+[ "$(sed -n '1p' "$test_root/state/transition_started")" = expired ]
+printf '%s\n' '#!/bin/sh' \
+    "cp '$test_root/state/transition_started' '$test_root/during-connect'" \
+    "exec '$test_root/bin/softrestart' \"\$@\"" > "$test_root/bin/snapshot-softrestart"
+chmod +x "$test_root/bin/snapshot-softrestart"
+cp "$profile" "$test_root/grace-profiles/A Network With Spaces"
+export MOCK_CCQ=900
+grace_uptime 5600
+UBNT_SOFTRESTART="$test_root/bin/snapshot-softrestart" \
+    "$manager" connect 'A Network With Spaces' >/dev/null
+[ "$(cat "$test_root/during-connect")" = 5600 ]
+
 printf 'wifi-manager: ok\n'
