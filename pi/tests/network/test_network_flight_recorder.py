@@ -694,7 +694,7 @@ store.ingest(events)
         store.ingest(rows)
         store.prune(now=BASE + 60)
         data = report(path, start=BASE - 1, end=BASE + 60, now=BASE + 60)
-        self.assertEqual(data["counts"]["events"], 1000)
+        self.assertEqual(data["counts"]["events"], 990)  # 1% under the cap
         store.prune(now=BASE + 2 * 86400)
         self.assertEqual(report(path, start=BASE - 1, end=BASE + 60, now=BASE + 2 * 86400)["counts"],
                          {"events": 0, "incidents": 0})

@@ -39,7 +39,7 @@ class StorageConfig:
     runtime_root: Path
     fstype: str = "exfat"
     ram_max_bytes: int = 16 * 1024 * 1024
-    flash_max_bytes: int = 256 * 1024 * 1024
+    flash_max_bytes: int = 768 * 1024 * 1024
     flash_max_events: int = 150000
     retention_days: float = 30
 

@@ -76,6 +76,7 @@ class Store:
         ):
             raise ValueError("invalid retention limits (minimum database budget 4 MiB)")
         self.path = str(path)
+        self._event_count = None  # Unknown until _bound_storage counts.
         self.write_guard = write_guard
         self._guard()
         self.max_events, self.retention_days, self.max_bytes = (
@@ -251,6 +252,8 @@ class Store:
             )
             if row.rowcount:
                 count += 1
+                if self._event_count is not None:
+                    self._event_count += 1
                 partition = (
                     event["stream"],
                     event["session"],
@@ -424,11 +427,21 @@ class Store:
 
     def _bound_storage(self):
         self._guard()
-        count = self.db.execute("SELECT count(*) FROM events").fetchone()[0]
         pages = self.db.execute("PRAGMA page_count").fetchone()[0]
         free = self.db.execute("PRAGMA freelist_count").fetchone()[0]
-        excess = max(0, count - self.max_events)
-        if pages - free > self.page_limit * 0.72:
+        pressure = pages - free > self.page_limit * 0.72
+        # count(*) scans the whole table, too slow to repeat on every ingest.
+        # The running total says when an exact count is worth taking.
+        count = self._event_count
+        if count is None or count > self.max_events or pressure:
+            count = self.db.execute("SELECT count(*) FROM events").fetchone()[0]
+            self._event_count = count
+        excess = 0
+        if count > self.max_events:
+            # Trim 1% below the cap: each eviction rebuilds the oldest day's
+            # incidents, too costly to repeat on every ingest of a full store.
+            excess = count - self.max_events + self.max_events // 100
+        if pressure:
             excess = max(excess, max(250, count // 5))
         if excess:
             self._delete(
@@ -449,12 +462,15 @@ class Store:
             + where,
             args,
         ).fetchall()
-        self.db.execute("DELETE FROM events WHERE " + where, args)
+        deleted = self.db.execute("DELETE FROM events WHERE " + where, args).rowcount
+        if self._event_count is not None:
+            self._event_count -= deleted
         self._rebuild(partitions)
 
     def prune(self, now=None):
         self._guard()
         now = time.time() if now is None else now
+        self._event_count = None  # Hourly resync with any other writer.
         self._delete("time<?", (now - self.retention_days * 86400,))
         self.db.execute(
             "DELETE FROM incident_aliases WHERE incident_id NOT IN (SELECT id FROM incidents)"

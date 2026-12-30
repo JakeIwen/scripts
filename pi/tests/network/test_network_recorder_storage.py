@@ -616,6 +616,57 @@ class RecorderStorageTests(unittest.TestCase):
         self.assertEqual({i["duration_seconds"] for i in data["incidents"]}, {10})
         self.assertEqual(self.import_mirrors(), 0)
 
+    def test_storage_switch_reingests_the_antenna_log_into_the_new_store(self):
+        from pi.scripts.network_recorder import collector as collector_module
+        lines = ["uptime=10 connection failed marker=a"]
+        collector = collector_module.Collector(None, ubnt_target="fixture-antenna")
+
+        def poll():
+            collector.store = self.manager.store
+            snapshot = "\n".join(["antenna-boot", str(100 + len(lines))] + lines)
+            with mock.patch.object(collector_module.subprocess, "run",
+                                   return_value=SimpleNamespace(returncode=0, stdout=snapshot)), \
+                    mock.patch.object(collector_module, "parse_ubnt",
+                                      wraps=collector_module.parse_ubnt) as parse:
+                collector.antenna()
+            return parse.call_count
+
+        def append(marker):
+            lines.append(f"uptime={10 + len(lines)} connection failed marker={marker}")
+
+        def markers():
+            return sorted(e["message"][-1] for e in self.data()["events"])
+
+        self.guard.available = True
+        self.manager.open()
+        self.assertEqual(poll(), 1)
+        append("b")
+        self.assertEqual(poll(), 1)
+        self.guard.available = False
+        self.manager.tick()
+        append("c")
+        self.assertEqual(poll(), 3)
+        self.assertEqual(markers(), ["a", "b", "c"])
+        append("d")
+        self.assertEqual(poll(), 1)
+        self.to_flash()
+        self.assertEqual(markers(), ["a", "b", "c", "d"])
+        append("e")
+        self.assertEqual(poll(), 5)
+        self.assertEqual(markers(), ["a", "b", "c", "d", "e"])
+
+    def test_shipped_flash_budget_leaves_the_event_cap_binding(self):
+        from pi.scripts.network_recorder.store import Store
+        shipped = json.loads((PI_ROOT / "services/network-flight-recorder-storage.json").read_text())
+        self.assertEqual(shipped["flash_max_bytes"], self.config.flash_max_bytes)
+        # The shipped limits at 1/50 scale, with records near the live average size.
+        store = Store(self.root / "scaled.sqlite3", max_events=shipped["flash_max_events"] // 50,
+                      max_bytes=shipped["flash_max_bytes"] // 50)
+        self.addCleanup(store.close)
+        store.ingest([self.event(number, padding="x" * 150) for number in range(store.max_events)])
+        total = store.db.execute("SELECT count(*) FROM events").fetchone()[0]
+        self.assertEqual(total, store.max_events)
+
     def test_ram_database_and_sidecars_stay_within_explicit_budget(self):
         store = self.manager.open()
         store.ingest([self.event(number, failure=True, padding="x" * 1100) for number in range(1, 4001)])

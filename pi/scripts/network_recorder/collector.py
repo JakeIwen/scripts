@@ -212,6 +212,8 @@ class Collector:
         self.last_slow = 0
         self.last_prune = 0
         self.first_heartbeat = True
+        # Antenna lines (digest, occurrence) already in one store for one boot.
+        self.antenna_seen = (None, None, frozenset())
 
     def logs(self):
         # Read bounded spool in generation order. Future structured captures
@@ -368,6 +370,48 @@ class Collector:
         finally:
             db.close()
 
+    def _antenna_events(
+        self, lines, boot, uptime, anchor, received, uncertainty
+    ):
+        """Events for lines the active store lacks, and the snapshot's known keys."""
+        # The log's uptime + occurrence within equal-timestamp/text run survives
+        # snapshots/rotation; duplicate genuine records at different lines stay distinct.
+        occurrences = collections.Counter()
+        events = []
+        # Parsing and redaction dominate the CPU cost, and ingest would only
+        # discard known lines. Another store or boot has not seen any of them.
+        seen_store, seen_boot, seen = self.antenna_seen
+        if seen_store is not self.store or seen_boot != boot:
+            seen = frozenset()
+        current = set()  # Only this snapshot's keys, which bounds the memory.
+        for line in lines:
+            digest = hashlib.sha256(line.encode()).hexdigest()
+            occurrences[digest] += 1
+            key = (digest, occurrences[digest])
+            if key in seen:
+                current.add(key)
+                continue
+            event = parse_ubnt(
+                line,
+                boot_id=boot,
+                uptime=uptime,
+                received_at=anchor + uptime,
+                imported_at=received,
+                provenance=dict(
+                    boot_id=boot,
+                    line_digest=digest,
+                    occurrence=occurrences[digest],
+                    file="/var/log/ubnt-wifi.log",
+                ),
+                uncertainty=uncertainty,
+            )
+            if event:
+                # A line still ahead of the sampled uptime yields no event and
+                # must be read again, so only ingested lines are remembered.
+                events.append(event)
+                current.add(key)
+        return events, current
+
     def antenna(self):
         if not self.ubnt_target:
             self.store.coverage(
@@ -405,32 +449,17 @@ class Collector:
         prior = self.store.checkpoint("ubnt-snapshot", {})
         log_digest = hashlib.sha256("\n".join(lines[2:]).encode()).hexdigest()
         unchanged = prior.get("boot") == boot and prior.get("log_digest") == log_digest
-        # The log's uptime + occurrence within equal-timestamp/text run survives
-        # snapshots/rotation; duplicate genuine records at different lines stay distinct.
-        occurrences = collections.Counter()
-        events = []
         anchor = received - uptime
         if prior.get("boot") == boot and abs(anchor - prior["anchor"]) < 30:
             anchor = prior["anchor"]
-        for line in ([] if unchanged else lines[2:]):
-            digest = hashlib.sha256(line.encode()).hexdigest()
-            occurrences[digest] += 1
-            event = parse_ubnt(
-                line,
-                boot_id=boot,
-                uptime=uptime,
-                received_at=anchor + uptime,
-                imported_at=received,
-                provenance=dict(
-                    boot_id=boot,
-                    line_digest=digest,
-                    occurrence=occurrences[digest],
-                    file="/var/log/ubnt-wifi.log",
-                ),
-                uncertainty=max(5, received - started),
-            )
-            if event:
-                events.append(event)
+        events, current = self._antenna_events(
+            [] if unchanged else lines[2:],
+            boot,
+            uptime,
+            anchor,
+            received,
+            max(5, received - started),
+        )
         if not unchanged:
             self.store.ingest(
                 events,
@@ -440,6 +469,7 @@ class Collector:
                     )
                 },
             )
+            self.antenna_seen = (self.store, boot, current)
         self.store.coverage(
             "ubnt-manager",
             "ubnt",

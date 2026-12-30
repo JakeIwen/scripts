@@ -222,11 +222,16 @@ backlog import from evicting queued observations before they reach flash. A
 failed replay resumes bounded RAM collection; the `replaying` status flag and
 coverage explanation distinguish this deliberate import pause.
 
-Persistent defaults are 30 days, 150,000 observations and a 256 MiB
+Persistent limits are 30 days, 150,000 observations and a 768 MiB
 database/sidecar budget; the RAM database/sidecar budget is 16 MiB.
-The first applicable bound reached wins. SQLite page limits reserve headroom for WAL,
-small ingestion commits constrain WAL growth, and count/page pressure evicts
-old observations. Age pruning runs hourly. Retention can remove an incident's
+The first applicable bound reached wins. On flash that is the observation cap:
+at about 1.07 KB per observation and 11,000 observations a day (measured
+2026-12-30), flash keeps about two weeks, not 30 days, in a database of about
+160 MB. The byte budget is a ceiling well above that: eviction for space starts
+when used pages pass 72% of a third of the budget (about 184 MiB), which leaves
+room for larger records and the WAL. Passing the cap evicts the oldest
+observations down to 99% of it. SQLite page limits reserve headroom for WAL,
+small ingestion commits constrain WAL growth, and age pruning runs hourly. Retention can remove an incident's
 original onset; exports disclose this limitation. Eviction/limit metadata is
 included in structured reports. This retention does not change the original
 system-monitor or legacy syslog policies.
@@ -254,7 +259,10 @@ does not move or change the existing system monitor's database.
 The collector checks file ingestion every five seconds with a 512 KiB total read
 budget and 128 KiB per file, prioritizing the current JSON spool ahead of
 historical files. It polls antenna/system context and its own heartbeat once a
-minute; unchanged antenna snapshots are not reparsed. It tracks file generation and uncompressed byte offsets,
+minute; unchanged antenna snapshots are not reparsed, and a changed one parses
+only the lines not yet ingested into the active database since the recorder
+started (an observation evicted while still in the antenna log returns only
+after a restart or a storage switch). It tracks file generation and uncompressed byte offsets,
 checkpoints ingestion durably, retries partial lines, reads gzip archives, and
 deduplicates reimports of the same physical records. Identical text at distinct
 offsets remains distinct evidence. Unparseable/overlong records are not inferred
@@ -375,7 +383,7 @@ Run the focused recorder cases from the repository root (the dashboard's history
 adapter and Network History view are tested in the van-dashboard repo):
 
 ```bash
-.local/test-venv/bin/python -m unittest pi.tests.network.test_network_flight_recorder pi.tests.network.test_openwrt_network_spool
+.local/test-venv/bin/python -m unittest pi.tests.network.test_network_flight_recorder pi.tests.network.test_network_recorder_ingest_cost pi.tests.network.test_openwrt_network_spool
 ```
 
 Client-specific end-to-end reachability remains unobserved. WAN/lifiwan have no
