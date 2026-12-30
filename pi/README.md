@@ -50,7 +50,6 @@ normally live under `/home/pi/scripts/`.
 ## Networking
 
 - [OpenWrt remote logging](docs/networking/OPENWRT_LOGGING.md)
-- [Pi Ethernet profile](docs/networking/PI_ETHERNET.md)
 - [BBR to the offsite NAS](docs/networking/NAS_BBR_ROUTE.md)
 - [Network flight recorder](docs/networking/NETWORK_FLIGHT_RECORDER.md)
 - [Network recorder measurements](docs/networking/NETWORK_FLIGHT_RECORDER_VERIFICATION.md)
