@@ -773,6 +773,28 @@ def _ssh_args(target, identity=None):
     return args
 
 
+def _polling_ssh_args(target, identity=None):
+    """``_ssh_args`` for the dashboard's poll, which keeps one login per device.
+
+    systemd gives van-dashboard a private RUNTIME_DIRECTORY for the sockets.
+    Without one (a shell, the backup collectors) each call logs in as before.
+    Keepalives end a login whose device went away within 15 seconds, and the
+    next poll then opens a new one.
+    """
+    args = _ssh_args(target, identity)
+    runtime_directory = os.environ.get("RUNTIME_DIRECTORY")
+    if not runtime_directory:
+        return args
+    reuse = [
+        "ControlMaster=auto",
+        "ControlPersist=120",
+        f"ControlPath={runtime_directory}/cm-%C",
+        "ServerAliveInterval=5",
+        "ServerAliveCountMax=3",
+    ]
+    return args[:-1] + [part for option in reuse for part in ("-o", option)] + args[-1:]
+
+
 def _failure_detail(result):
     detail = (result.stderr or result.stdout or "command failed").strip()
     return detail[-300:] if detail else "command failed"
@@ -823,7 +845,7 @@ def collect_router(command):
 
     try:
         result = command(
-            _ssh_args(ROUTER_TARGET) + [MWAN_STATUS_COMMAND], timeout=8
+            _polling_ssh_args(ROUTER_TARGET) + [MWAN_STATUS_COMMAND], timeout=8
         )
     except subprocess.TimeoutExpired as exc:
         # A stalled radio query must not discard mwan evidence already printed.
@@ -870,7 +892,7 @@ def collect_status(command=run_command, wall_clock=time.time):
     if ubnt["reachable"]:
         try:
             result, radio = collect_ubnt_association(
-                command, _ssh_args(UBNT_TARGET, UBNT_IDENTITY), UBNT_STATUS_COMMAND
+                command, _polling_ssh_args(UBNT_TARGET, UBNT_IDENTITY), UBNT_STATUS_COMMAND
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             ubnt["error"] = f"UBNT status failed: {exc}"
