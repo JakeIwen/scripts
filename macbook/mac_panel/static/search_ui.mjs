@@ -3,7 +3,7 @@ import {node} from './panel_dom.mjs';
 import {sections, state} from './panel_sections.mjs';
 import {buildIndex, search} from './search.mjs';
 import {GROUPS, groupOf} from './section_copy.mjs';
-import {goTo} from './shell.mjs';
+import {closeDrawer, goTo} from './shell.mjs';
 
 const KIND_LABEL = {section: 'Section', group: 'Group', action: 'Action', item: '', setting: 'Setting'};
 
@@ -14,23 +14,22 @@ function liveIndex() {
   return buildIndex({sections: entries, groups: GROUPS, payloadOf: id => state[id]?.payload});
 }
 
-function resultRow(item, index) {
-  const row = node('div', null, 'search-result');
+// One listbox entry per thing Enter or a click can do. An action is its own option, never a button nested in its
+// result's option: the input keeps focus, so only options are reachable with Up and Down.
+const choicesOf = items => items.flatMap(item => [{item}, ...(item.actions ?? []).map(action => ({item, action}))]);
+
+function optionRow({item, action}, index) {
+  const row = node('div', null, action ? 'search-result search-action' : 'search-result');
   row.id = `search-result-${index}`;
   row.setAttribute('role', 'option');
+  row.setAttribute('aria-selected', 'false');
   row.dataset.index = index;
   const text = node('div', null, 'search-text');
-  text.append(node('span', item.title, 'search-title'));
-  if (item.subtitle) text.append(node('span', item.subtitle, 'search-subtitle'));
+  text.append(node('span', action ? `${action.label}: ${item.title}` : item.title, 'search-title'));
+  if (item.subtitle && !action) text.append(node('span', item.subtitle, 'search-subtitle'));
   row.append(text);
-  const kind = KIND_LABEL[item.kind];
+  const kind = !action && KIND_LABEL[item.kind];
   if (kind) row.append(node('span', kind, 'tag'));
-  (item.actions ?? []).forEach((act, number) => {
-    const run = node('button', act.label, 'secondary');
-    run.type = 'button';
-    run.dataset.action = number;
-    row.append(run);
-  });
   return row;
 }
 
@@ -49,7 +48,10 @@ export function setupSearch() {
   }
   function highlight(index) {
     active = index;
-    rows().forEach((row, at) => row.classList.toggle('active', at === index));
+    rows().forEach((row, at) => {
+      row.classList.toggle('active', at === index);
+      row.setAttribute('aria-selected', String(at === index));
+    });
     if (index >= 0) {
       input.setAttribute('aria-activedescendant', `search-result-${index}`);
       rows()[index].scrollIntoView({block: 'nearest'});
@@ -57,15 +59,17 @@ export function setupSearch() {
       input.removeAttribute('aria-activedescendant');
     }
   }
-  function open(item) {
+  // An action only stages the real control (opens its section, arms it); the reader still presses it there.
+  function choose({item, action}) {
     close();
     input.value = '';
     input.blur();
-    goTo(item.section, item.anchor);
+    if (action) action.run();
+    else goTo(item.section, item.anchor);
   }
   function render() {
-    shown = search(liveIndex(), input.value);
-    list.replaceChildren(...shown.map(resultRow));
+    shown = choicesOf(search(liveIndex(), input.value));
+    list.replaceChildren(...shown.map(optionRow));
     if (!shown.length && input.value.trim()) list.append(node('div', 'No matches', 'search-empty'));
     list.hidden = !input.value.trim();
     input.setAttribute('aria-expanded', String(!list.hidden));
@@ -80,7 +84,7 @@ export function setupSearch() {
       if (shown.length) highlight((active + (event.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length);
     } else if (event.key === 'Enter' && shown[active]) {
       event.preventDefault();
-      open(shown[active]);
+      choose(shown[active]);
     } else if (event.key === 'Escape') {
       if (input.value) input.value = '';
       close();
@@ -91,21 +95,13 @@ export function setupSearch() {
   list.addEventListener('mousedown', event => event.preventDefault());
   list.addEventListener('click', event => {
     const row = event.target.closest('.search-result');
-    if (!row) return;
-    const item = shown[Number(row.dataset.index)];
-    const run = event.target.closest('button[data-action]');
-    if (run) {
-      close();
-      input.value = '';
-      item.actions[Number(run.dataset.action)].run();
-    } else {
-      open(item);
-    }
+    if (row) choose(shown[Number(row.dataset.index)]);
   });
   input.addEventListener('blur', close);
   document.addEventListener('keydown', event => {
     if (event.key.toLowerCase() !== 'k' || !(event.metaKey || event.ctrlKey)) return;
     event.preventDefault();
+    closeDrawer(); // the search box is inert behind an open drawer
     input.focus();
     input.select();
   });

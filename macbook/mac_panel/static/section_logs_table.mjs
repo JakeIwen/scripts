@@ -21,8 +21,9 @@ export function pathCell(entry) {
   const cell = anchor(node('span'), logAnchor(entry.path));
   const name = node('code', basename(entry.path), 'copyable log-name');
   name.title = entry.path;
-  cell.append(name);
-  if (entry.note) cell.append(' ', info(entry.note));
+  // The name is cut to keep one line, and its tooltip is out of reach of touch and keyboard.
+  const about = [entry.path, entry.note].filter(Boolean).join('\n');
+  cell.append(name, ' ', info(about, {label: COPY.pathInfoLabel(basename(entry.path), Boolean(entry.note))}));
   return cell;
 }
 
