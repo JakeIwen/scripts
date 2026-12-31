@@ -217,6 +217,27 @@ class TypedFieldTests(unittest.TestCase):
         self.assertEqual(result['credits'], value['credits'])
 
 
+class ModelsTests(unittest.TestCase):
+    @staticmethod
+    def with_tier(**sol):
+        tier = dict(current='gpt-6.2-sol', agent='gpt-6.2-sol', agent_state='match', candidate=None)
+        return announced() | {'models': dict(line='sol 6.2', tiers={'sol': tier | sol}, error=None)}
+
+    def test_only_the_row_fields_pass_through(self):
+        self.assertEqual(decode(self.with_tier())['models'], dict(line='sol 6.2', candidates=[], mismatched=[]))
+        self.assertEqual(decode(self.with_tier(candidate='gpt-7-sol', agent_state='differs'))['models'],
+                         dict(line='sol 6.2', candidates=['gpt-7-sol'], mismatched=['sol']))
+
+    def test_a_failed_check_keeps_its_line(self):
+        value = announced() | {'models': dict(line='unknown (no file)', tiers=None, discovery=None, error='no file')}
+        self.assertEqual(decode(value)['models'], dict(line='unknown (no file)', candidates=[], mismatched=[]))
+
+    def test_an_absent_or_unusable_block_is_left_out(self):
+        for extra in ({}, {'models': None}, {'models': []}, {'models': {'tiers': {}}}):
+            with self.subTest(extra=extra):
+                self.assertNotIn('models', decode(announced() | extra))
+
+
 class ModeTests(unittest.TestCase):
     REPORT = 'mode: gpt-conserve (manual; expires Thu Nov 12 00:46)'
 

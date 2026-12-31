@@ -26,6 +26,7 @@ const ROUTE_LABELS = {workers: 'Workers', builders: 'Builders', review: 'Review'
 // A window with no percentage is one the adapter knows only as used up or nearly so.
 const usedUp = window => window.left === null;
 const isLow = window => usedUp(window) || window.left < LOW_PERCENT;
+const MODELS_NOTE = 'models: ';
 const lineLeft = (data, spec) => (spec.position ? data[spec.position]?.line_left : undefined);
 
 // One entry per allowance window; `key` is the facts field and, with `_left`, the history series.
@@ -102,6 +103,12 @@ function withInfo(content, help) {
   return result;
 }
 
+function modelsRow(models) {
+  if (!models) return undefined;
+  const noticed = models.candidates.length || models.mismatched.length;
+  return node('span', models.line, noticed ? 'warning' : null);
+}
+
 function routingCard(data) {
   const body = node('div');
   const availability = node('span', null, 'actions');
@@ -112,6 +119,7 @@ function routingCard(data) {
   body.append(kv([
     ['Lean', data.lean ? tag(data.lean) : undefined],
     ...route,
+    [COPY.modelsLabel, modelsRow(data.models)],
     ['Availability', withInfo(availability, 'out or constrained means that provider gets no new workers until its window resets.')],
     ['Mode source', data.mode_source],
     ['Expires', data.expires_at],
@@ -121,7 +129,9 @@ function routingCard(data) {
   mode.dataset.anchor = MODE_ANCHOR;
   mode.append(titled(MODE_COPY.title, MODE_COPY.info), modeBlock(data, SECTION));
   body.append(mode);
-  const notes = [...(data.lines ?? []), ...(data.reasons ?? [])];
+  // The Models row carries that note's whole text; without the row the note stays.
+  const lines = (data.lines ?? []).filter(line => !(data.models && line.startsWith(MODELS_NOTE)));
+  const notes = [...lines, ...(data.reasons ?? [])];
   if (notes.length) {
     const list = node('ul', null, 'findings');
     notes.forEach(text => list.append(node('li', text)));
@@ -285,6 +295,9 @@ export function attentionItems(data) {
       items.push({level: Level.WARN, text: `${spec.label}: ${amount}`, anchor: 'budgets'});
     }
   });
+  if (data.models?.candidates.length) {
+    items.push({level: Level.WARN, text: COPY.newModel(data.models.candidates), anchor: 'routing'});
+  }
   if (data.age_minutes > COPY.staleMinutes) {
     items.push({level: Level.WARN, text: `Usage snapshot is ${Math.round(data.age_minutes / MINUTES_PER_HOUR)} h old`, anchor: 'routing'});
   }

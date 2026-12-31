@@ -148,6 +148,21 @@ def decode_credits(value, result):
         result['credits']['days_left'] = field(credits, 'days_left', float)
 
 
+def decode_models(value, result):
+    """The model check's summary, plus what makes the row worth noticing. Optional: without a
+    summary line the tool's own `models:` note in `lines` still shows."""
+    models = value.get('models')
+    if not isinstance(models, dict) or not isinstance(models.get('line'), str):
+        return
+    tiers = models.get('tiers') if isinstance(models.get('tiers'), dict) else {}
+    tiers = {name: item for name, item in tiers.items() if isinstance(item, dict)}
+    result['models'] = {
+        'line': models['line'],
+        'candidates': [item['candidate'] for item in tiers.values() if isinstance(item.get('candidate'), str)],
+        'mismatched': [name for name, item in tiers.items() if item.get('agent_state', 'match') != 'match'],
+    }
+
+
 def decode_usage(value) -> UsagePayload:
     object_fields(value, ('availability',), status=502)
     stamp = 'fetched_at' if 'fetched_at' in value else 'generated_at'
@@ -165,6 +180,7 @@ def decode_usage(value) -> UsagePayload:
                         else None if name in value else fallback_window(name, value))
     decode_credits(value, result)
     decode_routing(value, result)
+    decode_models(value, result)
     return result
 
 
