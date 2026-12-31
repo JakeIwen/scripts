@@ -59,7 +59,7 @@ requests to it.
 
 | Group, section (hash) | Reads and commands |
 | --- | --- |
-| Overview (`#overview`) | Reads light mode from `/api/light-mode` and other sections from the state registry. Quick controls: Light mode, Low Data Mode, network verdict, llm-restore. |
+| Overview (`#overview`) | Reads light mode from `/api/light-mode` only while Overview is shown (on opening, on returning to the tab, on Refresh, after its switch, and every 15 s), and redraws other sections from the state registry without fetching. Quick controls: Light mode, Low Data Mode, network verdict, llm-restore. |
 | Jobs & services, Services (`#services`) | `/bin/launchctl list` plus user `com.jacobr.*` plists; installed system daemons use `launchctl print system/<label>`. A job that `launchctl print-disabled` lists as disabled shows grey "disabled". The inventory carries each log's path, stream and modification time. `GET /api/services/logs/<label>` returns bounded, redacted tails on demand. Confirmed `POST /api/services {action: restart / start / stop, label, confirmed: true}` for user agents: restart is `launchctl kickstart -k`; stop disables then boots out, so KeepAlive cannot undo it; start enables then bootstraps or kicks. Stop and start are refused for `com.jacobr.mac-panel` itself; the header's restart stays. Daemons: restart only, through `sudo -n /bin/launchctl kickstart -k system/<label>`, offered when the sudoers rule below is present. |
 | Jobs & services, Deferred jobs (`#deferred`) | `/bin/zsh macbook/scripts/deferred.zsh list --json`; `cancel`, `retry`, `reschedule`, `run-now`, `add` and `add-agent` stay owned by that CLI. See [Deferred jobs](#deferred-jobs). |
 | Jobs & services, Crontab (`#crontab`) | `/usr/bin/python3 -B macbook/scripts/crontab_sync.py status --json` reads the tracked and live crontabs. Pause, resume, install and run-now use the same CLI with the displayed revision. Each job carries its next runs for the schedule chart. Log modification times are hints, not proof a job succeeded. |
@@ -285,11 +285,13 @@ their section. ntfy configuration remains owner-managed rather than panel-editab
 
 ### Refresh behaviour
 
-Services, Deferred jobs, Automations, Metered and Resources poll every 15 seconds. Every
+Services, Deferred jobs, Automations, Metered and Resources poll every 15 seconds.
+While the tab is hidden nothing is polled or re-stamped, and returning runs one
+catch-up; task receipts keep polling. Every
 section has its own Refresh button and "updated N s ago" line; "Refresh all" refreshes
 the rest. A poll (and "Refresh all") skips a section while it has unsaved edits, an
 open editor, an armed confirmation or a focused field, and says so in that line.
-Nothing a reader typed is replaced by a render. Every 15 seconds the page also reads
+Nothing a reader typed is replaced by a render. Every 15 seconds while visible the page also reads
 `/healthz`: it reports an unreachable panel in the header, renews the token and
 refreshes after a panel restart, and offers a restart when the Python on disk is newer
 than the running process. Action results show in the section's notice with a
@@ -345,7 +347,8 @@ option below it (Up/Down, then Enter, or a click), which navigates to the row, f
 its button and idempotently arms it when confirmation is required. Search
 never clicks an action control or runs the action; only the reader's confirming click
 can do that. Every section loads at startup, and the polled ones refresh whether or not
-their tab is open, so the dots stay current. A section without auto-refresh reloads
+their tab is open, so the dots stay current; history charts are fetched and drawn only
+for the section on screen. A section without auto-refresh reloads
 when it opens more than 15 seconds after its last load. The open section and theme
 (system, light, dark) are kept in the browser's `localStorage` only.
 
@@ -375,7 +378,8 @@ the same token guard as `/api/`. Each response is thinned to a target budget of 
 samples shared across its series, and each series keeps at least its two endpoints, so
 the budget can be exceeded by that minimum. `spacing` reports the median retained
 spacing for thinned series only; raw sparse series do not redefine gaps as cadence.
-Service strips allow the greater of five minutes or three times that spacing before
+Service and Metered strips and the Low Data Mode line allow the greater of five
+minutes or three times that spacing before
 showing a gap. Cron history stores only its job id, schedule and executable basename,
 never command arguments.
 
@@ -406,13 +410,15 @@ queuing (a stale request returns 409), and the CLI checks it again at execution 
 at `/` and any `[a-z][a-z0-9_]*.mjs|.css` file that exists there.
 
 - `app.mjs` (`MODULES` table): the section registry (id, renderer, auto-refresh,
-  optional `searchItems`, `attentionItems`, `cardExtra`), polling, panel health and the
-  Overview refresh.
+  optional `searchItems`, `attentionItems`, `cardExtra`), and the wiring of polling, panel health and Overview redraws.
+- `polling.mjs`: the timers, the hidden-tab pause, and which sections a tick or full
+  refresh loads. `shown_section.mjs`: holds a chart draw until its section is opened.
 - `shell.mjs`: header, grouped sidebar (a drawer below 900 px), section frames, hash
   routing (`goTo(id, anchor)`, `revealAnchor`), theme. `section_copy.mjs`: groups,
   titles, each section's info paragraph and copy. `search.mjs` (pure, Node-tested):
   index and scoring. `search_ui.mjs`: the header popover and Cmd-K.
-- `panel_sections.mjs`: `refresh` (GET, keeps disclosure and focus state), `action`
+- `panel_sections.mjs`: `refresh` (GET, keeps disclosure and focus state), `redraw`
+  (re-render from the held payload, no fetch), `action`
   (POST, notice, then refresh), the dirty check polls obey, and the state registry
   `state[section] = {payload, summary, level, updatedAt, error}` that nav dots, Overview
   and search read (`onState` subscribes).
