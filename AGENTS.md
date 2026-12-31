@@ -393,6 +393,7 @@ compare it with this checkout. Deployed files may differ from the repository.
   reads and acts on that state, never the job's own files, for `list --json`
   (through `macbook/scripts/deferred_list_json.py`), `cancel`, `retry`, `run-now`
   and `reschedule`; the job record's `kind`/`host` says what a job is.
+  `deferred.zsh` alone declares the agent model and effort choices; Mac Panel takes them from `list --json`.
   `deferred_pi_state.py` is the one strict reader of the state files (`snapshot`, `RemoteState`, `FailureKind`, the
   `TOKEN`/`RUN_ID` patterns and the exit-status constants), and
   `deferred_pi_remote.py` holds the time-budgeted Pi calls. Usage, run states, the

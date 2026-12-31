@@ -194,8 +194,9 @@ hourly checker inherit its LaunchAgent's priority, `ProcessType` `Standard`: at
 timing tests failed. A Mac Panel `run-now` runs at the panel's priority, also
 `Standard`, and vanpi jobs run on the Pi.
 `list` shows the human-readable
-queue, while `list --json` supplies Mac Panel's machine-readable checker and job
-state. Commands that take `JOB` accept either its exact name or directory id.
+queue, while `list --json` supplies Mac Panel's machine-readable checker and job state,
+plus `agent_choices`: what `add-agent` accepts (`models` and `default_model`, each
+keyed `mac` and `vanpi`, `efforts` and `default_effort`). Commands that take `JOB` accept either its exact name or directory id.
 
 Use `cancel JOB` to remove a job, `retry JOB` to reset a failed job for the next
 hourly check, and `reschedule JOB DUE` to change its due time (including to a
@@ -240,14 +241,16 @@ preamble (headless, at most 4 short lines starting `OK` or `NEEDS LOOK`, no ntfy
 of its own). The ntfy adds `Open it: cd <cwd> && claude --resume <session_id>`.
 A nonzero claude exit or `is_error` is an ordinary failure (the usual warning, no
 result ntfy); a finished session that could not be reported is not rerun on retry.
+`--model` is `haiku`, `sonnet`, `opus`, `fable` or a full ID starting `claude-`
+(lower-case letters, digits, dots, hyphens), either optionally ending `[1m]`, at most
+64 characters; adding a job checks the form of the name, not that the model exists.
 
 On the Raspberry Pi (`--host vanpi`, implied by a `vanpi:/ABSOLUTE/PATH` prompt,
 which names a file on the Pi, read at launch and never copied from this Mac) the
 job copies in `scripts/deferred_pi_run.py` as `run`, with
 `scripts/deferred_pi_state.py` and `scripts/deferred_pi_remote.py` beside it, and
 starts the run through `~/.claude/skills/pi-agent/pi_agent.py`, whose own headless
-preamble replaces the Mac one. Defaults: model `sol` (`--model` is a pi-agent tier:
-`astra`, `sol` or `luna`), effort `medium`, `--cwd` `~` (the Pi's home, stored as
+preamble replaces the Mac one. Defaults: model `sol` (`--model` is a pi-agent tier: `astra`, `sol`, `terra` or `luna`), effort `medium`, `--cwd` `~` (the Pi's home, stored as
 typed), `--run-timeout` 120 minutes (the longest a run may last before the job stops it)
 and one attempt: a vanpi job starts at most one Pi run by itself, so `--attempts`
 other than 1 is refused. Another run starts only when a person runs `retry` or

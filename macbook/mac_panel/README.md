@@ -71,7 +71,7 @@ requests to it.
 | Mac, BTT guard (`#guard`) | `/usr/bin/python3 -B macbook/bettertouchtool/btt.py guard`: `checkpoint --list`, `audit` (fresh and read-only on every load), `service status`, `acceptance` (shown as Auto-accept; drift pending acceptance is yellow), `inspect`. Inspect and audit are unconfirmed. The known-good checkpoint (`checkpoint --accept-current`, adding `--replace` only after a fresh active-checkpoint check) is armed and sends `confirmed: true`. Repair is Terminal-only. |
 | Mac, ntfy alerts (`#ntfy`) | Reads only routing metadata from `~/.claude/settings.json` hooks and `~/.codex/config.toml` notify; destinations are never read or shown. The one action is a confirmed test through `guard notify-test --send`. |
 | Mac, Logs (`#logs`) | `/usr/bin/python3 -B macbook/scripts/log_rotate.py inventory --json` (with `PYTHONPATH=shared/python` through `cli_runner`; no `-I`, which would hide the script's package) lists the logs the Mac's jobs write. The section adds the `com.jacobr.log-rotate` agent's launchd state. See [Logs](#logs). |
-| LLM (section id and hash `usage`) | `/usr/bin/python3 -I -B /Users/jacobr/config/mac/usage-budget/usage_budget.py facts --json`, a read-only subcommand that reads the cached snapshot only. Gauges for the Claude, Fable and Codex windows and credits, the routing lean, workers, review and availability, and two line charts (allowance left, credits left) from the history store. No account identity is exposed. The usage-budget settings card (fields, Save, Reset, revision conflicts) loads from `/api/settings` on each refresh through the section's `load()`; polling pauses while it has unsaved edits. The usage payload and the llm-restore cards load independently, so a failure in one leaves the other working, and a restore action refreshes only the restore cards, never a half-edited settings form. |
+| LLM (section id and hash `usage`) | `/usr/bin/python3 -I -B /Users/jacobr/config/mac/usage-budget/usage_budget.py facts --json`, a read-only subcommand that reads the cached snapshot only. Gauges for the Claude, Fable and Codex windows and credits (a Codex week spent into credits is said to be used up, with no percentage), the routing lean, builders, review, parents, models (marked when a newer model or an agent mismatch is found) and availability, and two line charts (allowance left, credits left) from the history store. No account identity is exposed. The usage-budget settings card (fields, Save, Reset, revision conflicts) loads from `/api/settings` on each refresh through the section's `load()`; polling pauses while it has unsaved edits. The usage payload and the llm-restore cards load independently, so a failure in one leaves the other working, and a restore action refreshes only the restore cards, never a half-edited settings form. |
 | Settings (`#settings`) | `shared/python/tool_settings.py` loads declarations from `shared/settings/` (plus `~/.config/jacobr/declarations/`) and revision-checked values from `~/.config/jacobr/`. Save checks the revision; a conflict offers Reload. Reset is armed and sends `action: "reset"` with `confirmed: true`. A declaration that cannot be loaded becomes an error card on that tool alone. The usage-budget tool's card is not shown here: a pointer card links to the LLM section, and its fields are searched there (`USAGE_SETTINGS_TOOL` in `section_copy.mjs`). |
 
 A new automation joins the panel by adding its declaration under `shared/automations/`
@@ -88,7 +88,7 @@ exposes.
   to a private temporary file for `deferred.zsh add` and deletes it.
 - The Add agent job form (`add-agent` action) takes a name, due time, description,
   where it runs (this Mac or vanpi), the prompt as pasted text or, for vanpi, an
-  absolute path on the Pi, and optional model, effort, working folder, Ready
+  absolute path on the Pi, and optional model and effort (both offered from the listing's `agent_choices`; on the Mac an alias or "Full model ID…"; without the choices the form says it cannot add agent jobs), working folder, Ready
   condition, attempts, timeout and (vanpi) run timeout. The adapter validates every
   field first, then writes pasted text to a private temporary file for
   `deferred.zsh add-agent --host ...` and deletes it.
@@ -328,7 +328,9 @@ inline editor whose Apply is enabled only once the time differs.
 Navigation: the sidebar groups Overview; Jobs & services (Services, Deferred jobs,
 Crontab, Automations); Network (Metered); Mac (Resources, Amphetamine, BTT guard, ntfy
 alerts, Logs); LLM (id `usage`, which also shows the llm-restore cards under its
-budgets); Settings. Below 900 px it is a drawer opened by Menu. A nav entry's state dot
+budgets); Settings. Below 900 px it is a drawer opened by Menu: while it is
+open the page behind is inert and Tab stays inside it, choosing a section focuses its
+heading, and Escape or the backdrop returns focus to Menu. A nav entry's state dot
 (green fine, yellow needs attention, red failing, grey idle, hollow unknown) and
 one-line summary (hover tooltip) show its state; a group heading shows the worst of its
 members. The arrow keys, Home and End move between entries. The shell opens the section
@@ -338,8 +340,9 @@ hosted section (`llm-restore`) has no nav entry: one table in `shell.mjs` maps i
 to the section that shows it, and its problems show on that section's dot. Cmd-K
 (Ctrl-K) focuses the header search over sections, settings fields, services, cron and
 deferred jobs, metered SSIDs and consumers, and actions such as "restart mac-panel". A
-result scrolls to and highlights its row. An action result navigates to the row,
-focuses its button and idempotently arms it when confirmation is required. Search
+result scrolls to and highlights its row. Each of its actions is its own
+option below it (Up/Down, then Enter, or a click), which navigates to the row, focuses
+its button and idempotently arms it when confirmation is required. Search
 never clicks an action control or runs the action; only the reader's confirming click
 can do that. Every section loads at startup, and the polled ones refresh whether or not
 their tab is open, so the dots stay current. A section without auto-refresh reloads
@@ -356,7 +359,7 @@ stretched across the window. State and schedule strips share one time axis.
 ### History store
 
 `sampler.py` runs a daemon thread that reads the existing adapters and appends samples
-to `~/.local/state/mac-panel/history.sqlite` (directory 700, file 600, WAL). Cadences:
+to `~/.local/state/mac-panel/history.sqlite` (directory 700, file 600, WAL; each series name is stored once in `series`, samples in `points`, clustered by series and time). Cadences:
 
 - every 60 s: services, metered, llm-restore and resources (system, per-kind CPU and
   memory, and the health level);
@@ -364,7 +367,7 @@ to `~/.local/state/mac-panel/history.sqlite` (directory 700, file 600, WAL). Cad
 - every 900 s: usage, and log totals (live plus archived bytes).
 
 Samples are pruned after 30 days. History records only while the panel runs, so gaps
-are expected. `MAC_PANEL_STATE_DIR` relocates the store.
+are expected. `MAC_PANEL_STATE_DIR` relocates the store; without it, a non-default `MAC_PANEL_PORT` keeps history in `tmp/mac-panel/port-<port>/`.
 
 `GET /api/history?section=&since=&until=[&key=]` returns
 `{series: {key: [{ts, level, value, text}]}, spacing: {key: seconds}}`. It sits behind
@@ -459,10 +462,12 @@ at `/` and any `[a-z][a-z0-9_]*.mjs|.css` file that exists there.
   columns) and `resources_format.mjs` (bytes, percent, durations; pure).
 - `section_<name>.mjs`: one renderer per section returning `{node, summary, level}`.
 
-Run a second instance from a worktree with `MAC_PANEL_PORT=8770` (and, to keep its
-history out of `~/.local/state/mac-panel/`, `MAC_PANEL_STATE_DIR=<scratch dir>`):
-`~/.local/share/mac-panel/venv/bin/python macbook/mac_panel/server.py`. It uses that
-worktree's own `tmp/mac-panel/`, and the Host allowlist follows the port. The installed
+Run a second instance with `MAC_PANEL_PORT=8770`:
+`~/.local/share/mac-panel/venv/bin/python macbook/mac_panel/server.py`. Its ownership
+record, scratch files and history live in that checkout's `tmp/mac-panel/port-8770/`;
+`MAC_PANEL_STATE_DIR=<dir>` puts the history elsewhere. The Host allowlist follows the
+port. From a worktree the BTT guard section returns 502, because the guard refuses to
+control another checkout's service. The installed
 LaunchAgent never sets either variable. The instance runs the real tool CLIs, so use it
 to look, not to click actions.
 
