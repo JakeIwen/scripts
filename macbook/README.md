@@ -1,10 +1,7 @@
 # MacBook tooling
 
-**Mac Panel:** <http://127.0.0.1:8769/> (`macpanel` in a shell, or the BTT
-menu-bar item) shows and configures the background tools below: tool settings,
-deferred jobs, LaunchAgents, the user crontab, the llm-restore snapshot, BTT
-Guard and ntfy alerts. Code, install and service commands:
-[`mac_panel/README.md`](mac_panel/README.md).
+**Mac Panel:** <http://127.0.0.1:8769/>. See the
+[Mac Panel guide](mac_panel/README.md) for controls, installation and maintenance.
 
 This directory contains code executed locally on Jacob's MacBook:
 
