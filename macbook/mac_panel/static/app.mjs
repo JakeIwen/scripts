@@ -21,6 +21,7 @@ import * as settings from './section_settings.mjs';
 import * as usage from './section_usage.mjs';
 import {setupSearch} from './search_ui.mjs';
 import {buildShell, hostedIn, setConnection} from './shell.mjs';
+import {drawParked} from './shown_section.mjs';
 
 // `auto` sections poll every 15 s. `endpoint: null` means the section renders from the state registry.
 // Optional module exports load, searchItems, attentionItems and cardExtra join search and Overview when present.
@@ -53,6 +54,7 @@ function refreshAll() {
 // Sections without auto-refresh reload when opened after a poll interval, so an old view is never shown as current.
 function onOpen(id) {
   [id, ...hostedIn(id)].forEach(shown => {
+    drawParked(shown);
     const entry = sections().find(item => item.id === shown);
     if (shown === 'overview' || (!entry.auto && loadedAge(shown) > POLL_MS)) refreshIfIdle(entry.id);
   });

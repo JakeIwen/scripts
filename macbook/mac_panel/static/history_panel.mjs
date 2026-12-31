@@ -3,6 +3,7 @@
 import {api} from './panel_api.mjs';
 import {RANGES, rangeToggle, rangeWindow} from './charts.mjs';
 import {emptyState, loadError, node} from './panel_dom.mjs';
+import {whenShown} from './shown_section.mjs';
 
 const FRESH_MS = 60000;
 const DEFAULT_RANGE = '24h';
@@ -29,7 +30,7 @@ function load(section, range) {
 }
 
 /**
- * id remembers the chosen range between renders; draw(series, {from, to}, spacing) returns an array of nodes,
+ * id names the section on the page (nothing is fetched while it is hidden) and remembers the chosen range between renders; draw(series, {from, to}, spacing) returns an array of nodes,
  * empty when the range holds nothing to draw.
  */
 export function historyPanel({id, section, draw, emptyText}) {
@@ -56,6 +57,6 @@ export function historyPanel({id, section, draw, emptyText}) {
     chosen.set(id, next);
     show();
   }}), body);
-  show();
+  whenShown(id, show);
   return root;
 }
