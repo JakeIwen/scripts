@@ -8,6 +8,7 @@ from statistics import median
 import time
 
 from panel_contracts import HistoryPayload
+from panel_paths import HISTORY_DIR
 
 RETENTION_DAYS = 30
 MAX_SAMPLES = 5000
@@ -15,8 +16,7 @@ MAX_SAMPLES = 5000
 
 class HistoryStore:
     def __init__(self, directory=None):
-        self.directory = Path(directory or os.environ.get(
-            'MAC_PANEL_STATE_DIR', Path.home() / '.local/state/mac-panel'))
+        self.directory = Path(directory or os.environ.get('MAC_PANEL_STATE_DIR', HISTORY_DIR))
         self.path = self.directory / 'history.sqlite'
 
     @contextmanager

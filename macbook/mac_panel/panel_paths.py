@@ -5,8 +5,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
 DIRECTORY = ROOT / 'macbook/mac_panel'
-DATA = ROOT / 'tmp/mac-panel'
-RECORD = DATA / 'ownership.json'
 LABEL = 'com.jacobr.mac-panel'
 DEFAULT_PORT = 8769
 
@@ -17,8 +15,22 @@ def port_from_env(environ):
     return int(value) if value.isascii() and value.isdecimal() and 0 < int(value) < 65536 else DEFAULT_PORT
 
 
+def data_dir(port):
+    """Runtime files (ownership record, scratch): another port must not overwrite the installed panel's."""
+    installed = ROOT / 'tmp/mac-panel'
+    return installed if port == DEFAULT_PORT else installed / f'port-{port}'
+
+
+def history_dir(port):
+    """Default history folder, unless MAC_PANEL_STATE_DIR names one; a dev instance keeps its own."""
+    return HOME / '.local/state/mac-panel' if port == DEFAULT_PORT else data_dir(port)
+
+
 # The LaunchAgent plist never sets the override, so the installed panel always serves DEFAULT_PORT.
 PORT = port_from_env(os.environ)
+DATA = data_dir(PORT)
+RECORD = DATA / 'ownership.json'
+HISTORY_DIR = history_dir(PORT)
 HOST = f'127.0.0.1:{PORT}'
 URL = f'http://{HOST}'
 CHILD_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
