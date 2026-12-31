@@ -32,12 +32,16 @@ DATA = data_dir(PORT)
 RECORD = DATA / 'ownership.json'
 HISTORY_DIR = history_dir(PORT)
 HOST = f'127.0.0.1:{PORT}'
-URL = f'http://{HOST}'
+# The controller manages the installed panel only, so it uses these and never the names that follow the override.
+INSTALLED_DATA = data_dir(DEFAULT_PORT)
+INSTALLED_RECORD = INSTALLED_DATA / 'ownership.json'
+INSTALLED_HOST = f'127.0.0.1:{DEFAULT_PORT}'
+INSTALLED_URL = f'http://{INSTALLED_HOST}'
 CHILD_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 PYTHON = HOME / '.local/share/mac-panel/venv/bin/python'
 PLIST = HOME / 'Library/LaunchAgents' / f'{LABEL}.plist'
-PREPARED = DATA / f'{LABEL}.plist'
-LOG = DATA / 'panel.log'
+PREPARED = INSTALLED_DATA / f'{LABEL}.plist'
+LOG = INSTALLED_DATA / 'panel.log'
 DEFERRED = ('/bin/zsh', str(ROOT / 'macbook/scripts/deferred.zsh'))
 RESTORE = ('/usr/bin/python3', '-I', '-B', str(ROOT / 'shared/sh/llm_restore.py'))
 # Where the CLI keeps saved sets (the panel's child environment never sets LLM_RESTORE_STATE, so this is fixed).

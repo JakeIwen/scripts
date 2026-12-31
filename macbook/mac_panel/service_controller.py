@@ -1,11 +1,11 @@
-"""Per-user launchd controller: persistent stops and KeepAlive restarts."""
+"""Per-user launchd controller for the installed panel: persistent stops and KeepAlive restarts."""
 import os
 import plistlib
 import time
 
 from cli_runner import CliRunner, checked
-from ownership_record import atomic_write, read_record
-from panel_paths import DATA, LABEL, LOG, PLIST, PREPARED, PYTHON, URL
+from ownership_record import atomic_write
+from panel_paths import INSTALLED_DATA, INSTALLED_URL, LABEL, LOG, PLIST, PREPARED, PYTHON
 from service_configuration import assert_plist_identity, configuration, parse_enabled, supervision_status
 from service_http import ServiceHttp
 from services_adapter import parse_print
@@ -41,8 +41,8 @@ class PanelService:
             raise RuntimeError('A loaded job has no owned installed plist; refusing to control it')
 
     def prepare(self):
-        DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
-        DATA.chmod(0o700)
+        INSTALLED_DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
+        INSTALLED_DATA.chmod(0o700)
         LOG.touch(mode=0o600, exist_ok=True)
         LOG.chmod(0o600)
         atomic_write(self.prepared, plistlib.dumps(configuration()))
@@ -52,7 +52,7 @@ class PanelService:
     def status(self):
         assert_plist_identity(self.plist)
         job, health = self.job(), self.http.health()
-        record = read_record(self.http.record_path)
+        record = self.http.record()
         installed = self.plist.exists()
         configured = False
         if installed and self.prepared.exists():
@@ -61,7 +61,7 @@ class PanelService:
                           and plistlib.loads(self.prepared.read_bytes()) == expected)
         result = supervision_status(installed, configured, self.enabled(), job['loaded'],
                                     job['pid'], health, record)
-        return {**result, 'target': self.target, 'url': URL, 'log': str(LOG)}
+        return {**result, 'target': self.target, 'url': INSTALLED_URL, 'log': str(LOG)}
 
     def wait_ready(self, previous=None, timeout=30):
         deadline = time.monotonic() + timeout
