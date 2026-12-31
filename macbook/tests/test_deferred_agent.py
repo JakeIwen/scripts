@@ -310,6 +310,35 @@ class AddAgentTests(DeferredHarness):
         self.deferred("run-due")
         self.assertEqual(self.meta(job)["state"], "failed")
 
+    def test_add_agent_judges_each_mac_model_name_by_its_form(self):
+        cases = json.loads((Path(__file__).parent / "mac_model_names.json").read_text())
+        for index, model in enumerate(cases["accepted"]):
+            with self.subTest(model=model):
+                job = self.add_agent("--model", model, name=f"ok-{index}")
+                self.assertEqual(self.listed(job)["model"], model)
+        queued = sorted((self.root / "jobs").iterdir())
+        for model in cases["refused"]:
+            with self.subTest(model=model):
+                result = self.deferred("add-agent", "--model", model, "+1d", "no", str(self.prompt), check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("haiku, sonnet, opus, fable", result.stderr)
+        self.assertEqual(sorted((self.root / "jobs").iterdir()), queued)
+
+    def test_a_queued_job_with_an_unlisted_model_still_lists_retries_and_runs(self):
+        job = self.add_agent("--attempts", "1")
+        settings = job / "agent.env"
+        settings.write_text(settings.read_text().replace("agent_model=$'haiku'", "agent_model=$'haikuu'")
+                            .replace("agent_model='haiku'", "agent_model='haikuu'"))
+        record = self.listed(job)
+        self.assertEqual((record["valid"], record["model"]), (True, "haikuu"))
+        self.set_claude({"type": "result", "is_error": True, "session_id": "s", "result": "boom"})
+        self.deferred("run-due")
+        self.deferred("retry", job.name)
+        self.set_claude({"type": "result", "is_error": False, "session_id": "s", "result": "OK"})
+        self.deferred("run-due")
+        self.assertIn("--model haikuu", (self.fake / "claude-args").read_text())
+        self.assertFalse(job.exists())
+
     def test_add_agent_rejects_bad_input(self):
         for args in (("--cwd", str(self.tmp / "nope")), ("--topic-var", "lower"), ("--effort", "huge")):
             with self.subTest(args=args):

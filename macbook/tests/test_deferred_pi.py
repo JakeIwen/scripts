@@ -31,6 +31,14 @@ class AddPiJobTests(PiHarness):
         self.assertEqual(self.meta(explicit)["max_attempts"], "1")
         self.assertEqual(self.listed(explicit)["model"], "astra")
 
+    def test_terra_is_staged_listed_and_launched_as_the_pi_agent(self):
+        job = self.add_pi("--model", "terra")
+        self.assertRegex((job / "agent.env").read_text(), r"(?m)^agent_model=\$?'?terra'?$")
+        self.assertEqual(self.listed(job)["model"], "terra")
+        self.deferred("run-due")
+        launch = self.calls("run")[0]
+        self.assertEqual(launch[launch.index("--agent") + 1], "terra")
+
     def test_attempts_other_than_one_are_refused_for_vanpi(self):
         for args in (("--host", "vanpi", "--attempts", "2"), ("--attempts", "3")):
             prompt = str(self.prompt) if "--host" in args else "vanpi:/home/pi/brief.md"
