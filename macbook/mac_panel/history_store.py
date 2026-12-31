@@ -8,15 +8,47 @@ from statistics import median
 import time
 
 from panel_contracts import HistoryPayload
+from panel_paths import HISTORY_DIR
 
 RETENTION_DAYS = 30
 MAX_SAMPLES = 5000
+# A series' names are stored once. Points are clustered by (series, ts), so reads and pruning seek
+# instead of scanning; `n` keeps samples sharing a timestamp distinct and in insertion order.
+SCHEMA = (
+    'CREATE TABLE IF NOT EXISTS series(id INTEGER PRIMARY KEY, section TEXT NOT NULL, '
+    'key TEXT NOT NULL, UNIQUE(section, key))',
+    'CREATE TABLE IF NOT EXISTS points(series INTEGER NOT NULL, ts REAL NOT NULL, n INTEGER NOT NULL, '
+    'level TEXT, value REAL NULL, text TEXT NULL, PRIMARY KEY(series, ts, n)) WITHOUT ROWID',
+)
+INSERT_POINT = ('INSERT INTO points SELECT :series, :ts, coalesce(max(n) + 1, 0), :level, :value, :text '
+                'FROM points WHERE series = :series AND ts = :ts')
+WINDOW = ' FROM points WHERE series = ? AND ts >= ? AND ts <= ?'
+
+
+def _series_id(connection, section, key):
+    connection.execute('INSERT OR IGNORE INTO series(section, key) VALUES (?, ?)', (section, key))
+    return connection.execute('SELECT id FROM series WHERE section = ? AND key = ?', (section, key)).fetchone()[0]
+
+
+def _window(connection, section, since, until, key):
+    """Per-key (count, first, last) and a lazy ordered row scan, seeking each series' time range."""
+    query, args = 'SELECT key, id FROM series WHERE section = ?', [section]
+    if key is not None:
+        query += ' AND key = ?'
+        args.append(key)
+    counts, ids = {}, {}
+    for name, series in connection.execute(query + ' ORDER BY key', args).fetchall():
+        found = connection.execute('SELECT count(*), min(ts), max(ts)' + WINDOW, (series, since, until)).fetchone()
+        if found[0]:
+            counts[name], ids[name] = found, series
+    rows = ((name, *row) for name, series in ids.items() for row in connection.execute(
+        'SELECT ts, level, value, text' + WINDOW + ' ORDER BY ts, n', (series, since, until)))
+    return counts, rows
 
 
 class HistoryStore:
     def __init__(self, directory=None):
-        self.directory = Path(directory or os.environ.get(
-            'MAC_PANEL_STATE_DIR', Path.home() / '.local/state/mac-panel'))
+        self.directory = Path(directory or os.environ.get('MAC_PANEL_STATE_DIR', HISTORY_DIR))
         self.path = self.directory / 'history.sqlite'
 
     @contextmanager
@@ -30,10 +62,8 @@ class HistoryStore:
         connection = sqlite3.connect(self.path, timeout=10)
         try:
             connection.execute('PRAGMA journal_mode=WAL')
-            connection.execute('CREATE TABLE IF NOT EXISTS samples('
-                               'section TEXT, key TEXT, ts REAL, level TEXT, '
-                               'value REAL NULL, text TEXT NULL)')
-            connection.execute('CREATE INDEX IF NOT EXISTS samples_series ON samples(section, key, ts)')
+            for statement in SCHEMA:
+                connection.execute(statement)
             with connection:
                 yield connection
         finally:
@@ -41,30 +71,26 @@ class HistoryStore:
 
     def record(self, samples):
         with self.connection() as connection:
-            connection.executemany('INSERT INTO samples VALUES (:section, :key, :ts, :level, :value, :text)',
-                                   samples)
+            ids, rows = {}, []
+            for sample in samples:
+                name = sample['section'], sample['key']
+                if name not in ids:
+                    ids[name] = _series_id(connection, *name)
+                rows.append({**sample, 'series': ids[name]})
+            connection.executemany(INSERT_POINT, rows)
 
     def series(self, section, since, until, key=None, limit=MAX_SAMPLES) -> HistoryPayload:
         if not 1 <= limit <= MAX_SAMPLES:
             raise ValueError('History limit must be between 1 and 5000')
-        clause = 'section = ? AND ts >= ? AND ts <= ?'
-        args = [section, since, until]
-        if key is not None:
-            clause += ' AND key = ?'
-            args.append(key)
         result = defaultdict(list)
         with self.connection() as connection:
             # COUNT and iteration share a snapshot even while the sampler commits.
             connection.execute('BEGIN')
-            counts = {name: (count, first, last) for name, count, first, last in
-                      connection.execute('SELECT key, count(*), min(ts), max(ts) FROM samples WHERE '
-                                         + clause + ' GROUP BY key', args)}
+            counts, rows = _window(connection, section, since, until, key)
             # Every series keeps both endpoints, even if that exceeds the total budget.
             budget = min(limit, max(2, MAX_SAMPLES // max(1, len(counts))))
             selected = {name for name, (count, _, _) in counts.items() if count > budget}
             slots, changes, previous, indexes = defaultdict(dict), defaultdict(list), {}, defaultdict(int)
-            rows = connection.execute('SELECT key, ts, level, value, text FROM samples WHERE '
-                                      + clause + ' ORDER BY key, ts, rowid', args)
             for name, ts, level, value, text in rows:
                 index = indexes[name]
                 indexes[name] += 1
@@ -111,4 +137,8 @@ class HistoryStore:
 
     def prune(self, days=RETENTION_DAYS):
         with self.connection() as connection:
-            connection.execute('DELETE FROM samples WHERE ts < ?', (time.time() - days * 86400,))
+            connection.execute('DELETE FROM points WHERE series IN (SELECT id FROM series) AND ts < ?',
+                               (time.time() - days * 86400,))
+            # Retired job and service ids would otherwise stay listed forever.
+            connection.execute('DELETE FROM series WHERE NOT EXISTS '
+                               '(SELECT 1 FROM points WHERE points.series = series.id)')

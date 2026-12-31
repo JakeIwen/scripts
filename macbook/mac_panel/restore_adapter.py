@@ -54,9 +54,15 @@ class RestoreAdapter:
     def saved(self) -> list[SavedSet]:
         return decode_saved(json_result(self.runner.run((*RESTORE, '--saved', '--json'))))
 
+    def status(self) -> RestoreStatus:
+        return decode_restore(json_result(self.runner.run((*RESTORE, '--cron', '--json'))))
+
     def read(self) -> RestorePayload:
-        status = decode_restore(json_result(self.runner.run((*RESTORE, '--cron', '--json'))))
-        return {**status, 'saved': self.saved()}
+        return {**self.status(), 'saved': self.saved()}
+
+    def sample(self, _cadence) -> RestoreStatus:
+        """History stores nothing about saved sets, so they are not listed."""
+        return self.status()
 
     def toggle(self, body) -> RestoreStatus:
         object_fields(body, ('enabled',))

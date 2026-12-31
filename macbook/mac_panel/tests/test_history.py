@@ -33,8 +33,6 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.store.path.stat().st_mode & 0o777, 0o600)
         with closing(sqlite3.connect(self.store.path)) as connection:
             self.assertEqual(connection.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
-            self.assertEqual([r[1] for r in connection.execute('PRAGMA table_info(samples)')],
-                             ['section', 'key', 'ts', 'level', 'value', 'text'])
         value = HistoryStore(self.store.directory).series('services', 10, 25)
         self.assertEqual(set(value['series']), {'a', 'b'})
         self.assertEqual(value['series']['a'], [dict(ts=10.0, level='ok', value=10.0, text='running')])
@@ -57,6 +55,34 @@ class HistoryTests(unittest.TestCase):
             self.store.prune()
         left = self.store.series('services', 0, 1000)
         self.assertEqual(min(p['ts'] for rows in left['series'].values() for p in rows), 500)
+
+    def test_samples_sharing_a_timestamp_are_all_kept_in_insertion_order(self):
+        self.store.record([dict(sample(10), text='first'), dict(sample(10), text='second')])
+        self.store.record([dict(sample(10), text='third')])
+        rows = self.store.series('services', 0, 20)['series']['a']
+        self.assertEqual([row['text'] for row in rows], ['first', 'second', 'third'])
+
+    def test_prune_drops_old_points_of_every_section_and_retired_series(self):
+        self.store.record([sample(10, 'retired'), sample(10), sample(900), sample(10, section='logs')])
+        with patch('history_store.time.time', return_value=30 * 86400 + 500):
+            self.store.prune()
+        self.assertEqual([row['ts'] for row in self.store.series('services', 0, 1000)['series']['a']], [900])
+        self.assertEqual(self.store.series('logs', 0, 1000)['series'], {})
+        with closing(sqlite3.connect(self.store.path)) as connection:
+            self.assertEqual(connection.execute('SELECT section, key FROM series').fetchall(), [('services', 'a')])
+        self.store.record([sample(901, 'retired')])
+        self.assertEqual(set(self.store.series('services', 0, 1000)['series']), {'a', 'retired'})
+
+    def test_series_names_are_stored_once_and_an_old_samples_table_is_left_alone(self):
+        self.store.directory.mkdir(parents=True)
+        with closing(sqlite3.connect(self.store.path)) as connection, connection:
+            connection.execute('CREATE TABLE samples(section TEXT, key TEXT, ts REAL, level TEXT, value REAL, text TEXT)')
+            connection.execute("INSERT INTO samples VALUES ('services', 'old', 5, 'ok', 1, NULL)")
+        self.store.record(sample(ts) for ts in range(10, 15))
+        self.assertEqual(set(self.store.series('services', 0, 20)['series']), {'a'})
+        with closing(sqlite3.connect(self.store.path)) as connection:
+            self.assertEqual(connection.execute('SELECT count(*) FROM series').fetchone()[0], 1)
+            self.assertEqual(connection.execute('SELECT count(*) FROM samples').fetchone()[0], 1)
 
     def chart_coverage(self, payload, duration):
         # Exercise the actual drawn geometry with SQLite's retained series and reported spacing.
@@ -188,7 +214,8 @@ class SamplingTests(unittest.TestCase):
             store = HistoryStore(directory)
             store.record(rows)
             with closing(sqlite3.connect(store.path)) as connection:
-                stored = connection.execute('SELECT key, text FROM samples').fetchall()
+                stored = connection.execute(
+                    'SELECT key, text FROM points JOIN series ON series.id = points.series').fetchall()
         self.assertNotIn('tok3n', json.dumps(stored))
         self.assertNotIn('https://x', json.dumps(stored))
         self.assertEqual(stored, [(job['id'], '0 3 * * * · curl')])
