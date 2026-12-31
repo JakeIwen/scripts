@@ -169,6 +169,7 @@ export const LOGS_COPY = {
   historyInfo: 'Megabytes in live log files plus their archives (one combined line: the history records only the total), sampled every 15 minutes while the panel runs. A steady climb with no drops means rotation is not keeping up.',
   noHistory: 'No log history recorded for this range yet',
   logsTitle: 'Logs',
+  pathInfoLabel: (name, noted) => `Full path${noted ? ' and note' : ''} for ${name}`,
   whatCounts: 'A log is a file a LaunchAgent or cron job redirects its output to, a .log, .out or .err file found under the scanned state folders, or a path you add. Symlinks, files outside your home folder and files you do not own are never rotated.',
   copyTruncate: 'Rotation copies the file to a numbered archive, then empties the original in place. The file keeps its identity, so a running job keeps appending to it without being restarted.',
   backups: 'Archives stay beside the log and are included in Time Machine and cloud backups. Growth is bounded by the number of archives kept, not by excluding them from backup.',

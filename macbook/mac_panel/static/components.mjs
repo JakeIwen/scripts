@@ -140,12 +140,13 @@ function listenForDismissal() {
   });
 }
 
-export function info(text) {
+// `label` is the accessible name, for an icon whose purpose the text beside it does not give away.
+export function info(text, {label = 'More information'} = {}) {
   listenForDismissal();
   const root = node('span', null, 'info');
   const trigger = node('button', 'i', 'info-button');
   trigger.type = 'button';
-  trigger.setAttribute('aria-label', 'More information');
+  trigger.setAttribute('aria-label', label);
   trigger.setAttribute('aria-expanded', 'false');
   trigger.dataset.tip = text;
   const pop = node('span', text, 'info-pop');
