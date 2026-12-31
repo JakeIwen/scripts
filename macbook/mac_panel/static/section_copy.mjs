@@ -154,6 +154,8 @@ export const USAGE_COPY = {
     claude_line_left: 'Claude even spend',
     credits: 'Credits',
   },
+  usedUp: 'used up or nearly so, now spending credits',
+  usedUpShort: 'used up',
   creditsInfo: 'Credits left against what the daily allowance would use before they expire. Short of full means they would run out early.',
   noData: 'The usage tool gave no snapshot',
   noHistory: 'No usage history recorded for this range yet',

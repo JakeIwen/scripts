@@ -103,15 +103,27 @@ def window_fields(window):
 
 
 def fallback_window(name, value):
-    """A window the tool no longer sends top-level, rebuilt from its positions or availability."""
+    """A window the tool no longer sends top-level, rebuilt from its positions or availability.
+
+    A weekly position counts credit spending, so on credits (or below zero) it is not the subscription
+    reading: `used` and `left` are then None, meaning used up or nearly so, with no exact figure.
+    """
     positions = value.get('positions') if isinstance(value.get('positions'), dict) else {}
-    source, key = {'claude_weekly': (positions.get('claude'), 'reset'), 'codex_weekly': (positions.get('gpt'), 'reset'),
-                   'claude_session': (value['availability'].get('claude'), 'reset'),
-                   'codex_session': (value['availability'].get('gpt'), 'reset')}.get(name, (None, None))
+    source = {'claude_weekly': positions.get('claude'), 'codex_weekly': positions.get('gpt'),
+              'claude_session': value['availability'].get('claude'),
+              'codex_session': value['availability'].get('gpt')}.get(name)
     left = source.get('window_left', source.get('left')) if isinstance(source, dict) else None
     if type(left) not in (int, float):
         return None
-    return window_fields({'used': 100 - left, 'left': left, 'resets_at': source.get(key)})
+    reset = source.get('reset')
+    # An availability block's reset belongs to whichever allowance gates new workers, often the weekly
+    # one. Only `constrained` means the five-hour window is the gate.
+    if name.endswith('_session') and source.get('state') != 'constrained':
+        reset = None
+    window = window_fields({'used': 100 - left, 'left': left, 'resets_at': reset})
+    if name == 'codex_weekly' and (source.get('on_credits') is True or left < 0):
+        window.update(used=None, left=None)
+    return window
 
 
 def decode_credits(value, result):

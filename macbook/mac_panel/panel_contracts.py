@@ -276,8 +276,8 @@ class HistoryPayload(TypedDict):
 
 
 class UsageWindow(TypedDict):
-    used: float
-    left: float
+    used: float | None  # None with `left`: used up or nearly so, exact figure unknown
+    left: float | None
     resets_at: str | None
 
 

@@ -108,7 +108,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(result['availability_detail']['claude']['window_left'], 81.0)
         # Windows and credits are no longer sent: rebuilt from positions and availability, else absent.
         self.assertEqual(result['claude_weekly']['left'], 88.0)
-        self.assertEqual(result['claude_session'], dict(used=19.0, left=81.0, resets_at='2026-11-06T02:10:00+00:00'))
+        self.assertEqual(result['claude_session'], dict(used=19.0, left=81.0, resets_at=None))
         self.assertEqual(result['codex_weekly']['left'], 91.0)
         self.assertIsNone(result['codex_session'])
         self.assertIsNone(result['fable_weekly'])
@@ -161,6 +161,60 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(value['codex_weekly_left']['level'], 'warn')
         self.assertEqual(value['claude_weekly_left']['value'], 80)
         self.assertEqual(value['lean']['text'], 'gpt-heavy')
+
+
+WEEKLY_RESET = '2026-11-12T06:46:32+00:00'
+
+
+def decode(value):
+    return UsageAdapter(FakeRunner([json_command(value)])).read()
+
+
+def announced(position=None, **availability):
+    value = copy.deepcopy(ANNOUNCED)
+    value['positions']['gpt'].update(position or {})
+    value['availability'].update(availability)
+    return value
+
+
+class FiveHourResetTests(unittest.TestCase):
+    def test_a_weekly_gate_reset_is_not_shown_on_the_five_hour_gauge(self):
+        for family, state in (('claude', 'out'), ('gpt', 'ok'), ('gpt', 'out'), ('claude', 'unknown')):
+            value = announced(**{family: dict(state=state, window_left=98.0, reset=WEEKLY_RESET)})
+            key = 'claude_session' if family == 'claude' else 'codex_session'
+            with self.subTest(family=family, state=state):
+                self.assertEqual(decode(value)[key], dict(used=2.0, left=98.0, resets_at=None))
+
+    def test_a_constrained_window_keeps_its_own_reset(self):
+        reset = '2026-11-06T02:10:00+00:00'
+        value = announced(claude=dict(state='constrained', window_left=4.0, reset=reset))
+        self.assertEqual(decode(value)['claude_session']['resets_at'], reset)
+
+
+class CodexOnCreditsTests(unittest.TestCase):
+    def test_a_credit_adjusted_position_has_no_weekly_percentage(self):
+        for left, on_credits in ((-10, True), (1.5, True), (-10, False)):
+            result = decode(announced(position=dict(left=left, on_credits=on_credits)))
+            with self.subTest(left=left, on_credits=on_credits):
+                self.assertEqual(result['codex_weekly'], dict(used=None, left=None, resets_at=WEEKLY_RESET))
+                self.assertEqual(result['gpt_position']['left'], left)
+                recorded = {row['key']: row for row in samples(Section.USAGE, result, 10)}
+                self.assertIsNone(recorded['codex_weekly_left']['value'])
+
+    def test_an_explicit_weekly_reading_is_kept(self):
+        value = announced(position=dict(left=-10, on_credits=True))
+        value['codex_weekly'] = dict(used=99, left=1, resets_at=WEEKLY_RESET)
+        self.assertEqual(decode(value)['codex_weekly'], value['codex_weekly'])
+
+
+class TypedFieldTests(unittest.TestCase):
+    def test_fable_window_and_credit_expiry_pass_through_when_sent(self):
+        value = announced()
+        value['fable_weekly'] = dict(used=11, left=89, resets_at=WEEKLY_RESET)
+        value['credits'] = dict(left=6100, expires='2027-01-01', days_left=0.5)
+        result = decode(value)
+        self.assertEqual(result['fable_weekly'], value['fable_weekly'])
+        self.assertEqual(result['credits'], value['credits'])
 
 
 class ModeTests(unittest.TestCase):
