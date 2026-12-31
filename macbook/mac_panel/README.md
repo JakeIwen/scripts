@@ -476,7 +476,8 @@ record, scratch files and history live in that checkout's `tmp/mac-panel/port-87
 `MAC_PANEL_STATE_DIR=<dir>` puts the history elsewhere. The Host allowlist follows the
 port. From a worktree the BTT guard section returns 502, because the guard refuses to
 control another checkout's service. The installed LaunchAgent never sets either
-variable. The instance runs the real tool CLIs, so use it to look, not to click
+variable, and `panel_service.py` always manages the installed panel, whatever
+`MAC_PANEL_PORT` says. The instance runs the real tool CLIs, so use it to look, not to click
 actions.
 
 `tests/test_static_page.py` parses every module with Node and checks that each import
