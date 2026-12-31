@@ -1,6 +1,6 @@
 // Host-local controls; remote consumers are telemetry, never editable here.
 import {stateLegend, timeAxis} from './chart_axes.mjs';
-import {sparkline, stateStrip} from './charts.mjs';
+import {sparkline, stateGap, stateStrip} from './charts.mjs';
 import {historyPanel} from './history_panel.mjs';
 import {METERED_COPY as COPY} from './section_copy.mjs';
 import {anchor, button, card, details, emptyState, fieldError, info, node, settingRow, tag, timeNode, toggle}
@@ -11,7 +11,6 @@ import {Level, status} from './status_cell.mjs';
 
 const SECTION = 'metered';
 const SSID_MAX_LENGTH = 32;
-const HISTORY_MAX_GAP = 600;
 const send = body => action(SECTION, '/api/metered', body);
 const ssidAnchor = ssid => `ssid-${ssid}`;
 const consumerAnchor = id => `consumer-${id}`;
@@ -193,27 +192,28 @@ function advancedCard(data) {
 
 const toBands = rows => rows.map(({ts, level, text}) => ({ts, level, text: text ?? level}));
 
-const strip = (rows, window) => stateStrip({samples: toBands(rows), ...window, maxGap: HISTORY_MAX_GAP, legend: false});
+// `spacing` is what the store reports for a thinned series; stateGap keeps a real outage visible past it.
+const strip = (rows, window, spacing) => stateStrip({samples: toBands(rows), ...window, spacing, legend: false});
 
 // A group of strips shares one time axis and one key to the band colours.
 const groupFooter = window => [timeAxis(window), stateLegend()];
 
-function drawHistory(data, series, window) {
+export function drawHistory(data, series, window, spacing = {}) {
   const charts = [];
   const verdict = series.verdict ?? [];
-  if (verdict.length) charts.push(node('h4', 'Metered or not'), strip(verdict, window));
+  if (verdict.length) charts.push(node('h4', 'Metered or not'), strip(verdict, window, spacing.verdict));
   const lowData = series.low_data_mode ?? [];
   if (lowData.some(point => point.value !== null)) {
     charts.push(node('h4', 'Low Data Mode'), sparkline({
       points: lowData.filter(point => point.value !== null), ...window, min: 0, max: 1, height: 24,
-      format: value => (value ? 'on' : 'off'), maxGap: HISTORY_MAX_GAP,
+      format: value => (value ? 'on' : 'off'), maxGap: stateGap(spacing.low_data_mode),
     }));
   }
   if (charts.length) charts.push(...groupFooter(window));
   const labels = new Map(data.registry.map(row => [row.id, row.label]));
   const perConsumer = node('div');
   Object.entries(series).filter(([key]) => key.startsWith('consumer:')).forEach(([key, rows]) => {
-    perConsumer.append(node('h4', labels.get(key.slice('consumer:'.length)) ?? key.slice('consumer:'.length)), strip(rows, window));
+    perConsumer.append(node('h4', labels.get(key.slice('consumer:'.length)) ?? key.slice('consumer:'.length)), strip(rows, window, spacing[key]));
   });
   if (perConsumer.childElementCount) {
     perConsumer.append(...groupFooter(window));
@@ -226,7 +226,7 @@ function historyCard(data) {
   const title = node('span', COPY.historyTitle);
   title.append(info(COPY.historyInfo));
   const body = historyPanel({id: SECTION, section: 'metered', emptyText: COPY.noHistory,
-    draw: (series, window) => drawHistory(data, series, window)});
+    draw: (series, window, spacing) => drawHistory(data, series, window, spacing)});
   return card({title, body, anchor: 'history'});
 }
 
