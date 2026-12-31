@@ -109,7 +109,8 @@ export function addAgentForm(choices) {
       else formError.append(fieldError(message));
     });
   };
-  const typed = key => (key === 'model' && inputs.model.value === FULL_ID ? fullModel.value || FULL_ID : inputs[key].value);
+  // Trimmed before the fallback: a blank ID must stay FULL_ID (refused), never drop out and take the default.
+  const typed = key => (key === 'model' && inputs.model.value === FULL_ID ? fullModel.value.trim() || FULL_ID : inputs[key].value);
   const values = () => Object.fromEntries(AGENT_FIELDS.map(key => {
     const value = typed(key);
     return [key, key === 'prompt' || value.trim() !== '' ? (key === 'name' ? value.trim() : value) : ''];

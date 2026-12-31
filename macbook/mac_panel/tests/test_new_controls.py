@@ -266,7 +266,7 @@ print added
             {'host': 'pi'}, {'host': None}, {'name': '../bad'}, {'due': '2027-02-30 00:00'},
             {'prompt': '   \n'}, {'prompt': 'a\0b'}, {'prompt': 5}, {'description': 'bad\0text'},
             {'pi_prompt_path': '/home/pi/x.md'},                           # both prompt sources
-            {'model': 'haiku'}, {'model': 'Sol'},
+            {'model': 'haiku'}, {'model': 'Sol'}, {'model': ''}, {'model': '   '},
             {'effort': 'ultra'}, {'cwd': 'relative'}, {'cwd': '/a\nb'}, {'cwd': '/' + 'a' * 1100},
             {'ready': ''}, {'ready': 'a\nb'}, {'ready': 'x' * 501}, {'ready': 'a\0b'},
             {'attempts': 0}, {'attempts': True}, {'timeout': '60'}, {'run_timeout': 0},
@@ -284,7 +284,8 @@ print added
             self.assertEqual(raised.exception.status, 400)
         mac = {key: value for key, value in self.body.items() if key != 'run_timeout'}
         for changes in ({'cwd': '/tmp'}, {'cwd': home + '/../' + Path(home).name}, {'cwd': home + '/no-such-folder'},
-                        {'model': 'Bad Model'}, {'run_timeout': 5}):
+                        {'model': 'Bad Model'}, {'run_timeout': 5},
+                        {'model': ''}, {'model': '   '}):
             with self.subTest(mac=changes), self.assertRaises(ApiError):
                 self.adapter.mutate({**mac, 'host': 'mac', 'model': 'haiku', **changes})
         for changes in ({'pi_prompt_path': 'relative.md'}, {'pi_prompt_path': '/a\nb.md'},
