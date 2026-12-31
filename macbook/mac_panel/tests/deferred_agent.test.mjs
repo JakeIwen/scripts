@@ -18,6 +18,14 @@ const validateAgent = values => validate(values, CHOICES);
 const mac = {host: 'mac', due: '2026-11-20T09:30', name: 'check-build', description: '', prompt: 'Check the build.\n',
   pi_prompt_path: '', model: '', effort: 'medium', cwd: '', ready: '', attempts: '', timeout: '', run_timeout: ''};
 const vanpi = {...mac, host: 'vanpi', prompt: '', pi_prompt_path: '/home/pi/briefs/can scan.md', model: 'astra', run_timeout: '30'};
+// Waits for what a click leads to, rather than for a fixed time.
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${condition}`);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
 const RELAUNCH = 'Confirm: The previous Pi attempt d0123456789abcdef may still be active; this starts another run';
 
 const walk = element => [element, ...(element.childNodes ?? []).flatMap(child => (child instanceof Element ? walk(child) : []))];
@@ -310,12 +318,12 @@ test('a resumed run-now task reports with the Pi-aware wording; a 409 on retry s
   globalThis.setTimeout = (fn, ms) => realTimeout(fn, ms === 2000 ? 0 : ms);
   try {
     const {node} = render({...data([{...job, state: 'pending', remote_state: 'running', relaunch_id: null}]), tasks: [running]});
-    await new Promise(resolve => realTimeout(resolve, 50));
+    await until(() => /still running/.test(root.parts['.notice'].textContent));
     assert.match(root.parts['.notice'].textContent, /pi-check: still running on vanpi; a later check collects it/);
     const retry = byKey(render(data([job])).node, `retry-${job.id}`);
     retry.click();
     retry.click();
-    await new Promise(resolve => realTimeout(resolve, 50));
+    await until(() => loads >= 2 && /may still be active/.test(root.parts['.notice'].textContent));
     assert.match(root.parts['.notice'].textContent, /may still be active/);
     assert.ok(loads >= 2, 'the section reloaded after the 409');
     assert.ok(node);
@@ -326,7 +334,7 @@ test('a resumed run-now task reports with the Pi-aware wording; a 409 on retry s
 
 test('Abandon belongs to the Pi attempt whose stop was refused, and the request names that attempt', async () => {
   const {section} = await import('./dom_fixture.mjs');
-  const {register} = await import('../static/panel_sections.mjs');
+  const {register, isLoading} = await import('../static/panel_sections.mjs');
   section('deferred');
   register([{id: 'deferred', endpoint: '/api/deferred', render: () => ({node: new Element(), summary: '', level: 'ok'})}]);
   const first = 'd0123456789abcdef';
@@ -340,17 +348,17 @@ test('Abandon belongs to the Pi attempt whose stop was refused, and the request 
     }
     return {ok: true, status: 200, json: async () => data([])};
   };
-  const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+  const settled = count => until(() => posts.length === count && !isLoading('deferred'));
   assert.equal(byKey(render(data([running])).node, `abandon-${job.id}`), undefined);
   const cancel = byKey(render(data([running])).node, `cancel-${job.id}`);
   cancel.click();
   cancel.click();
-  await settle();
+  await settled(1);
   const abandon = byKey(render(data([running])).node, `abandon-${job.id}`);
   abandon.click();
   assert.match(text(abandon), new RegExp(`leave Pi attempt ${first} alone`));
   abandon.click();
-  await settle();
+  await settled(2);
   assert.deepEqual(posts.at(-1), {action: 'cancel', id: job.id, confirmed: true, abandon: true, attempt: first});
   const second = 'dfedcba9876543210';
   const replaced = {...running, remote_run: `1120-100000-abcd-${second}`, remote_token: second};
