@@ -53,6 +53,7 @@ function frame(id, onRefresh) {
   const head = node('div', null, 'section-head');
   const title = node('h2', sectionTitle(id));
   title.id = `${id}-title`;
+  title.tabIndex = -1; // a drawer selection lands focus here
   head.append(title);
   if (SECTION_COPY[id]?.info) head.append(info(SECTION_COPY[id].info));
   head.append(node('span', '', 'meta'));
@@ -86,7 +87,7 @@ function navGroup(group, ids) {
     link.append(node('span', null, 'dot level-unknown'), sectionTitle(id));
     link.addEventListener('click', event => {
       event.preventDefault();
-      goTo(id);
+      goTo(id, undefined, drawerOpen() ? {focusHeading: true} : undefined);
     });
     wrap.append(link);
   });
@@ -121,17 +122,34 @@ function moveFocus(event) {
 
 // ---- drawer ----
 
+// Below 900 px the open drawer is modal: the page behind it is inert and Tab cycles through the nav.
 const menu = () => document.getElementById('menu');
 
 function setDrawer(open, returnFocus) {
   document.body.classList.toggle('nav-open', open);
   document.getElementById('backdrop').hidden = !open;
+  for (const behind of ['header', 'main']) document.querySelector(behind).inert = open;
   menu().setAttribute('aria-expanded', String(open));
   if (open) navLink(currentSection())?.focus();
   else if (returnFocus) menu().focus();
 }
 
 const drawerOpen = () => document.body.classList.contains('nav-open');
+
+/** For callers that need the page behind the drawer, without moving focus to Menu first. */
+export function closeDrawer() {
+  if (drawerOpen()) setDrawer(false, false);
+}
+
+function trapTab(event) {
+  event.preventDefault();
+  const links = [...document.querySelectorAll('#nav a')];
+  const index = links.indexOf(document.activeElement);
+  const step = event.shiftKey ? -1 : 1;
+  // Focus that left the links (a click on a group heading) re-enters at the end Tab is heading from.
+  const next = index < 0 ? (event.shiftKey ? -1 : 0) : index + step;
+  links[(next + links.length) % links.length].focus();
+}
 
 // ---- routing ----
 
@@ -143,7 +161,11 @@ export function revealAnchor(id, anchorId, {focus = false} = {}) {
   target.scrollIntoView({block: 'center'});
   target.classList.add('flash');
   setTimeout(() => target.classList.remove('flash'), FLASH_MS);
-  if (focus) target.querySelector('button:not(:disabled), input, select, a')?.focus({preventScroll: true});
+  // A setting row's info icon comes before its control; focus it only when there is nothing else to use.
+  if (focus) {
+    (target.querySelector('button:not(:disabled):not(.info-button), input:not(:disabled), select:not(:disabled), a')
+      ?? target.querySelector('.info-button'))?.focus({preventScroll: true});
+  }
   return true;
 }
 
@@ -200,6 +222,7 @@ function openSection(id, anchorId, options, frame) {
   setDrawer(false, false);
   document.querySelector('main').scrollTo({top: 0});
   afterOpen(id);
+  if (options?.focusHeading) document.getElementById(`${id}-title`).focus({preventScroll: true});
   if (anchorId) revealWhenRendered(id, anchorId, options, frame);
 }
 
@@ -266,8 +289,13 @@ export function buildShell({ids, onOpen, onRefresh, fallback}) {
   setupTheme(document.getElementById('theme'));
   menu().addEventListener('click', () => setDrawer(!drawerOpen(), true));
   document.getElementById('backdrop').addEventListener('click', () => setDrawer(false, true));
-  document.addEventListener('keydown', event => { if (event.key === 'Escape' && drawerOpen()) setDrawer(false, true); });
-  NARROW.addEventListener('change', () => setDrawer(false, false));
+  document.addEventListener('keydown', event => {
+    if (!drawerOpen()) return;
+    if (event.key === 'Escape') setDrawer(false, true);
+    else if (event.key === 'Tab') trapTab(event);
+  });
+  // Crossing 900 px ends the modal state. Narrowing also hides a focused sidebar link, so Menu takes the focus.
+  NARROW.addEventListener('change', () => setDrawer(false, NARROW.matches && nav.contains(document.activeElement)));
   addEventListener('hashchange', onHashChange);
   const first = resolveSection(location.hash.slice(1)) ?? resolveSection(storedSection()) ?? {id: fallback};
   history.replaceState(null, '', `#${first.id}`);

@@ -1,9 +1,10 @@
 // The "Add agent job" form for Deferred jobs: queues `deferred.zsh add-agent` on this Mac or on vanpi.
-// The model control and the vanpi-only rows follow the Runs on choice.
+// The model control and the vanpi-only rows follow the Runs on choice. The model and effort choices come
+// from the payload (deferred.zsh owns them).
 import {anchor, button, confirmText, details, fieldError, node, settingRow} from './panel_dom.mjs';
 import {action} from './panel_sections.mjs';
 import {JOBS_COPY} from './section_copy.mjs';
-import {AGENT_FIELDS, DEFAULT_MODEL, EFFORTS, Host, PI_TIERS, MAC_ONLY, VANPI_ONLY, agentBody, agentProblemsFromError, validateAgent}
+import {AGENT_FIELDS, FULL_ID, Host, MAC_ONLY, VANPI_ONLY, agentBody, agentProblemsFromError, validateAgent}
   from './deferred_agent_form.mjs';
 import {NAME_LIMIT} from './deferred_form.mjs';
 
@@ -39,17 +40,27 @@ function textInput(key) {
   return input;
 }
 
-/** The model control for a host: free text on the Mac, the three pi-agent tiers on vanpi. */
-export function modelControl(host) {
-  const control = host === Host.VANPI ? select(PI_TIERS, DEFAULT_MODEL[host]) : textInput('model');
-  if (host !== Host.VANPI) control.placeholder = DEFAULT_MODEL[host];
-  return control;
+/** The model pick list for a host: the pi-agent tiers on vanpi; on the Mac the aliases and "Full model ID…". */
+export function modelControl(host, choices) {
+  const models = choices.models[host];
+  const listed = host === Host.VANPI ? models : [...models, FULL_ID];
+  return select(listed, choices.default_model[host], {[FULL_ID]: COPY.fullModel});
 }
 
-function control(key) {
+/** The text field "Full model ID…" reveals; its `pick` keeps it hidden otherwise. */
+function fullModelInput(pick) {
+  const input = keyed(textInput('model'), 'model-id');
+  input.placeholder = 'claude-…';
+  input.setAttribute('aria-label', COPY.fullModelLabel);
+  input.hidden = true;
+  pick.addEventListener('change', () => { input.hidden = pick.value !== FULL_ID; });
+  return input;
+}
+
+function control(key, choices) {
   if (key === 'host') return select(Object.values(Host), Host.MAC, COPY.hosts);
-  if (key === 'effort') return select(EFFORTS, 'medium');
-  if (key === 'model') return modelControl(Host.MAC);
+  if (key === 'effort') return select(choices.efforts, choices.default_effort);
+  if (key === 'model') return modelControl(Host.MAC, choices);
   return textInput(key);
 }
 
@@ -59,25 +70,33 @@ function keyed(input, key) {
   return input;
 }
 
-export function addAgentForm() {
+const disclosure = body => anchor(details(COPY.title, body, 'add-agent-form'), 'add-agent-job');
+
+export function addAgentForm(choices) {
+  if (!choices) return disclosure(node('p', COPY.noChoices, 'muted'));
   const form = node('form', null, 'add-job');
   const inputs = {};
   const rows = {};
   const slots = {};
   AGENT_FIELDS.forEach(key => {
-    inputs[key] = keyed(control(key), key);
+    inputs[key] = keyed(control(key, choices), key);
     slots[key] = node('span', null, 'control-slot');
     slots[key].append(inputs[key]);
     const [label, help] = COPY.fields[key];
     rows[key] = settingRow({label, info: help, control: slots[key], unit: UNITS[key]});
     form.append(rows[key]);
   });
+  let fullModel;
+  const placeModel = (host, pick) => {
+    inputs.model = keyed(pick, 'model');
+    fullModel = host === Host.MAC ? fullModelInput(pick) : null;
+    slots.model.replaceChildren(...[pick, fullModel].filter(Boolean));
+  };
   const followHost = () => {
     const host = inputs.host.value;
     VANPI_ONLY.forEach(key => { rows[key].hidden = host !== Host.VANPI; });
     MAC_ONLY.forEach(key => { rows[key].hidden = host === Host.VANPI; });
-    inputs.model = keyed(modelControl(host), 'model');
-    slots.model.replaceChildren(inputs.model);
+    placeModel(host, modelControl(host, choices));
     inputs.cwd.placeholder = COPY.cwdPlaceholder[host];
   };
   inputs.host.addEventListener('change', followHost);
@@ -90,13 +109,15 @@ export function addAgentForm() {
       else formError.append(fieldError(message));
     });
   };
+  // Trimmed before the fallback: a blank ID must stay FULL_ID (refused), never drop out and take the default.
+  const typed = key => (key === 'model' && inputs.model.value === FULL_ID ? fullModel.value.trim() || FULL_ID : inputs[key].value);
   const values = () => Object.fromEntries(AGENT_FIELDS.map(key => {
-    const value = inputs[key].value;
+    const value = typed(key);
     return [key, key === 'prompt' || value.trim() !== '' ? (key === 'name' ? value.trim() : value) : ''];
   }));
   const submit = async () => {
     const current = values();
-    const problems = validateAgent(current);
+    const problems = validateAgent(current, choices);
     show(problems);
     if (Object.keys(problems).length) return;
     await action(SECTION, '/api/deferred', agentBody(current), {
@@ -105,5 +126,5 @@ export function addAgentForm() {
   };
   form.addEventListener('submit', event => event.preventDefault());
   form.append(formError, button('Add agent job', submit, {confirm: confirmText('add this agent job'), key: 'add-agent-job'}));
-  return anchor(details(COPY.title, form, 'add-agent-form'), 'add-agent-job');
+  return disclosure(form);
 }

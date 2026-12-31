@@ -9,6 +9,8 @@ from panel_contracts import ApiError
 from panel_paths import RESTORE
 from panel_test_support import FakeRunner, json_command
 from restore_adapter import RestoreAdapter
+from sampler import samples
+from panel_contracts import Section
 
 
 SAVED = [{'name': 'crash-0523', 'path': '/s/crash-0523.sh', 'saved_at': 1780000000.5, 'sessions': 10},
@@ -33,6 +35,13 @@ class RestoreTests(unittest.TestCase):
         runner.results.append(json_command({**state, 'sessions_open': 'bad'}))
         with self.assertRaises(ApiError):
             adapter.read()
+
+    def test_history_sample_reads_status_only_and_stores_the_same_rows(self):
+        full = RestoreAdapter(FakeRunner([json_command(self.state), json_command(SAVED)])).read()
+        runner = FakeRunner([json_command(self.state)])
+        value = RestoreAdapter(runner).sample(60)
+        self.assertEqual([call[0] for call in runner.calls], [(*RESTORE, '--cron', '--json')])
+        self.assertEqual(samples(Section.RESTORE, value, 10), samples(Section.RESTORE, full, 10))
 
     def test_malformed_saved_list_is_a_bad_gateway(self):
         for bad in ({'name': 'x'}, [{'name': 'x', 'path': 'p', 'saved_at': 1.0, 'sessions': 'many'}], [{'name': 'x'}]):

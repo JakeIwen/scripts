@@ -138,7 +138,7 @@ function scheduleBlock(jobs) {
 export function render(data) {
   const root = node('div');
   const checker = checkerLine(data.checker);
-  root.append(checker.line, addJobForm(), addAgentForm());
+  root.append(checker.line, addJobForm(), addAgentForm(data.agent_choices));
   [...abandonable.keys()].forEach(id => { if (!data.jobs.some(job => job.id === id)) abandonable.delete(id); });
   const valid = data.jobs.filter(job => job.valid);
   if (valid.length) root.append(scheduleBlock(valid));

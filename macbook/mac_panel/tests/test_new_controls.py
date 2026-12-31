@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shlex
 import tempfile
 import threading
 import time
@@ -18,6 +19,7 @@ from test_crontab_adapter import status_payload, JOB_ID, REVISION
 from test_deferred_adapter import inventory
 from deferred_adapter import DeferredAdapter, validate_due
 from panel_contracts import ApiError, Section, SudoRule, TaskState
+from panel_paths import ROOT
 from panel_routes import PanelRoutes
 from panel_test_support import FakeRunner, auth, json_command, request, running_server
 from services_adapter import ServicesAdapter
@@ -180,50 +182,80 @@ class DeferredAgentAddTests(unittest.TestCase):
                      'cwd': '/home/pi/dev', 'ready': "test -e '/tmp/x y'", 'timeout': 900,
                      'run_timeout': 30, 'confirmed': True}
 
+    def cli(self, *results):
+        """A CLI that lists its choices before each add, as add_agent asks."""
+        return FakeRunner([item for result in results for item in (json_command(inventory()), result)])
+
+    def test_each_mac_model_name_is_judged_by_its_form(self):
+        cases = json.loads((ROOT / 'macbook/tests/mac_model_names.json').read_text())
+        body = {key: value for key, value in self.body.items() if key not in ('cwd', 'run_timeout')}
+        for model in cases['accepted']:
+            self.adapter.runner = self.cli(CommandResult(0, 'added'))
+            with self.subTest(model=model):
+                self.adapter.mutate({**body, 'host': 'mac', 'model': model})
+                argv = self.adapter.runner.calls[-1][0]
+                self.assertEqual(argv[argv.index('--model') + 1], model)
+        for model in cases['refused']:
+            self.adapter.runner = FakeRunner([json_command(inventory())])
+            with self.subTest(model=model), self.assertRaises(ApiError) as raised:
+                self.adapter.mutate({**body, 'host': 'mac', 'model': model})
+            self.assertEqual(raised.exception.status, 400)
+            self.assertIn('haiku, sonnet, opus, fable', str(raised.exception))
+            self.assertEqual(len(self.adapter.runner.calls), 1)
+
+    def test_vanpi_takes_every_listed_tier(self):
+        for model in inventory()['agent_choices']['models']['vanpi']:
+            self.adapter.runner = self.cli(CommandResult(0, 'added'))
+            with self.subTest(model=model):
+                self.adapter.mutate({**self.body, 'model': model})
+                self.assertIn(model, self.adapter.runner.calls[-1][0])
+
     def test_fake_deferred_receives_a_private_prompt_and_cleanup_on_success_and_failure(self):
         fake = self.root / 'fake-deferred.zsh'
         fake.write_text("""#!/bin/zsh
 set -eu
+[[ $1 != list ]] || { print -r -- @LISTING@; return 0 }
 [[ "${(j:|:)@[1,15]}" == "add-agent|--host|vanpi|--model|astra|--effort|high|--cwd|/home/pi/dev|--ready|test -e '/tmp/x y'|--timeout|900|--run-timeout|30" ]]
 [[ $16 == '2027-01-01 12:15' && $17 == pi-check && $19 == Example ]]
 [[ $(/usr/bin/stat -f %Lp $18) == 600 && $(<$18) == 'Check the Pi.' ]]
 print added
-""")
+""".replace('@LISTING@', shlex.quote(json.dumps(inventory()))))
         self.adapter.runner = CliRunner()
         with patch('deferred_adapter.DEFERRED', ('/bin/zsh', str(fake))):
             self.assertEqual(self.adapter.mutate(self.body).body, {'message': 'added'})
         self.assertEqual(list(self.adapter.data.iterdir()), [])
-        self.adapter.runner = FakeRunner([CommandResult(1, stderr='fixture failed')])
+        self.adapter.runner = self.cli(CommandResult(1, stderr='fixture failed'))
         with self.assertRaises(ApiError):
             self.adapter.mutate(self.body)
         self.assertEqual(list(self.adapter.data.iterdir()), [])
 
     def test_pi_prompt_path_is_passed_as_vanpi_path_without_staging(self):
-        runner = FakeRunner([CommandResult(0, 'added')])
+        runner = self.cli(CommandResult(0, 'added'))
         self.adapter.runner = runner
         body = {key: value for key, value in self.body.items() if key != 'prompt'}
         self.adapter.mutate({**body, 'pi_prompt_path': "/home/pi/it's $(x).md"})
-        self.assertEqual(runner.calls[0][0][-4:], ('2027-01-01 12:15', 'pi-check', "vanpi:/home/pi/it's $(x).md", 'Example'))
+        self.assertEqual(runner.calls[-1][0][-4:], ('2027-01-01 12:15', 'pi-check', "vanpi:/home/pi/it's $(x).md", 'Example'))
         self.assertFalse(self.adapter.data.exists())
 
     def test_a_vanpi_job_without_a_ready_condition_needs_only_the_floor(self):
-        runner = FakeRunner([CommandResult(0, 'added')])
+        runner = self.cli(CommandResult(0, 'added'))
+        runner.results += [json_command(inventory())] * 2
         self.adapter.runner = runner
         body = {key: value for key, value in self.body.items() if key != 'ready'}
         self.adapter.mutate({**body, 'timeout': 390})
-        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(len(runner.calls), 2)
         for refused in ({'timeout': 389}, {'timeout': 419, 'ready': 'true'}):
             with self.subTest(refused=refused), self.assertRaises(ApiError) as raised:
                 self.adapter.mutate({**body, **refused})
             self.assertEqual(raised.exception.status, 400)
-        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(len([argv for argv, _ in runner.calls if 'add-agent' in argv]), 1)
 
-    def test_mac_jobs_default_to_the_home_folder_and_take_a_free_model_name(self):
-        runner = FakeRunner([CommandResult(0, 'added')])
+    def test_mac_jobs_default_to_the_home_folder_and_take_a_full_model_id(self):
+        runner = self.cli(CommandResult(0, 'added'))
         self.adapter.runner = runner
         body = {key: value for key, value in self.body.items() if key not in ('cwd', 'run_timeout')}
         self.adapter.mutate({**body, 'host': 'mac', 'model': 'claude-sonnet-5[1m]'})
-        argv = runner.calls[0][0]
+        argv = runner.calls[-1][0]
         self.assertEqual(argv[argv.index('--cwd') + 1], os.path.realpath(Path.home()))
         self.assertEqual(argv[argv.index('--model') + 1], 'claude-sonnet-5[1m]')
 
@@ -234,7 +266,7 @@ print added
             {'host': 'pi'}, {'host': None}, {'name': '../bad'}, {'due': '2027-02-30 00:00'},
             {'prompt': '   \n'}, {'prompt': 'a\0b'}, {'prompt': 5}, {'description': 'bad\0text'},
             {'pi_prompt_path': '/home/pi/x.md'},                           # both prompt sources
-            {'model': 'haiku'}, {'model': 'Sol'},
+            {'model': 'haiku'}, {'model': 'Sol'}, {'model': ''}, {'model': '   '},
             {'effort': 'ultra'}, {'cwd': 'relative'}, {'cwd': '/a\nb'}, {'cwd': '/' + 'a' * 1100},
             {'ready': ''}, {'ready': 'a\nb'}, {'ready': 'x' * 501}, {'ready': 'a\0b'},
             {'attempts': 0}, {'attempts': True}, {'timeout': '60'}, {'run_timeout': 0},
@@ -244,6 +276,7 @@ print added
             {'attempts': 2}, {'attempts': 3, 'ready': None},               # a vanpi job starts one run by itself
             {'timeout': 419},                                              # below the floor plus the ready allowance
         )
+        self.adapter.runner = FakeRunner([json_command(inventory())] * 100)
         for changes in cases:
             body = {key: value for key, value in {**self.body, **changes}.items() if value is not None}
             with self.subTest(changes=changes), self.assertRaises(ApiError) as raised:
@@ -251,7 +284,8 @@ print added
             self.assertEqual(raised.exception.status, 400)
         mac = {key: value for key, value in self.body.items() if key != 'run_timeout'}
         for changes in ({'cwd': '/tmp'}, {'cwd': home + '/../' + Path(home).name}, {'cwd': home + '/no-such-folder'},
-                        {'model': 'Bad Model'}, {'run_timeout': 5}):
+                        {'model': 'Bad Model'}, {'run_timeout': 5},
+                        {'model': ''}, {'model': '   '}):
             with self.subTest(mac=changes), self.assertRaises(ApiError):
                 self.adapter.mutate({**mac, 'host': 'mac', 'model': 'haiku', **changes})
         for changes in ({'pi_prompt_path': 'relative.md'}, {'pi_prompt_path': '/a\nb.md'},
@@ -261,7 +295,7 @@ print added
         with self.assertRaises(ApiError):  # a Pi path on the Mac
             self.adapter.mutate({**prompt_less, 'host': 'mac', 'model': 'haiku', 'cwd': home, 'run_timeout': 1,
                                  'pi_prompt_path': '/x.md'})
-        self.assertEqual(self.adapter.runner.calls, [])
+        self.assertEqual({argv[-2:] for argv, _ in self.adapter.runner.calls}, {('list', '--json')})  # nothing added
         self.assertFalse(self.adapter.data.exists())
 
 

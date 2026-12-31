@@ -1,10 +1,7 @@
 # MacBook tooling
 
-**Mac Panel:** <http://127.0.0.1:8769/> (`macpanel` in a shell, or the BTT
-menu-bar item) shows and configures the background tools below: tool settings,
-deferred jobs, LaunchAgents, the user crontab, the llm-restore snapshot, BTT
-Guard and ntfy alerts. Code, install and service commands:
-[`mac_panel/README.md`](mac_panel/README.md).
+**Mac Panel:** <http://127.0.0.1:8769/>. See the
+[Mac Panel guide](mac_panel/README.md) for controls, installation and maintenance.
 
 This directory contains code executed locally on Jacob's MacBook:
 
@@ -188,17 +185,18 @@ stdout and stderr to the ignored `log/` directory.
 ## Deferred one-off jobs
 
 `macbook/scripts/deferred.zsh` runs a script once on or after a due time, then
-deletes it. Queue one with
-`deferred.zsh add 2026-11-16 tor-unexclude ./undo.zsh "description"` (also
-`'YYYY-MM-DD HH:MM'`, `+30d`, `+12h`; `--file` copies extra material in, and
-`--attempts`/`--timeout` default to 3 and 900 s). Mac jobs launched by the
-hourly checker inherit its LaunchAgent's priority, `ProcessType` `Standard`: at
-`Background` an `add-agent` job's test suite ran about six times slower, and its
-timing tests failed. A Mac Panel `run-now` runs at the panel's priority, also
-`Standard`, and vanpi jobs run on the Pi.
-`list` shows the human-readable
-queue, while `list --json` supplies Mac Panel's machine-readable checker and job
-state. Commands that take `JOB` accept either its exact name or directory id.
+deletes it. Queue one with `deferred.zsh add 2026-11-16 tor-unexclude ./undo.zsh
+"description"` (also `'YYYY-MM-DD HH:MM'`, `+30d`, `+12h`; `--file` copies extra
+material in, and `--attempts`/`--timeout` default to 3 and 900 s). Mac jobs
+launched by the hourly checker inherit its LaunchAgent's priority, `ProcessType`
+`Standard`: at `Background` an `add-agent` job's test suite ran about six times
+slower, and its timing tests failed. A Mac Panel `run-now` runs at the panel's
+priority, also `Standard`, and vanpi jobs run on the Pi. `list` shows the
+human-readable queue, while `list --json` supplies Mac Panel's machine-readable
+checker and job state, plus `agent_choices`: what `add-agent` accepts (`models`
+and `default_model`, each keyed `mac` and `vanpi`, `efforts` and
+`default_effort`). Commands that take `JOB` accept either its exact name or
+directory id.
 
 Use `cancel JOB` to remove a job, `retry JOB` to reset a failed job for the next
 hourly check, and `reschedule JOB DUE` to change its due time (including to a
@@ -243,26 +241,30 @@ preamble (headless, at most 4 short lines starting `OK` or `NEEDS LOOK`, no ntfy
 of its own). The ntfy adds `Open it: cd <cwd> && claude --resume <session_id>`.
 A nonzero claude exit or `is_error` is an ordinary failure (the usual warning, no
 result ntfy); a finished session that could not be reported is not rerun on retry.
+`--model` is `haiku`, `sonnet`, `opus`, `fable` or a full ID starting `claude-`
+(lower-case letters, digits, dots, hyphens), either optionally ending `[1m]`, at most
+64 characters; adding a job checks the form of the name, not that the model exists.
 
 On the Raspberry Pi (`--host vanpi`, implied by a `vanpi:/ABSOLUTE/PATH` prompt,
 which names a file on the Pi, read at launch and never copied from this Mac) the
 job copies in `scripts/deferred_pi_run.py` as `run`, with
 `scripts/deferred_pi_state.py` and `scripts/deferred_pi_remote.py` beside it, and
 starts the run through `~/.claude/skills/pi-agent/pi_agent.py`, whose own headless
-preamble replaces the Mac one. Defaults: model `sol` (`--model` is a pi-agent tier:
-`astra`, `sol` or `luna`), effort `medium`, `--cwd` `~` (the Pi's home, stored as
-typed), `--run-timeout` 120 minutes (the longest a run may last before the job stops it)
-and one attempt: a vanpi job starts at most one Pi run by itself, so `--attempts`
-other than 1 is refused. Another run starts only when a person runs `retry` or
-`run-now` (below). `--cwd` must not be under this Mac's home folder
-(pi_agent.py would silently rewrite such a path to the Pi's home): write `~/...`
-or a real Pi path. `--timeout` (one pass) must be at least 390 seconds, enough to
-launch and read the run once, and 420 (the floor plus `READY_ALLOWANCE`, 30 s) with
-a `--ready` command, which runs in the same pass before the launch. `--run-timeout` with `--host mac` is refused, as is
-a `vanpi:` prompt with `--host mac`; like the other option checks of `add` and
-`add-agent` these exit 1, and only a malformed command line exits 2. The job
-record says `kind=agent` and `host=vanpi`; nothing a `--file` attachment supplies
-makes a job a Pi job.
+preamble replaces the Mac one. Defaults: model `sol` (`--model` is a pi-agent
+tier: `astra`, `sol`, `terra` or `luna`), effort `medium`, `--cwd` `~` (the Pi's
+home, stored as typed), `--run-timeout` 120 minutes (the longest a run may last
+before the job stops it) and one attempt: a vanpi job starts at most one Pi run by
+itself, so `--attempts` other than 1 is refused. Another run starts only when a
+person runs `retry` or `run-now` (below). `--cwd` must not be under this Mac's
+home folder (pi_agent.py would silently rewrite such a path to the Pi's home):
+write `~/...` or a real Pi path. `--timeout` (one pass) must be at least 390
+seconds, enough to launch and read the run once, and 420 (the floor plus
+`READY_ALLOWANCE`, 30 s) with a `--ready` command, which runs in the same pass
+before the launch. `--run-timeout` with `--host mac` is refused, as is a `vanpi:`
+prompt with `--host mac`; like the other option checks of `add` and `add-agent`
+these exit 1, and only a malformed command line exits 2. The job record says
+`kind=agent` and `host=vanpi`; nothing a `--file` attachment supplies makes a job
+a Pi job.
 
 `--ready` still runs on the Mac, and only a job with no launch on record evaluates
 it, inside the time its pass still needs to launch (a `--ready` that does not

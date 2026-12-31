@@ -8,7 +8,7 @@ import unittest
 from panel_contracts import ApiError
 from request_guard import guard_request
 
-from panel_paths import DEFAULT_PORT, DIRECTORY, HOST, port_from_env
+from panel_paths import DEFAULT_PORT, DIRECTORY, HOME, HOST, ROOT, data_dir, history_dir, port_from_env
 from panel_test_support import auth, request, running_server
 
 
@@ -36,6 +36,29 @@ class RequestTests(unittest.TestCase):
         for bad in ('', 'abc', '87 70', '-1', '0', '65536', '８７７０', '1e3'):
             with self.subTest(value=bad):
                 self.assertEqual(port_from_env({'MAC_PANEL_PORT': bad}), DEFAULT_PORT)
+
+    def test_a_dev_port_never_shares_the_installed_record_scratch_or_history(self):
+        self.assertEqual(data_dir(DEFAULT_PORT), ROOT / 'tmp/mac-panel')
+        self.assertEqual(history_dir(DEFAULT_PORT), HOME / '.local/state/mac-panel')
+        self.assertEqual(data_dir(8770), ROOT / 'tmp/mac-panel/port-8770')
+        self.assertEqual(history_dir(8770), data_dir(8770))
+        code = ('import panel_paths as p; from history_store import HistoryStore; '
+                'print(p.RECORD, p.DATA, HistoryStore().path, sep="\\n")')
+        installed = ROOT / 'tmp/mac-panel'
+        dev = installed / 'port-8770'
+        state = HOME / '.local/state/mac-panel'
+        for port, explicit, expected in (
+                (None, None, (installed / 'ownership.json', installed, state / 'history.sqlite')),
+                ('8770', None, (dev / 'ownership.json', dev, dev / 'history.sqlite')),
+                ('8770', '/nonexistent/s', (dev / 'ownership.json', dev, '/nonexistent/s/history.sqlite'))):
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ('MAC_PANEL_PORT', 'MAC_PANEL_STATE_DIR')}
+            env.update({key: value for key, value in
+                        (('MAC_PANEL_PORT', port), ('MAC_PANEL_STATE_DIR', explicit)) if value})
+            with self.subTest(port=port, explicit=explicit):
+                result = subprocess.run([sys.executable, '-B', '-c', code], cwd=DIRECTORY, env=env,
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.split('\n')[:3], [str(path) for path in expected])
 
     def test_host_allowlist_follows_the_override(self):
         code = 'import request_guard; print(sorted(request_guard.HOSTS))'

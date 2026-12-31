@@ -22,6 +22,8 @@ test('search finds restore and take-snapshot rows, including saved set names, an
   assert.equal(search(items, 'take snapshot')[0].title, 'Take a session snapshot');
   assert.equal(search(items, 'focus-2026-11-06')[0].title, 'Restore snapshot focus-2026-11-06');
   assert.deepEqual(search(items, 'take snapshot')[0].actions.map(action => action.label), ['Name snapshot']);
+  assert.deepEqual(items.filter(item => item.target).map(item => `${item.actions[0].label}: ${item.target}`),
+    ['Select to restore: focus-2026-11-06', 'Delete: focus-2026-11-06', 'Overwrite: focus-2026-11-06']);
 });
 
 test('the snapshot card lists the automatic row and each saved set with its session count', () => {
@@ -113,7 +115,7 @@ test('a restore report stays labelled with its target when another row is select
   pick(card, 'saved:a').click();
   requests[0].reply('preview a');
   await settle();
-  const restore = walk(card).find(element => element.dataset?.key === 'restore-selected');
+  const restore = control(card, 'restore-saved:a');
   restore.click();
   restore.click(); // second click confirms
   await settle();
@@ -139,6 +141,7 @@ test('a save report shows with nothing selected', async () => {
 });
 
 const control = (card, key) => walk(card).find(element => element.dataset?.key === key);
+const chosen = (card, kind) => walk(card).find(element => [`${kind}-auto`, `${kind}-saved:`].some(key => element.dataset?.key?.startsWith(key)));
 const confirmClick = element => { element.click(); element.click(); };
 
 test('Delete and Overwrite exist only for a saved set, and lock the row while one runs', async () => {
@@ -147,12 +150,12 @@ test('Delete and Overwrite exist only for a saved set, and lock the row while on
   pick(card, 'auto').click();
   requests[0].reply('auto preview');
   await settle();
-  assert.equal(control(card, 'delete-selected'), undefined);
-  assert.equal(control(card, 'overwrite-selected'), undefined);
+  assert.equal(chosen(card, 'delete'), undefined);
+  assert.equal(chosen(card, 'overwrite'), undefined);
   pick(card, 'saved:a').click();
   requests[1].reply('preview a');
   await settle();
-  const [restore, overwrite, remove] = ['restore', 'overwrite', 'delete'].map(kind => control(card, `${kind}-selected`));
+  const [restore, overwrite, remove] = ['restore', 'overwrite', 'delete'].map(kind => chosen(card, kind));
   assert.equal(remove.textContent, 'Delete');
   remove.click();
   assert.equal(remove.textContent, 'Confirm: delete a', 'the first click only arms');
@@ -164,7 +167,7 @@ test('Delete and Overwrite exist only for a saved set, and lock the row while on
   await settle();
   await settle();
   assert.match(output(rendered), /Delete report: a[\s\S]*\.deleted/);
-  assert.equal(control(rendered, 'restore-selected'), undefined, 'a deleted set is no longer selected');
+  assert.equal(chosen(rendered, 'restore'), undefined, 'a deleted set is no longer selected');
   assert.equal(requests.length, 3, 'no dry run is fetched for nothing');
 });
 
@@ -174,7 +177,7 @@ test('Overwrite arms with its own wording and fetches a new dry run afterwards',
   pick(card, 'saved:b').click();
   requests[0].reply('preview b');
   await settle();
-  const overwrite = control(card, 'overwrite-selected');
+  const overwrite = chosen(card, 'overwrite');
   overwrite.click();
   assert.equal(overwrite.textContent, 'Confirm: overwrite b');
   overwrite.click();
@@ -221,15 +224,15 @@ test('reselecting a row mid-delete leaves all three of its buttons disabled', as
   pick(card, 'saved:a').click();
   requests[0].reply('preview a');
   await settle();
-  confirmClick(control(card, 'delete-selected'));
+  confirmClick(chosen(card, 'delete'));
   assert.equal(requests[1].body.action, 'delete');
   pick(card, 'saved:a').click();
-  const fresh = ['restore', 'overwrite', 'delete'].map(kind => control(card, `${kind}-selected`));
+  const fresh = ['restore', 'overwrite', 'delete'].map(kind => chosen(card, kind));
   assert.deepEqual(fresh.map(element => element.disabled), [true, true, true]);
   pick(card, 'saved:b').click();
-  assert.equal(control(card, 'delete-selected').disabled, false, 'another row stays usable');
+  assert.equal(chosen(card, 'delete').disabled, false, 'another row stays usable');
   requests[1].reply('Moved');
   await settle();
   await settle();
-  assert.equal(control(rendered, 'restore-selected'), undefined);
+  assert.equal(chosen(rendered, 'restore'), undefined);
 });

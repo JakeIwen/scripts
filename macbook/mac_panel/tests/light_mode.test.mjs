@@ -5,7 +5,7 @@ import {section} from './dom_fixture.mjs';
 document.addEventListener ??= () => {};
 globalThis.Node ??= class {};
 const overview = await import('../static/section_overview.mjs');
-const {register, refresh} = await import('../static/panel_sections.mjs');
+const {register, redraw, refresh, state} = await import('../static/panel_sections.mjs');
 const root = section('overview');
 register([{id: 'overview', title: 'Overview', ...overview}]);
 const walk = (element, result = []) => {
@@ -74,5 +74,21 @@ test('posts exact reversible request and guards duplicate actions across refresh
   await settle();
   const {notice} = await import('../static/panel_dom.mjs');
   notice('overview', '');
+  assert.equal(switchOf(root.parts['.content']).attributes['aria-checked'], 'false');
+});
+
+test('redrawing from the registry reads Light mode zero times and keeps its freshness', async () => {
+  const calls = [];
+  globalThis.fetch = async path => {
+    calls.push(path);
+    return response(daytime);
+  };
+  await refresh('overview');
+  const loaded = state.overview.updatedAt;
+  const before = switchOf(root.parts['.content']);
+  redraw('overview');
+  assert.equal(calls.length, 1);
+  assert.equal(state.overview.updatedAt, loaded);
+  assert.notEqual(switchOf(root.parts['.content']), before);
   assert.equal(switchOf(root.parts['.content']).attributes['aria-checked'], 'false');
 });

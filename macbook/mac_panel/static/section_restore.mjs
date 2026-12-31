@@ -1,10 +1,11 @@
 // llm-restore: the CLI owns its crontab block and saved sets; the page flips the snapshot switch and relays
 // restore/save (restore_snapshots.mjs).
-import {card, info, kv, node, settingRow, tag, timeNode, toggle} from './panel_dom.mjs';
+import {card, info, kv, node, notice, settingRow, tag, timeNode, toggle} from './panel_dom.mjs';
 import {action, refresh} from './panel_sections.mjs';
 import {stageAction} from './search_actions.mjs';
 import {JOBS_COPY} from './section_copy.mjs';
-import {AUTO_KEY, NAME_KEY, SNAPSHOT_ANCHOR, selectSavedSet, snapshotCard} from './restore_snapshots.mjs';
+import {AUTO_KEY, NAME_KEY, SNAPSHOT_ANCHOR, savedSetButton, selectSavedSet, snapshotCard} from './restore_snapshots.mjs';
+import {goTo} from './shell.mjs';
 import {Level, status} from './status_cell.mjs';
 
 const SECTION = 'llm-restore';
@@ -36,6 +37,15 @@ export function render(data) {
   return {node: root, summary, level};
 }
 
+// Arms a saved set's own button, or nothing: a search result can outlive the set it names, and the selection
+// can move before the button is reached.
+function stageSaved(name, kind) {
+  const onMissing = () => notice(SECTION, COPY.gone(name), 'error');
+  if (selectSavedSet(name)) return stageAction(SECTION, SNAPSHOT_ANCHOR, savedSetButton(kind, name), {arm: true, onMissing});
+  goTo(SECTION, SNAPSHOT_ANCHOR); // the notice sits in this section
+  return onMissing();
+}
+
 export function searchItems(data) {
   const sets = data.saved.map(set => set.name);
   return [{
@@ -49,17 +59,12 @@ export function searchItems(data) {
   }, ...data.saved.map(set => ({
     // The name is in this title (not in Delete/Overwrite's), so a bare name query lands on Restore first.
     title: `Restore snapshot ${set.name}`, subtitle: `${set.sessions} sessions`, keywords: ['llmrestore', 'reopen', 'saved'], anchor: SNAPSHOT_ANCHOR,
-    actions: [{label: 'Select to restore', run: () => {
-      selectSavedSet(set.name);
-      stageAction(SECTION, SNAPSHOT_ANCHOR, 'restore-selected', {arm: true});
-    }}],
+    target: set.name,
+    actions: [{label: 'Select to restore', run: () => stageSaved(set.name, 'restore')}],
   })), ...data.saved.flatMap(set => [['Delete', 'delete'], ['Overwrite', 'overwrite']].map(([verb, kind]) => ({
-    title: `${verb} a saved snapshot`, subtitle: `${set.name} · kept in saved/.deleted/`,
+    title: `${verb} a saved snapshot`, subtitle: `${set.name} · kept in saved/.deleted/`, target: set.name,
     keywords: ['llmrestore', 'snapshot', 'saved', kind], anchor: SNAPSHOT_ANCHOR,
-    actions: [{label: `${verb}…`, run: () => {
-      selectSavedSet(set.name);
-      stageAction(SECTION, SNAPSHOT_ANCHOR, `${kind}-selected`, {arm: true});
-    }}],
+    actions: [{label: verb, run: () => stageSaved(set.name, kind)}],
   }))), {
     title: 'llm-restore snapshots', subtitle: data.enabled ? 'on' : 'off', keywords: ['llmrestore', 'sessions', 'claude', 'codex', 'snapshot'],
     anchor: SNAPSHOTS,

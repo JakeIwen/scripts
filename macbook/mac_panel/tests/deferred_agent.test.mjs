@@ -1,19 +1,31 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {Element} from './dom_fixture.mjs';
 
 document.addEventListener ??= () => {};
 globalThis.Node ??= Element;
 document.createElementNS ??= (_namespace, tag) => new Element(tag);
-const {agentBody, agentProblemsFromError, validateAgent} = await import('../static/deferred_agent_form.mjs');
+const {FULL_ID, agentBody, agentProblemsFromError, validateAgent: validate} = await import('../static/deferred_agent_form.mjs');
 const {agentTags, relaunchConfirm} = await import('../static/deferred_agent_job.mjs');
 const {addAgentForm, modelControl} = await import('../static/section_deferred_agent.mjs');
 const {render, searchItems} = await import('../static/section_deferred.mjs');
 const {Level} = await import('../static/status_cell.mjs');
 
+const CHOICES = {models: {mac: ['haiku', 'sonnet', 'opus', 'fable'], vanpi: ['astra', 'sol', 'terra', 'luna']},
+  default_model: {mac: 'haiku', vanpi: 'sol'}, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'medium'};
+const validateAgent = values => validate(values, CHOICES);
 const mac = {host: 'mac', due: '2026-11-20T09:30', name: 'check-build', description: '', prompt: 'Check the build.\n',
   pi_prompt_path: '', model: '', effort: 'medium', cwd: '', ready: '', attempts: '', timeout: '', run_timeout: ''};
 const vanpi = {...mac, host: 'vanpi', prompt: '', pi_prompt_path: '/home/pi/briefs/can scan.md', model: 'astra', run_timeout: '30'};
+// Waits for what a click leads to, rather than for a fixed time.
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${condition}`);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
 const RELAUNCH = 'Confirm: The previous Pi attempt d0123456789abcdef may still be active; this starts another run';
 
 const walk = element => [element, ...(element.childNodes ?? []).flatMap(child => (child instanceof Element ? walk(child) : []))];
@@ -34,6 +46,7 @@ test('each bad field is named', () => {
   assert.deepEqual(Object.keys(validateAgent({...vanpi, model: 'haiku', pi_prompt_path: 'relative.md', run_timeout: '0'})).sort(),
     ['model', 'pi_prompt_path', 'run_timeout']);
   assert.deepEqual(Object.keys(validateAgent({...mac, model: 'Sonnet!'})), ['model']);
+  assert.equal(validateAgent({...mac, model: FULL_ID}).model, 'Enter the full model ID.');
   assert.match(validateAgent({...vanpi, prompt: 'both'}).prompt, /not both/);
   assert.match(validateAgent({...vanpi, pi_prompt_path: ''}).prompt, /Pi prompt file/);
   assert.equal(validateAgent({...mac, ready: 'x'.repeat(501)}).ready, 'One line, at most 500 characters.');
@@ -56,7 +69,9 @@ test('server messages map to the field they name', () => {
     'Invalid job name': 'name', 'Due time must be YYYY-MM-DD HH:MM': 'due', 'run_timeout must be positive': 'run_timeout',
     'timeout must be positive': 'timeout', 'Pi prompt path must be one absolute path of at most 1024 characters': 'pi_prompt_path',
     'Prompt must be non-blank text without NUL': 'prompt', 'cwd must be the canonical path of an existing folder under your home folder': 'cwd',
-    'model must be astra, sol or luna on vanpi, or a Claude model name on the Mac': 'model',
+    'model on vanpi must be one of astra, sol, terra, luna': 'model',
+    'model on the Mac must be haiku, sonnet, opus, fable or a full claude- model ID, either optionally ending [1m]': 'model',
+    'effort must be one of low, medium, high, xhigh, max': 'effort',
     'ready must be one line of at most 500 characters': 'ready', 'deferred.zsh: job 2026-11-20-x already exists': 'form',
   };
   Object.entries(cases).forEach(([message, field]) => assert.deepEqual(Object.keys(agentProblemsFromError(message)), [field], message));
@@ -104,20 +119,106 @@ test('retrying an unknown launch says it may start a second run', () => {
   assert.equal(ordinary.classes.has('armed'), false);
 });
 
+const rowOf = (form, key) => walk(form).find(element => element.className === 'setting' && byKey(element, `agent-${key}`));
+const choose = (control, value) => {
+  control.value = value;
+  control.dispatchEvent(new Event('change'));
+};
+
+test('each Mac model name is judged by its form, as the CLI judges it', () => {
+  const cases = JSON.parse(readFileSync(new URL('../../tests/mac_model_names.json', import.meta.url)));
+  cases.accepted.forEach(model => assert.deepEqual(validateAgent({...mac, model}), {}, model));
+  cases.refused.forEach(model => assert.match(validateAgent({...mac, model}).model, /haiku, sonnet, opus, fable/, model));
+});
+
 test('the model control follows the host and vanpi-only rows hide on the Mac', () => {
-  assert.equal(modelControl('vanpi').tagName, 'SELECT');
-  assert.deepEqual(modelControl('vanpi').childNodes.map(option => option.value), ['astra', 'sol', 'luna']);
-  assert.equal(modelControl('mac').tagName, 'INPUT');
-  const form = addAgentForm();
-  const host = byKey(form, 'agent-host');
-  const runTimeoutRow = walk(form).find(element => element.className === 'setting' && byKey(element, 'agent-run_timeout'));
-  assert.equal(runTimeoutRow.hidden, true);
-  assert.equal(byKey(form, 'agent-model').tagName, 'INPUT');
-  host.value = 'vanpi';
-  host.dispatchEvent(new Event('change'));
-  assert.equal(runTimeoutRow.hidden, false);
-  assert.equal(byKey(form, 'agent-model').tagName, 'SELECT');
+  const values = control => control.childNodes.map(option => option.value);
+  assert.deepEqual(values(modelControl('vanpi', CHOICES)), ['astra', 'sol', 'terra', 'luna']);
+  assert.deepEqual(values(modelControl('mac', CHOICES)), ['haiku', 'sonnet', 'opus', 'fable', FULL_ID]);
+  const form = addAgentForm(CHOICES);
+  assert.equal(rowOf(form, 'run_timeout').hidden, true);
+  assert.equal(byKey(form, 'agent-model').value, 'haiku');
+  choose(byKey(form, 'agent-host'), 'vanpi');
+  assert.equal(rowOf(form, 'run_timeout').hidden, false);
   assert.equal(byKey(form, 'agent-model').value, 'sol');
+  assert.equal(byKey(form, 'agent-model-id'), undefined);
+});
+
+// The real add form, filled in for a Mac job, with what it posts and the errors it puts under the Model row.
+async function macForm() {
+  const {section} = await import('./dom_fixture.mjs');
+  const {register, isLoading} = await import('../static/panel_sections.mjs');
+  section('deferred');
+  register([{id: 'deferred', endpoint: '/api/deferred', render: () => ({node: new Element(), summary: '', level: 'ok'})}]);
+  const posts = [];
+  globalThis.fetch = async (path, init) => {
+    if (init.method === 'POST') posts.push(JSON.parse(init.body));
+    return {ok: true, status: 200, json: async () => data([])};
+  };
+  const form = addAgentForm(CHOICES);
+  const errors = [];
+  form.querySelectorAll = () => { errors.length = 0; return []; };
+  rowOf(form, 'model').after = element => errors.push(text(element));
+  Object.entries({...mac, model: undefined, effort: undefined, host: undefined}).forEach(([key, value]) => {
+    if (value !== undefined) byKey(form, `agent-${key}`).value = value;
+  });
+  // Arm and confirm. The button ignores clicks while its handler runs, so each submit waits for it to come back.
+  const submit = async () => {
+    errors.length = 0;
+    const button = byKey(form, 'add-agent-job');
+    button.click();
+    button.click();
+    await until(() => !button.disabled);
+  };
+  const sent = async count => until(() => posts.length === count && !isLoading('deferred'));
+  return {form, posts, errors, submit, sent, model: byKey(form, 'agent-model'), typed: byKey(form, 'agent-model-id')};
+}
+
+test('Full model ID reveals a text field whose value is what gets checked and sent', async () => {
+  const {model, typed, posts, submit, sent} = await macForm();
+  assert.equal(typed.hidden, true);
+  choose(model, FULL_ID);
+  assert.equal(typed.hidden, false);
+  choose(model, 'sonnet');
+  assert.equal(typed.hidden, true);
+  choose(model, FULL_ID);
+  typed.value = 'claude-newname-7';
+  await submit();
+  await sent(1);
+  assert.equal(posts[0].model, 'claude-newname-7');
+});
+
+test('a blank full model ID is refused on the Model row and nothing is sent', async () => {
+  const {model, typed, posts, errors, submit, sent} = await macForm();
+  choose(model, FULL_ID);
+  for (const blank of ['', '   ', '\t ']) {
+    typed.value = blank;
+    await submit();
+    assert.deepEqual(errors, ['Enter the full model ID.'], JSON.stringify(blank));
+  }
+  // A refused form posts nothing, so the one post a good value then makes is the first.
+  typed.value = 'claude-newname-7';
+  await submit();
+  await sent(1);
+  assert.deepEqual(posts.map(body => body.model), ['claude-newname-7']);
+});
+
+test('a padded full model ID is sent without the padding', async () => {
+  const {model, typed, posts, errors, submit, sent} = await macForm();
+  choose(model, FULL_ID);
+  typed.value = '  claude-sonnet-5-6[1m] ';
+  await submit();
+  assert.deepEqual(errors, []);
+  await sent(1);
+  assert.equal(posts[0].model, 'claude-sonnet-5-6[1m]');
+});
+
+test('a payload without choices says so instead of offering a form', () => {
+  const {node} = render(data([]));
+  assert.match(text(node), /did not list the model and effort choices/);
+  assert.equal(byKey(node, 'agent-model'), undefined);
+  assert.equal(byKey(node, 'add-agent-job'), undefined);
+  assert.ok(byKey(render({...data([]), agent_choices: CHOICES}).node, 'agent-model'));
 });
 
 test('search offers the agent form', () => {
@@ -156,7 +257,7 @@ test('a vanpi job has no attempts: the form hides the row and the body omits it;
   assert.equal('attempts' in agentBody({...vanpi, attempts: '3'}), false);
   assert.equal(agentBody({...mac, attempts: '3'}).attempts, 3);
   assert.deepEqual(validateAgent({...vanpi, attempts: 'x'}), {});
-  const form = addAgentForm();
+  const form = addAgentForm(CHOICES);
   const row = walk(form).find(element => element.className === 'setting' && byKey(element, 'agent-attempts'));
   assert.equal(row.hidden, false);
   const host = byKey(form, 'agent-host');
@@ -252,12 +353,12 @@ test('a resumed run-now task reports with the Pi-aware wording; a 409 on retry s
   globalThis.setTimeout = (fn, ms) => realTimeout(fn, ms === 2000 ? 0 : ms);
   try {
     const {node} = render({...data([{...job, state: 'pending', remote_state: 'running', relaunch_id: null}]), tasks: [running]});
-    await new Promise(resolve => realTimeout(resolve, 50));
+    await until(() => /still running/.test(root.parts['.notice'].textContent));
     assert.match(root.parts['.notice'].textContent, /pi-check: still running on vanpi; a later check collects it/);
     const retry = byKey(render(data([job])).node, `retry-${job.id}`);
     retry.click();
     retry.click();
-    await new Promise(resolve => realTimeout(resolve, 50));
+    await until(() => loads >= 2 && /may still be active/.test(root.parts['.notice'].textContent));
     assert.match(root.parts['.notice'].textContent, /may still be active/);
     assert.ok(loads >= 2, 'the section reloaded after the 409');
     assert.ok(node);
@@ -268,7 +369,7 @@ test('a resumed run-now task reports with the Pi-aware wording; a 409 on retry s
 
 test('Abandon belongs to the Pi attempt whose stop was refused, and the request names that attempt', async () => {
   const {section} = await import('./dom_fixture.mjs');
-  const {register} = await import('../static/panel_sections.mjs');
+  const {register, isLoading} = await import('../static/panel_sections.mjs');
   section('deferred');
   register([{id: 'deferred', endpoint: '/api/deferred', render: () => ({node: new Element(), summary: '', level: 'ok'})}]);
   const first = 'd0123456789abcdef';
@@ -282,17 +383,17 @@ test('Abandon belongs to the Pi attempt whose stop was refused, and the request 
     }
     return {ok: true, status: 200, json: async () => data([])};
   };
-  const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+  const settled = count => until(() => posts.length === count && !isLoading('deferred'));
   assert.equal(byKey(render(data([running])).node, `abandon-${job.id}`), undefined);
   const cancel = byKey(render(data([running])).node, `cancel-${job.id}`);
   cancel.click();
   cancel.click();
-  await settle();
+  await settled(1);
   const abandon = byKey(render(data([running])).node, `abandon-${job.id}`);
   abandon.click();
   assert.match(text(abandon), new RegExp(`leave Pi attempt ${first} alone`));
   abandon.click();
-  await settle();
+  await settled(2);
   assert.deepEqual(posts.at(-1), {action: 'cancel', id: job.id, confirmed: true, abandon: true, attempt: first});
   const second = 'dfedcba9876543210';
   const replaced = {...running, remote_run: `1120-100000-abcd-${second}`, remote_token: second};

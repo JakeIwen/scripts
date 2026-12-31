@@ -2,7 +2,9 @@
 import {RANGES, rangeToggle, rangeWindow, stateStrip} from './charts.mjs';
 import {api} from './panel_api.mjs';
 import {emptyState, node} from './panel_dom.mjs';
+import {whenShown} from './shown_section.mjs';
 
+const SECTION = 'services';
 const CACHE_MS = 60000;
 const cache = new Map();
 let range = '24h';
@@ -17,8 +19,10 @@ function load(key) {
   return promise;
 }
 
-/** Draws every `.history-slot` under `root` for the current range. */
-export function fillSlots(root) {
+/** Draws every `.history-slot` under `root` for the current range, once the Services section is on screen. */
+export const fillSlots = root => whenShown(SECTION, () => drawSlots(root));
+
+function drawSlots(root) {
   const slots = [...root.querySelectorAll('.history-slot')];
   const asked = range;
   slots.forEach(slot => { slot.dataset.range = asked; });
@@ -30,7 +34,9 @@ export function fillSlots(root) {
         : emptyState('No history recorded for this range yet'));
     });
   }).catch(() => {
-    slots.forEach(slot => slot.replaceChildren(node('p', 'History is unavailable', 'muted small')));
+    slots.forEach(slot => {
+      if (slot.dataset.range === asked) slot.replaceChildren(node('p', 'History is unavailable', 'muted small'));
+    });
   });
 }
 

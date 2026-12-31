@@ -89,6 +89,36 @@ function markUpdated(id) {
 // one with `load()` fetches its payload itself (a section drawing from more than one endpoint).
 const load = entry => (entry.load ? entry.load() : entry.endpoint === null ? null : api(entry.endpoint ?? `/api/${entry.id}`));
 
+// Swaps a section's content for a fresh render of `value`, keeping what the reader had open and focused.
+function draw(entry, content, value) {
+  // Disclosures keep the state the reader gave them; ones new to this render keep the renderer's default.
+  const open = new Map([...content.querySelectorAll('details')].map(x => [x.dataset.key, x.open]));
+  const focus = focusKey(content);
+  const result = entry.render(value);
+  content.replaceChildren(result.node);
+  content.querySelectorAll('details').forEach(x => { if (open.has(x.dataset.key)) x.open = open.get(x.dataset.key); });
+  restoreFocus(content, focus);
+  return result;
+}
+
+/**
+ * Re-renders a section from the payload it already holds, fetching nothing and leaving its freshness alone.
+ * For a section that shows other sections' state.
+ */
+export function redraw(id) {
+  const reason = editingReason(id);
+  if (reason) {
+    markPaused(id, reason);
+    return;
+  }
+  // A load in flight renders the newest state itself.
+  if (busy.has(id)) return;
+  // Search indexes a section only once it has a payload.
+  const payload = state[id]?.payload ?? {};
+  const {summary, level} = draw(registry.get(id), sectionPart(id, '.content'), payload);
+  record(id, {payload, summary, level});
+}
+
 export async function refresh(id, {whenIdle = false} = {}) {
   if (whenIdle && pauseForEditing(id)) return;
   if (busy.has(id)) return;
@@ -98,13 +128,7 @@ export async function refresh(id, {whenIdle = false} = {}) {
   try {
     const value = await load(entry);
     if (whenIdle && pauseForEditing(id)) return;
-    // Disclosures keep the state the reader gave them; ones new to this render keep the renderer's default.
-    const open = new Map([...content.querySelectorAll('details')].map(x => [x.dataset.key, x.open]));
-    const focus = focusKey(content);
-    const result = entry.render(value);
-    content.replaceChildren(result.node);
-    content.querySelectorAll('details').forEach(x => { if (open.has(x.dataset.key)) x.open = open.get(x.dataset.key); });
-    restoreFocus(content, focus);
+    const result = draw(entry, content, value);
     pendingRefreshes.delete(id);
     markUpdated(id);
     record(id, {payload: value, summary: result.summary, level: result.level, updatedAt: Date.now(), error: null});
@@ -113,7 +137,9 @@ export async function refresh(id, {whenIdle = false} = {}) {
     failedLoads.add(id);
     notice(id, error.message, 'error');
     record(id, {summary: 'unavailable', level: Level.ERROR, error: error.message});
-    if (content.querySelector('.loading, .load-error')) {
+    // Only a section that never loaded has nothing to keep. A loaded one may hold typed input beside a
+    // chart's own loading placeholder.
+    if (!loadedAt.has(id)) {
       content.replaceChildren(loadError('Could not load this section.', () => refresh(id)));
     }
   } finally {

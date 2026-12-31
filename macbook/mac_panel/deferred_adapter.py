@@ -22,9 +22,9 @@ DUE = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$')
 TOKEN = re.compile(r'^d[0-9a-f]{16}$')
 RUN_ID = re.compile(r'^\d{4}-\d{6}-[0-9a-f]{4}(?:-[a-z0-9][a-z0-9-]*)?$')
 ACTIONS = frozenset(('cancel', 'retry', 'run-now', 'reschedule'))
-MAC_MODEL = re.compile(r'^[a-z0-9][a-z0-9.\[\]-]{0,63}$')
-PI_TIERS = ('astra', 'sol', 'luna')  # pi_agent.py --agent; a vanpi job's model
-EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
+# deferred.zsh mac_model_ok: a Mac model is a listed alias or a full ID of this form, optionally [1m].
+MAC_FULL_MODEL = re.compile(r'claude-[a-z0-9.-]+')
+MODEL_LIMIT = 64
 PATH_LIMIT, READY_LIMIT = 1024, 500
 # deferred.zsh cancel: a vanpi run may still be active, so the job was kept (`--abandon` overrides).
 CANCEL_REFUSED = 6
@@ -66,6 +66,27 @@ def encodable(value):
     except UnicodeEncodeError:
         return False
     return '\0' not in value
+
+
+def decode_choices(value):
+    """The add-agent choices of a listing, or None when it carries none."""
+    if value.get('agent_choices') is None:
+        return None
+    choices = field(value, 'agent_choices', dict)
+    models, defaults = field(choices, 'models', dict), field(choices, 'default_model', dict)
+    lists = [field(choices, 'efforts', list), *(field(models, host.value, list) for host in AgentHost)]
+    if not all(items and all(isinstance(item, str) for item in items) for items in lists):
+        raise ApiError(502, 'Invalid agent choices')
+    if (field(choices, 'default_effort', str) not in choices['efforts']
+            or any(field(defaults, host.value, str) not in models[host.value] for host in AgentHost)):
+        raise ApiError(502, 'Invalid agent choice defaults')
+    return choices
+
+
+def mac_model_ok(model, aliases):
+    """The form of a Mac model name, never that the model exists."""
+    base = model.removesuffix('[1m]')
+    return len(model) <= MODEL_LIMIT and (base in aliases or MAC_FULL_MODEL.fullmatch(base) is not None)
 
 
 def decode_jobs(value):
@@ -148,7 +169,7 @@ class DeferredAdapter:
 
     def read(self) -> DeferredPayload:
         value = decode_jobs(json_result(self.runner.run((*DEFERRED, 'list', '--json'))))
-        return {**value, 'tasks': self.tasks.list(Section.DEFERRED)}
+        return {**value, 'agent_choices': decode_choices(value), 'tasks': self.tasks.list(Section.DEFERRED)}
 
     def mutate(self, body):
         object_fields(body, ('action',), ('id', 'due', 'confirmed', 'name', 'description', 'abandon', 'attempt',
@@ -240,7 +261,6 @@ class DeferredAdapter:
         object_fields(body, ('action', 'name', 'due', 'description', 'host', 'confirmed'),
                       ('attempts', 'timeout', *AGENT_FIELDS))
         confirm(body)
-        options, prompt, pi_path = agent_options(body)
         name = field(body, 'name', str, status=400)
         if not NAME.fullmatch(name):
             raise ApiError(400, f'Invalid job name: lower-case letters, digits and dashes, at most {NAME_LIMIT}')
@@ -248,6 +268,10 @@ class DeferredAdapter:
         description = field(body, 'description', str, status=400)
         if not encodable(description):
             raise ApiError(400, 'Description must be UTF-8 text without NUL')
+        choices = self.read()['agent_choices']  # after the checks that need no CLI call
+        if choices is None:
+            raise ApiError(502, 'The deferred CLI did not list the agent choices; nothing was added')
+        options, prompt, pi_path = agent_options(body, choices)
         argv = (*DEFERRED, 'add-agent', *options)
         if pi_path is not None:
             result = checked(self.runner.run((*argv, due, name, f'vanpi:{pi_path}', description)))
@@ -338,22 +362,32 @@ def mac_directory(cwd):
     return canonical and one_line(cwd, PATH_LIMIT) and (cwd == home or cwd.startswith(home + '/'))
 
 
-def agent_options(body):
+def model_and_effort(body, host, choices):
+    """The --model and --effort flags, checked against the CLI's own choices."""
+    options = []
+    if 'model' in body:
+        model = field(body, 'model', str, status=400)
+        models = choices['models'][host]
+        if host == AgentHost.VANPI and model not in models:
+            raise ApiError(400, f'model on vanpi must be one of {", ".join(models)}')
+        if host == AgentHost.MAC and not mac_model_ok(model, models):
+            raise ApiError(400, f'model on the Mac must be {", ".join(models)} or a full claude- model ID, '
+                                'either optionally ending [1m]')
+        options += ['--model', model]
+    if 'effort' in body:
+        if field(body, 'effort', str, status=400) not in choices['efforts']:
+            raise ApiError(400, f'effort must be one of {", ".join(choices["efforts"])}')
+        options += ['--effort', body['effort']]
+    return options
+
+
+def agent_options(body, choices):
     """The add-agent flags for a request body, plus (prompt text, Pi prompt path)."""
     host = field(body, 'host', str, status=400)
     if host not in tuple(AgentHost):
         raise ApiError(400, 'host must be mac or vanpi')
     prompt, pi_path = agent_prompt(body, host)
-    options = ['--host', host]
-    if 'model' in body:
-        model = field(body, 'model', str, status=400)
-        if not (model in PI_TIERS if host == AgentHost.VANPI else MAC_MODEL.fullmatch(model)):
-            raise ApiError(400, 'model must be astra, sol or luna on vanpi, or a Claude model name on the Mac')
-        options += ['--model', model]
-    if 'effort' in body:
-        if field(body, 'effort', str, status=400) not in EFFORTS:
-            raise ApiError(400, 'effort must be low, medium, high, xhigh or max')
-        options += ['--effort', body['effort']]
+    options = ['--host', host, *model_and_effort(body, host, choices)]
     cwd = field(body, 'cwd', str, status=400) if 'cwd' in body else None
     if host == AgentHost.MAC:
         cwd = cwd or str(HOME)  # never the panel's own working directory
