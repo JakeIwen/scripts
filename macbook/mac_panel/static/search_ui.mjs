@@ -14,19 +14,40 @@ function liveIndex() {
   return buildIndex({sections: entries, groups: GROUPS, payloadOf: id => state[id]?.payload});
 }
 
+// Two results can share a title (log basenames, cron programs); their actions need the subtitle to tell them apart.
+const repeatedTitles = items => new Set(items.map(item => item.title).filter((title, at, all) => all.indexOf(title) !== at));
+
 // One listbox entry per thing Enter or a click can do. An action is its own option, never a button nested in its
 // result's option: the input keeps focus, so only options are reachable with Up and Down.
-const choicesOf = items => items.flatMap(item => [{item}, ...(item.actions ?? []).map(action => ({item, action}))]);
+const choicesOf = items => {
+  const repeated = repeatedTitles(items);
+  return items.flatMap(item => [{item}, ...(item.actions ?? []).map(action => ({item, action, ambiguous: repeated.has(item.title)}))]);
+};
 
-function optionRow({item, action}, index) {
+// Running an option with Enter moves focus to a real control while the key is still down, and its auto-repeat would
+// arm it, press it or submit its field. Controls are replaced by redraws, so the block sits on the window instead:
+// no Enter gets past it until that key is released. Returns the call that starts a block.
+function enterGuard() {
+  let held = null;
+  addEventListener('keydown', event => {
+    if (held === null || event.key !== 'Enter') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  addEventListener('keyup', event => { if (event.key === 'Enter' && event.code === held) held = null; }, true);
+  addEventListener('blur', () => { held = null; }); // a key released in another window sends no keyup here
+  return event => { held = event.code; };
+}
+
+function optionRow({item, action, ambiguous}, index) {
   const row = node('div', null, action ? 'search-result search-action' : 'search-result');
   row.id = `search-result-${index}`;
   row.setAttribute('role', 'option');
   row.setAttribute('aria-selected', 'false');
   row.dataset.index = index;
   const text = node('div', null, 'search-text');
-  text.append(node('span', action ? `${action.label}: ${item.title}` : item.title, 'search-title'));
-  if (item.subtitle && !action) text.append(node('span', item.subtitle, 'search-subtitle'));
+  text.append(node('span', action ? `${action.label}: ${item.target ?? item.title}` : item.title, 'search-title'));
+  if (item.subtitle && (!action || ambiguous)) text.append(node('span', item.subtitle, 'search-subtitle'));
   row.append(text);
   const kind = !action && KIND_LABEL[item.kind];
   if (kind) row.append(node('span', kind, 'tag'));
@@ -38,12 +59,14 @@ export function setupSearch() {
   const list = document.getElementById('search-results');
   let shown = [];
   let active = -1;
+  const holdEnter = enterGuard();
 
   const rows = () => [...list.querySelectorAll('.search-result')];
   function close() {
     list.hidden = true;
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
+    shown = []; // nothing left for Enter or a stray click to run
     active = -1;
   }
   function highlight(index) {
@@ -79,11 +102,13 @@ export function setupSearch() {
   input.addEventListener('input', render);
   input.addEventListener('focus', () => { if (input.value.trim()) render(); });
   input.addEventListener('keydown', event => {
+    if (list.hidden && event.key !== 'Escape') return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (shown.length) highlight((active + (event.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length);
     } else if (event.key === 'Enter' && shown[active]) {
       event.preventDefault();
+      holdEnter(event);
       choose(shown[active]);
     } else if (event.key === 'Escape') {
       if (input.value) input.value = '';

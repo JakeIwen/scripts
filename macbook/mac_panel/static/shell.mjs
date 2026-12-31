@@ -161,7 +161,11 @@ export function revealAnchor(id, anchorId, {focus = false} = {}) {
   target.scrollIntoView({block: 'center'});
   target.classList.add('flash');
   setTimeout(() => target.classList.remove('flash'), FLASH_MS);
-  if (focus) target.querySelector('button:not(:disabled), input, select, a')?.focus({preventScroll: true});
+  // A setting row's info icon comes before its control; focus it only when there is nothing else to use.
+  if (focus) {
+    (target.querySelector('button:not(:disabled):not(.info-button), input:not(:disabled), select:not(:disabled), a')
+      ?? target.querySelector('.info-button'))?.focus({preventScroll: true});
+  }
   return true;
 }
 

@@ -22,6 +22,8 @@ test('search finds restore and take-snapshot rows, including saved set names, an
   assert.equal(search(items, 'take snapshot')[0].title, 'Take a session snapshot');
   assert.equal(search(items, 'focus-2026-11-06')[0].title, 'Restore snapshot focus-2026-11-06');
   assert.deepEqual(search(items, 'take snapshot')[0].actions.map(action => action.label), ['Name snapshot']);
+  assert.deepEqual(items.filter(item => item.target).map(item => `${item.actions[0].label}: ${item.target}`),
+    ['Select to restore: focus-2026-11-06', 'Delete: focus-2026-11-06', 'Overwrite: focus-2026-11-06']);
 });
 
 test('the snapshot card lists the automatic row and each saved set with its session count', () => {

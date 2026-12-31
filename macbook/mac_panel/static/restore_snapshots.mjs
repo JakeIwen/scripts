@@ -170,8 +170,10 @@ export function snapshotCard(data) {
 }
 
 // Search rows select a saved set (no request) so its Delete/Overwrite button exists to be focused or armed.
+// False when the latest listing no longer has it: the earlier selection stays, and arming would hit that set.
 export function selectSavedSet(name) {
   const key = `saved:${name}`;
   if (view.choose) view.choose(key);
   else view.key = key;
+  return view.key === key;
 }
