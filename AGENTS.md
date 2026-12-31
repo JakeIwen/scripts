@@ -430,88 +430,15 @@ compare it with this checkout. Deployed files may differ from the repository.
   beside a peer whose installed condition is not its declared scope. `trigger_install.F16`/
   `FUNCTION` give the key code and Function flag both F16 installers match.
   Setting `UserKeyMapping` replaces the whole list, so any other key remap joins that plist rather than getting its own agent.
-  `macbook/mac_panel/` is the Mac Panel, `http://127.0.0.1:8769/` (port 8769;
-  `macpanel` alias in `~/.zshrc`; BTT menu-bar icon and ctrl+opt+cmd+P from
-  `bettertouchtool/install_mac_panel_menu.py`): a stdlib server run by the login
-  LaunchAgent `com.jacobr.mac-panel` (gui domain, venv
-  `~/.local/share/mac-panel/venv`; `install.zsh`, controller `panel_service.py`
-  with prepare/install/status/start/stop/restart/verify/uninstall and
-  `sudoers --print|--script`; runtime files in ignored `tmp/mac-panel/`;
-  `MAC_PANEL_PORT` and `MAC_PANEL_STATE_DIR` run a second instance for
-  development). One adapter module per section, wire records in
-  `panel_contracts.py`, request guards (Host allowlist, per-instance token,
-  Origin + JSON on POST) in `request_guard.py`, `wire_validation.py` (every
-  armed POST needs `confirmed: true`, else 400), the only subprocess boundary in
-  `cli_runner.py`, display redaction in `log_redaction.py`. It changes tools only
-  through their own CLIs or `tool_settings` (crontab edits and run-now go
-  through `crontab_sync.py`, deferred add and add-agent through `deferred.zsh`); ntfy
-  config is read-only there, BTT repair is never exposed, and it never reads
-  pi/secrets. Controls: `services_adapter.py` starts, stops and restarts
-  LaunchAgents and restarts `com.jacobr.*` daemons through `sudo -n
-  /bin/launchctl kickstart -k system/<label>`, allowed by the one sudoers line
-  `sudoers_rule.py` renders (`/etc/sudoers.d/mac-panel-daemons`, installed by
-  Jacob from `panel_service.py sudoers --script`); long actions (automation
-  `async` actions such as codex-update `check-now`, cron run-now) run in
-  `background_tasks.py` and are polled at `GET /api/tasks/<id>`. Its Automations
-  section (`automations_adapter.py`) needs no per-tool panel code: it lists
-  `shared/automations/<tool>.json` declarations, runs each one's status command
-  and the declared actions by fixed argv. Its Logs section (`logs_adapter.py`,
-  `static/section_logs.mjs`) relays `macbook/scripts/log_rotate.py` and reads sizes and paths only. Its Resources
-  section runs without sudo: `resources_adapter.py` (single-flight snapshot, `GET`/`POST /api/resources`),
-  `process_table.py` (ps parse, `display_name`), `executable_name.py` (`proc_pidpath` base name for a
-  process whose argv[0] is a title), `process_invocation.py` (script or `-m` module read from
-  arguments only when they parse with confidence), `system_metrics.py`, `llm_sessions.py` (Claude registry
-  `~/.claude/sessions/<pid>.json`, Codex names guessed by rollout start time and never proven, `NameSource`), `resource_groups.py` (kinds and
-  membership; every Codex process, and a worker or gateway run by its own program inside a session, roots its own group),
-  `process_roles.py` (session, Codex, infra, compute and shell roles for safety: infra and compute by substring, a Codex
-  session only on a fully read line, an unsure parse protects), `signal_policy.py` (the one allow decision; protected by argv[0] and kernel name),
-  `process_hosting.py` (outside processes with a terminal or LLM root beneath them are blocked),
-  `signal_recheck.py` (before each signal, a fresh table and a fresh decision; `MUTATION_BUDGET`,
-  `StopCode` and the reply's `stopped`; the tree-size cap is `signal_policy.TREE_TARGET_LIMIT`) and `process_signals.py` (the mutate executor), and the page modules
-  `static/section_resources.mjs` + `resources_*.mjs`; the llm-restore cards are hosted inside the LLM
-  section (`section_usage.mjs`). `sampler.py` records each section's
-  level and a few values into the panel-owned SQLite history
-  `~/.local/state/mac-panel/history.sqlite` (`history_store.py`: per-series
-  thinning, 30-day prune; `GET /api/history`), and `usage_adapter.py` serves
-  `~/config/mac/usage-budget/usage_budget.py facts --json` (read-only cached
-  facts, no account identity) at `GET /api/usage`. Its page is ES modules in
-  `static/` with no build step: `app.mjs` (`MODULES` table, polling, panel
-  health), `shell.mjs` (Overview-first grouped sidebar nav, hashes, drawer below
-  900 px), `search.mjs`/`search_ui.mjs`/`search_actions.mjs` (Cmd-K search over
-  sections, settings fields, jobs, services, consumers and actions; a search
-  action only navigates and arms a button), `panel_sections.mjs` (state
-  registry, `refresh`/`action` and the dirty check polls obey), `panel_api.mjs`
-  (the only `fetch`), `dom_core.mjs`/`components.mjs`/`panel_dom.mjs` (armed
-  buttons, `card`, `kv`, `settingRow`, `toggle`, `info` icons with tap popovers,
-  notices, times), `charts.mjs` (inline-SVG `stateStrip`, `sparkline`, `gauge`,
-  `scheduleStrip`; geometry is Node-tested), `history_panel.mjs`,
-  `task_receipt.mjs`, `status_cell.mjs` (`Level` vocabulary), `tokens.css`
-  (dark theme from the van dashboard palette, light under `data-theme="light"`;
-  no `style` attributes under the CSP, dynamic geometry through CSS custom
-  properties), copy in `section_copy.mjs`, and one `section_<name>.mjs` per
-  section exporting `render` and optional `searchItems`, `attentionItems`,
-  `cardExtra`. `server.py` serves any lower-case `.mjs`/`.css` in `static/` at
-  the root; `tests/test_static_page.py` checks each module parses and its
-  imports resolve. Service log tails load on demand from
-  `GET /api/services/logs/<label>`, and `/healthz` reports `source_changed` so
-  the page offers a restart after edits to the panel's own Python.
-  Usage: `macbook/mac_panel/README.md`. `light_mode_adapter.py` runs the light
-  mode CLI (panel Python 3.11+, `PYTHONPATH=shared/python`) for `/api/light-mode`
-  and checks for expiry every minute on the installed panel, without a browser.
-  `light_mode/control.py` journals appearance and editor changes before mutation;
-  `appearance.py` owns System Events, `editors.py` and `jsonc.py` the Cursor/Code
-  overrides, and `sun.py` the offline time-zone city sunset estimate. Turn the
-  override off before stopping or uninstalling the panel.
-  `amphetamine_adapter.py` and `static/section_amphetamine.mjs` expose native
-  auto-lock settings through `macbook/scripts/amphetamine_control.py`.
-  Its `amphetamine/` package owns the preference/session records (`model.py`),
-  macOS commands (`native.py`), revision checks and rollback (`control.py`),
-  and the CLI/caffeinate lifetime (`cli.py`). It runs on system Python 3.9.
-  Native Amphetamine preferences remain authoritative; no polling agent or
-  parallel settings file is installed. Changes preserve an indefinite open-lid
-  session, refuse special sessions, and back up preferences under
-  `~/.local/state/amphetamine-control/`. Enabling starts a keep-awake session;
-  disabling auto-lock leaves an existing keep-awake session running.
+  `macbook/mac_panel/` is the Mac Panel, `http://127.0.0.1:8769/` (port 8769; the `macpanel` shell function and the BTT menu-bar item open it, and [the BTT README](macbook/bettertouchtool/README.md) owns that item and its shortcut). It runs as the login LaunchAgent `com.jacobr.mac-panel` (venv `~/.local/share/mac-panel/venv`; `install.zsh` and the controller `panel_service.py`). Install, operation, API contracts, safety limits and the frontend map are in [the panel README](macbook/mac_panel/README.md). Backend owners (one adapter module per section):
+  - Contracts and guards: `panel_contracts.py` (wire records); `request_guard.py` (Host, token, Origin and JSON checks); `wire_validation.py` (armed POSTs need `confirmed: true`); `cli_runner.py` (the only subprocess boundary); `log_redaction.py` (display redaction).
+  - Services and tasks: `services_adapter.py` (launchd state, on-demand log tails); `sudoers_rule.py` (the optional daemon-restart rule); `background_tasks.py` (async receipts).
+  - Tool sections: `automations_adapter.py` (fixed argv from `shared/automations/<tool>.json`, no panel code per tool); `deferred_adapter.py` (deferred jobs through `deferred.zsh`); `logs_adapter.py` (relays `log_rotate.py`: inventory and actions, not tails); `usage_adapter.py` (cached usage-budget facts at `GET /api/usage`); `restore_adapter.py` (llm-restore cards; Delete and Overwrite move saved snapshot files directly).
+  - Resources: `resources_adapter.py` (single-flight process snapshot and mutation entry); `process_table.py` (ps parse, `display_name`), `executable_name.py`, `process_invocation.py`, `system_metrics.py`, `llm_sessions.py` (`NameSource`) and `resource_groups.py` build the snapshot; `process_roles.py`, `process_hosting.py`, `signal_policy.py`, `signal_recheck.py` and `process_signals.py` own signal safety. The Claude registry is `~/.claude/sessions/<pid>.json`; Codex titles are not proven.
+  - History: `sampler.py` and `history_store.py` (bounded SQLite history).
+  - Mutations go through the owning CLI or `tool_settings`, except llm-restore's saved-set Delete and Overwrite (file renames in `restore_adapter.py`) and Resources signals (`process_signals.py`). ntfy config is read-only there, BTT repair is never exposed, and it never reads `pi/secrets`.
+  - Light mode: `light_mode_adapter.py` runs the light mode CLI (`macbook/scripts/light_mode_control.py`, panel Python 3.11+) for `/api/light-mode` and checks expiry every minute on the installed panel, without a browser. `macbook/scripts/light_mode/` owns rollback (`control.py`, which journals changes before mutation), System Events (`appearance.py`), editor overrides (`editors.py`, `jsonc.py`) and sunset (`sun.py`). Turn the override off before stopping or uninstalling the panel.
+  - Amphetamine: `amphetamine_adapter.py` invokes `macbook/scripts/amphetamine_control.py` with the panel's venv Python, not system Python. `macbook/scripts/amphetamine/` owns native preferences and sessions (`model.py`, `native.py`), rollback (`control.py`) and the CLI/assertion lifetime (`cli.py`). Enabling starts a keep-awake session; disabling auto-lock leaves an existing keep-awake session running.
   `macbook/scripts/ntfy_warning.py` is the one sender for `NTFY_WARNING_URL`
   warnings and, through `--topic-var`/`topic_var`, other topic variables such as
   `NTFY_MACBOOK_URL` (sourced privately from `pi/secrets/.bash_variables`, never in argv
