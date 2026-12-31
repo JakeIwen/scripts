@@ -309,6 +309,11 @@ export const JOBS_COPY = {
     lightModeBasis: {city: 'time-zone city estimate', zone: 'time-zone representative estimate', clock: '6pm fallback'},
     restoreInfo: 'The every-minute snapshot of open Claude Code and Codex sessions that llmrestore reopens after a reboot.',
     allSettings: 'All settings',
+    verdict: {
+      healthy: {line: 'Everything is healthy', summary: 'all healthy'},
+      checking: {line: 'Checking sections…', summary: 'checking sections'},
+      unverified: {line: 'Nothing needs attention, but health could not be determined for', summary: 'health unverified'},
+    },
   },
 };
 

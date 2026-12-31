@@ -5,7 +5,7 @@ import {action, refresh, sections, state} from './panel_sections.mjs';
 import {search, settingItems} from './search.mjs';
 import {JOBS_COPY, METERED_COPY} from './section_copy.mjs';
 import {sectionLink} from './shell.mjs';
-import {Level, status, worst} from './status_cell.mjs';
+import {Level, status} from './status_cell.mjs';
 
 const COPY = JOBS_COPY.overview;
 const FINDER_RESULTS = 6;
@@ -30,12 +30,22 @@ function attentionRows() {
   return rows.sort((a, b) => SEVERITY[a.level] - SEVERITY[b.level]);
 }
 
-function attentionCard(rows, entries) {
+// What an empty attention list means: health is claimed only for sections that reported it (idle is fine).
+function verdictOf(rows, entries) {
+  if (rows.length) return {level: rows[0].level, summary: `${rows.length} need${rows.length === 1 ? 's' : ''} attention`};
+  if (entries.some(entry => !state[entry.id])) return {level: Level.UNKNOWN, ...COPY.verdict.checking};
+  const unknown = entries.filter(entry => state[entry.id].level === Level.UNKNOWN).map(entry => entry.title);
+  if (!unknown.length) return {level: Level.OK, ...COPY.verdict.healthy};
+  const {line, summary} = COPY.verdict.unverified;
+  return {level: Level.UNKNOWN, summary, line: `${line} ${unknown.join(', ')}`};
+}
+
+function attentionCard(rows, entries, verdict) {
   const body = node('div');
   if (!rows.length) {
     const times = entries.map(entry => state[entry.id]?.updatedAt).filter(Boolean);
-    const line = node('p', 'Everything is healthy', 'overview-ok');
-    if (times.length) line.append(' · checked ', timeNode(Math.min(...times) / 1000));
+    const line = node('p', verdict.line, verdict.level === Level.OK ? 'overview-ok' : 'muted');
+    if (verdict.level === Level.OK && times.length) line.append(' · checked ', timeNode(Math.min(...times) / 1000));
     body.append(line);
   } else {
     const list = node('ul', null, 'attention');
@@ -46,7 +56,7 @@ function attentionCard(rows, entries) {
     });
     body.append(list);
   }
-  return card({title: 'Needs attention', level: rows.length ? rows[0].level : Level.OK, body, anchor: 'attention'});
+  return card({title: 'Needs attention', level: verdict.level, body, anchor: 'attention'});
 }
 
 const titleOf = id => sections().find(entry => entry.id === id)?.title ?? id;
@@ -187,15 +197,13 @@ export function searchItems() {
 export function render(payload) {
   const entries = sections().filter(entry => entry.id !== 'overview');
   const rows = attentionRows();
+  const verdict = verdictOf(rows, entries);
   const root = node('div', null, 'overview');
-  root.append(attentionCard(rows, entries), quickControls(payload));
+  root.append(attentionCard(rows, entries, verdict), quickControls(payload));
   const settings = card({title: 'Settings', body: settingsFinder(), anchor: 'settings-finder'});
   root.append(settings);
   const grid = node('div', null, 'card-grid');
   entries.forEach(entry => grid.append(sectionCard(entry)));
   root.append(grid);
-  const levels = entries.map(entry => state[entry.id]?.level).filter(Boolean);
-  const level = levels.length ? worst(levels.filter(item => item in SEVERITY)) : Level.UNKNOWN;
-  const summary = rows.length ? `${rows.length} need${rows.length === 1 ? 's' : ''} attention` : 'all healthy';
-  return {node: root, summary, level};
+  return {node: root, summary: verdict.summary, level: verdict.level};
 }
