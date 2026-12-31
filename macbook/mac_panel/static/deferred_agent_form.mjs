@@ -3,16 +3,17 @@
 import {NAME, NAME_PROBLEM} from './deferred_form.mjs';
 
 export const Host = Object.freeze({MAC: 'mac', VANPI: 'vanpi'});
-export const PI_TIERS = ['astra', 'sol', 'luna'];
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-export const DEFAULT_MODEL = {[Host.MAC]: 'haiku', [Host.VANPI]: 'sol'};
+// The Mac pick list's "Full model ID…" entry; never a model, so it is refused until the text field replaces it.
+export const FULL_ID = 'full-id';
 export const AGENT_FIELDS = ['host', 'due', 'name', 'description', 'prompt', 'pi_prompt_path', 'model', 'effort',
   'cwd', 'ready', 'attempts', 'timeout', 'run_timeout'];
 // Rows shown only for vanpi jobs, and only for Mac jobs: a vanpi job starts at most one Pi run by itself, so
 // it has no attempts to set.
 export const VANPI_ONLY = ['pi_prompt_path', 'run_timeout'];
 export const MAC_ONLY = ['attempts'];
-const MAC_MODEL = /^[a-z0-9][a-z0-9.[\]-]{0,63}$/;
+// deferred.zsh mac_model_ok: a Mac model is a listed alias or a full ID of this form, optionally [1m].
+const MAC_FULL_MODEL = /^claude-[a-z0-9.-]+$/;
+const MODEL_LIMIT = 64;
 const PATH_LIMIT = 1024;
 const READY_LIMIT = 500;
 // deferred.zsh refuses a shorter vanpi --timeout: a pass must launch and read the run once (deferred_adapter.PI_MIN_TIMEOUT).
@@ -41,17 +42,32 @@ function promptProblems(values, problems) {
   if (hasPath && !absolutePath(values.pi_prompt_path)) problems.pi_prompt_path = `An absolute path on vanpi, one line, at most ${PATH_LIMIT} characters.`;
 }
 
-/** values: the form's strings. Returns {field: message} for what is wrong, empty when the form can be sent. */
-export function validateAgent(values) {
+/** The form of a Mac model name, never that the model exists. */
+function macModelOk(model, aliases) {
+  const base = model.replace(/\[1m\]$/, '');
+  return model.length <= MODEL_LIMIT && (aliases.includes(base) || MAC_FULL_MODEL.test(base));
+}
+
+function modelProblem(values, choices) {
+  if (!values.model) return undefined;
+  const models = choices.models[values.host] ?? [];
+  if (isVanpi(values)) return models.includes(values.model) ? undefined : `Choose ${models.join(', ')}.`;
+  if (values.model === FULL_ID) return 'Enter the full model ID.';
+  return macModelOk(values.model, models) ? undefined
+    : `Use ${models.join(', ')}, or a full model ID starting claude- (lower-case letters, digits, dots, hyphens), optionally ending [1m].`;
+}
+
+/** values: the form's strings; choices: the payload's agent_choices. Returns {field: message} for what is wrong,
+ * empty when the form can be sent. */
+export function validateAgent(values, choices) {
   const problems = {};
   if (!Object.values(Host).includes(values.host)) problems.host = 'Choose where the prompt runs.';
   if (!values.due) problems.due = 'Choose when the job is due.';
   if (!NAME.test(values.name)) problems.name = NAME_PROBLEM;
   promptProblems(values, problems);
-  if (values.model && !(isVanpi(values) ? PI_TIERS.includes(values.model) : MAC_MODEL.test(values.model))) {
-    problems.model = isVanpi(values) ? `Choose ${PI_TIERS.join(', ')}.` : 'A Claude model name: lower-case letters, digits, dots, hyphens and brackets.';
-  }
-  if (!EFFORTS.includes(values.effort)) problems.effort = 'Choose an effort.';
+  const model = modelProblem(values, choices);
+  if (model) problems.model = model;
+  if (!choices.efforts.includes(values.effort)) problems.effort = 'Choose an effort.';
   if (values.cwd && !absolutePath(values.cwd)) problems.cwd = `An absolute path, one line, at most ${PATH_LIMIT} characters.`;
   if (values.ready && !oneLine(values.ready, READY_LIMIT)) problems.ready = `One line, at most ${READY_LIMIT} characters.`;
   NUMBERS.forEach(key => {

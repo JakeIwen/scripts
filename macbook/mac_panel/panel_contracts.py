@@ -128,9 +128,18 @@ class AutomationsPayload(TypedDict):
     automations: list[AutomationRecord]
 
 
+class AgentChoices(TypedDict):
+    """What `deferred.zsh add-agent` accepts; both maps are keyed by AgentHost."""
+    models: dict[str, list[str]]  # Mac aliases, Pi tiers
+    default_model: dict[str, str]
+    efforts: list[str]
+    default_effort: str
+
+
 class DeferredPayload(TypedDict):
     checker: dict
     jobs_dir: str
+    agent_choices: AgentChoices | None  # None when the CLI listed none
     jobs: list[dict]
     tasks: list[TaskRecord]
 
