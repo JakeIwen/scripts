@@ -276,8 +276,8 @@ class HistoryPayload(TypedDict):
 
 
 class UsageWindow(TypedDict):
-    used: float
-    left: float
+    used: float | None  # None with `left`: used up or nearly so, exact figure unknown
+    left: float | None
     resets_at: str | None
 
 
@@ -306,6 +306,12 @@ class UsageAvailability(TypedDict):
     gpt: str
 
 
+class UsageModels(TypedDict):
+    line: str
+    candidates: list[str]  # newer models than the agents use
+    mismatched: list[str]  # tiers whose agent file disagrees with the recorded model
+
+
 class _UsageRequired(TypedDict):
     fetched_at: str
     age_minutes: float
@@ -325,6 +331,7 @@ class UsagePayload(_UsageRequired, total=False):
     gpt_position: GptPosition
     lean: str
     lines: list[str]
+    models: UsageModels
     mode_source: str
     expires_at: str
     availability_detail: dict[str, dict[str, Any]]

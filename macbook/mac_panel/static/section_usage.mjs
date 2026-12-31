@@ -23,6 +23,10 @@ const AVAILABILITY_LEVEL = {ok: Level.OK, constrained: Level.WARN, out: Level.ER
 const FAMILY = {claude: 'Claude', gpt: 'Codex'};
 // Routing text keys the usage tool has sent; any other string key still shows under its own name.
 const ROUTE_LABELS = {workers: 'Workers', builders: 'Builders', review: 'Review', parents: 'Parents'};
+// A window with no percentage is one the adapter knows only as used up or nearly so.
+const usedUp = window => window.left === null;
+const isLow = window => usedUp(window) || window.left < LOW_PERCENT;
+const MODELS_NOTE = 'models: ';
 const lineLeft = (data, spec) => (spec.position ? data[spec.position]?.line_left : undefined);
 
 // One entry per allowance window; `key` is the facts field and, with `_left`, the history series.
@@ -34,12 +38,17 @@ const WINDOWS = [
   {key: 'codex_session', label: 'Codex, session window'},
 ];
 
+function windowMeter(spec, data) {
+  const window = data[spec.key];
+  if (usedUp(window)) return node('p', `${spec.label}: ${COPY.usedUp}`, 'warning');
+  return gauge({value: window.left, max: PERCENT, marker: lineLeft(data, spec), label: spec.label, format: percent});
+}
+
 function windowGauge(spec, data) {
   const window = data[spec.key];
   if (!window) return null;
-  const marker = lineLeft(data, spec);
   const result = node('div');
-  result.append(gauge({value: window.left, max: PERCENT, marker, label: spec.label, format: percent}));
+  result.append(windowMeter(spec, data));
   if (window.resets_at) {
     const caption = node('p', 'Resets ', 'muted small');
     caption.append(timeNode(window.resets_at));
@@ -94,6 +103,12 @@ function withInfo(content, help) {
   return result;
 }
 
+function modelsRow(models) {
+  if (!models) return undefined;
+  const noticed = models.candidates.length || models.mismatched.length;
+  return node('span', models.line, noticed ? 'warning' : null);
+}
+
 function routingCard(data) {
   const body = node('div');
   const availability = node('span', null, 'actions');
@@ -104,6 +119,7 @@ function routingCard(data) {
   body.append(kv([
     ['Lean', data.lean ? tag(data.lean) : undefined],
     ...route,
+    [COPY.modelsLabel, modelsRow(data.models)],
     ['Availability', withInfo(availability, 'out or constrained means that provider gets no new workers until its window resets.')],
     ['Mode source', data.mode_source],
     ['Expires', data.expires_at],
@@ -113,7 +129,9 @@ function routingCard(data) {
   mode.dataset.anchor = MODE_ANCHOR;
   mode.append(titled(MODE_COPY.title, MODE_COPY.info), modeBlock(data, SECTION));
   body.append(mode);
-  const notes = [...(data.lines ?? []), ...(data.reasons ?? [])];
+  // The Models row carries that note's whole text; without the row the note stays.
+  const lines = (data.lines ?? []).filter(line => !(data.models && line.startsWith(MODELS_NOTE)));
+  const notes = [...lines, ...(data.reasons ?? [])];
   if (notes.length) {
     const list = node('ul', null, 'findings');
     notes.forEach(text => list.append(node('li', text)));
@@ -170,7 +188,8 @@ const count = value => Math.round(value).toLocaleString();
 
 function historyLines(series, keys) {
   return keys.map(spec => ({...spec, label: COPY.historySeries[spec.key],
-    points: (series[spec.key] ?? []).filter(point => point.value !== null)})).filter(entry => entry.points.length);
+    // Older samples hold credit-adjusted positions below zero; no allowance is negative.
+    points: (series[spec.key] ?? []).filter(point => point.value !== null && point.value >= 0)})).filter(entry => entry.points.length);
 }
 
 function drawHistory(series, window) {
@@ -199,7 +218,7 @@ function historyCard() {
 function assess(data) {
   const levels = Object.values(data.availability).map(state => AVAILABILITY_LEVEL[state]);
   if (data.age_minutes > COPY.staleMinutes) levels.push(Level.WARN);
-  const low = WINDOWS.some(spec => data[spec.key] && data[spec.key].left < LOW_PERCENT);
+  const low = WINDOWS.some(spec => data[spec.key] && isLow(data[spec.key]));
   if (low) levels.push(Level.WARN);
   return worst(levels);
 }
@@ -246,9 +265,11 @@ export function render(data) {
   if (data.error) return renderUnavailable(data);
   const root = node('div');
   const level = assess(data);
-  const claude = data.claude_weekly ? `Claude ${percent(data.claude_weekly.left)}` : 'Claude n/a';
-  const codex = data.codex_weekly ? `Codex ${percent(data.codex_weekly.left)}` : 'Codex n/a';
-  const summary = [claude, codex, data.lean].filter(Boolean).join(' · ');
+  const headline = (name, window) => {
+    if (!window) return `${name} n/a`;
+    return `${name} ${usedUp(window) ? COPY.usedUpShort : percent(window.left)}`;
+  };
+  const summary = [headline('Claude', data.claude_weekly), headline('Codex', data.codex_weekly), data.lean].filter(Boolean).join(' · ');
   const line = node('p', null, 'summary-line');
   line.append(status(level, summary));
   root.append(line);
@@ -269,8 +290,14 @@ export function attentionItems(data) {
   });
   WINDOWS.forEach(spec => {
     const window = data[spec.key];
-    if (window && window.left < LOW_PERCENT) items.push({level: Level.WARN, text: `${spec.label}: ${percent(window.left)} left`, anchor: 'budgets'});
+    if (window && isLow(window)) {
+      const amount = usedUp(window) ? COPY.usedUp : `${percent(window.left)} left`;
+      items.push({level: Level.WARN, text: `${spec.label}: ${amount}`, anchor: 'budgets'});
+    }
   });
+  if (data.models?.candidates.length) {
+    items.push({level: Level.WARN, text: COPY.newModel(data.models.candidates), anchor: 'routing'});
+  }
   if (data.age_minutes > COPY.staleMinutes) {
     items.push({level: Level.WARN, text: `Usage snapshot is ${Math.round(data.age_minutes / MINUTES_PER_HOUR)} h old`, anchor: 'routing'});
   }
@@ -282,8 +309,7 @@ export function cardExtra(data) {
   if (data.error) return null;
   const result = node('div');
   WINDOWS.filter(spec => ['claude_weekly', 'codex_weekly'].includes(spec.key) && data[spec.key]).forEach(spec => {
-    result.append(gauge({value: data[spec.key].left, max: PERCENT, label: spec.label, format: percent,
-      marker: lineLeft(data, spec)}));
+    result.append(windowMeter(spec, data));
   });
   return result.childElementCount ? result : null;
 }
