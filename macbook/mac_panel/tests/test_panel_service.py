@@ -1,6 +1,8 @@
+import json
 import os
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -78,6 +80,31 @@ class ServiceConfigurationTests(unittest.TestCase):
                 result = PanelService(runner, http, plist, prepared).status()
             self.assertTrue(result['healthy'])
             self.assertEqual([argv[1] for argv, _ in runner.calls], ['print', 'print-disabled'])
+
+
+class InstalledIdentityTests(unittest.TestCase):
+    def test_a_dev_port_override_never_redirects_the_controller(self):
+        probe = Path(__file__).with_name('controller_override_probe.py')
+        installed = ROOT / 'tmp/mac-panel'
+        env = {**os.environ, 'MAC_PANEL_PORT': '8770',
+               'PYTHONPATH': os.pathsep.join((str(probe.parents[1]), str(ROOT / 'shared/python')))}
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, '-B', str(probe), directory], env=env,
+                                    capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seen = json.loads(result.stdout)
+        self.assertEqual({url.rsplit('/', 1)[0] for url in seen['urls'] if url.endswith('/healthz')},
+                         {'http://127.0.0.1:8769'})
+        self.assertIn('http://127.0.0.1:8769/api/stop', seen['urls'])
+        self.assertTrue(all(url.startswith('http://127.0.0.1:8769/') for url in seen['urls']))
+        self.assertEqual(set(seen['ports']), {8769})
+        self.assertEqual(set(seen['records']), {str(installed / 'ownership.json')})
+        self.assertEqual(seen['record_path'], str(installed / 'ownership.json'))
+        self.assertEqual(seen['url'], 'http://127.0.0.1:8769')
+        self.assertEqual(seen['log'], str(installed / 'panel.log'))
+        self.assertEqual(seen['prepared'], str(installed / f'{LABEL}.plist'))
+        for outcome in ('healthy', 'restarted', 'stopped', 'started'):
+            self.assertTrue(seen[outcome], outcome)
 
 
 class OwnershipTests(unittest.TestCase):

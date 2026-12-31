@@ -37,7 +37,8 @@ def write_record(path: Path, record: Ownership):
     atomic_write(path, json.dumps(record).encode())
 
 
-def read_record(path: Path) -> Ownership | None:
+def read_record(path: Path, port: int = PORT) -> Ownership | None:
+    """The record at `path` if it is private, well formed and written by a panel on `port`."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
@@ -50,7 +51,7 @@ def read_record(path: Path) -> Ownership | None:
             os.close(fd)
         if not isinstance(record, dict):
             return None
-        if type(record.get('pid')) is not int or record['pid'] <= 0 or record.get('port') != PORT:
+        if type(record.get('pid')) is not int or record['pid'] <= 0 or record.get('port') != port:
             return None
         if not all(isinstance(record.get(key), str) and len(record[key]) >= 20
                    for key in ('instance', 'token')):
