@@ -34,7 +34,9 @@ function drawSlots(root) {
         : emptyState('No history recorded for this range yet'));
     });
   }).catch(() => {
-    slots.forEach(slot => slot.replaceChildren(node('p', 'History is unavailable', 'muted small')));
+    slots.forEach(slot => {
+      if (slot.dataset.range === asked) slot.replaceChildren(node('p', 'History is unavailable', 'muted small'));
+    });
   });
 }
 
