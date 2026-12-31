@@ -3,7 +3,7 @@ import {node} from './panel_dom.mjs';
 import {sections, state} from './panel_sections.mjs';
 import {buildIndex, search} from './search.mjs';
 import {GROUPS, groupOf} from './section_copy.mjs';
-import {goTo} from './shell.mjs';
+import {closeDrawer, goTo} from './shell.mjs';
 
 const KIND_LABEL = {section: 'Section', group: 'Group', action: 'Action', item: '', setting: 'Setting'};
 
@@ -101,6 +101,7 @@ export function setupSearch() {
   document.addEventListener('keydown', event => {
     if (event.key.toLowerCase() !== 'k' || !(event.metaKey || event.ctrlKey)) return;
     event.preventDefault();
+    closeDrawer(); // the search box is inert behind an open drawer
     input.focus();
     input.select();
   });

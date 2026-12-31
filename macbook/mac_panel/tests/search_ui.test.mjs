@@ -11,7 +11,9 @@ const list = new Element();
 list.querySelectorAll = () => list.childNodes.filter(row => row.className?.split(' ').includes('search-result'));
 const byId = {search: input, 'search-results': list};
 document.getElementById = id => byId[id];
-document.addEventListener = () => {};
+const keys = [];
+document.addEventListener = (type, listener) => { if (type === 'keydown') keys.push(listener); };
+document.body = new Element('body');
 
 const {register, state} = await import('../static/panel_sections.mjs');
 const {setupSearch} = await import('../static/search_ui.mjs');
@@ -76,4 +78,19 @@ test('a held Enter does not press the button that staging focused', async () => 
   const fresh = key(false);
   target.dispatchEvent(fresh);
   assert.equal(fresh.defaultPrevented, false, 'a new press still confirms');
+});
+
+test('Cmd-K closes an open drawer first, since the search box behind it is inert', () => {
+  const behind = {header: {inert: true}, main: {inert: true}};
+  document.querySelector = selector => behind[selector];
+  const byName = {backdrop: new Element(), menu: new Element('button')};
+  document.getElementById = id => byName[id];
+  let open = true;
+  document.body.classList = {contains: () => open, toggle: (name, force) => { open = force; }};
+  input.select = () => {};
+  const event = Object.assign(new Event('keydown', {cancelable: true}), {key: 'k', metaKey: true});
+  keys.forEach(listener => listener(event));
+  assert.equal(open, false);
+  assert.deepEqual([behind.header.inert, behind.main.inert], [false, false]);
+  assert.equal(document.activeElement, input);
 });
