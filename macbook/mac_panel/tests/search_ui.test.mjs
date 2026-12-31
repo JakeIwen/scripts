@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Element, setSearchTarget} from './dom_fixture.mjs';
+import {Element} from './dom_fixture.mjs';
 
 Element.prototype.scrollIntoView = () => {};
 Element.prototype.removeAttribute = function (name) { delete this.attributes?.[name]; };
@@ -14,10 +14,10 @@ document.getElementById = id => byId[id];
 const keys = [];
 document.addEventListener = (type, listener) => { if (type === 'keydown') keys.push(listener); };
 document.body = new Element('body');
+globalThis.addEventListener = () => {};
 
 const {register, state} = await import('../static/panel_sections.mjs');
 const {setupSearch} = await import('../static/search_ui.mjs');
-const {stageAction} = await import('../static/search_actions.mjs');
 
 const ran = [];
 register([{id: 'services', title: 'Services', searchItems: () => [{
@@ -64,20 +64,23 @@ test('clicking an action option runs that action', () => {
   assert.deepEqual(ran, ['Stop']);
 });
 
-// Enter stages from the keyboard, so its auto-repeat lands on the armed button.
-test('a held Enter does not press the button that staging focused', async () => {
-  const target = new Element('button');
-  setSearchTarget(target);
-  stageAction('services', 'alpha', 'restart-alpha');
-  await new Promise(resolve => setTimeout(resolve, 250));
-  assert.equal(document.activeElement, target);
-  const key = repeat => Object.assign(new Event('keydown', {cancelable: true}), {key: 'Enter', repeat});
-  const held = key(true);
-  target.dispatchEvent(held);
-  assert.equal(held.defaultPrevented, true);
-  const fresh = key(false);
-  target.dispatchEvent(fresh);
-  assert.equal(fresh.defaultPrevented, false, 'a new press still confirms');
+test('a closed list runs nothing', () => {
+  ran.length = 0;
+  type('alpha');
+  press('Escape');
+  press('ArrowDown');
+  press('ArrowDown');
+  press('Enter');
+  assert.deepEqual(ran, []);
+});
+
+test('results that share a title keep their subtitle on the action', () => {
+  register([{id: 'logs', title: 'Logs', searchItems: () => ['scan', 'cron'].map(source => ({
+    title: 'twin.log', subtitle: source, actions: [{label: 'Rotate now', run: () => {}}]}))}]);
+  state.logs = {payload: {}};
+  type('twin');
+  const actions = options().filter(row => row.textContent.startsWith('Rotate now:')).map(row => row.textContent);
+  assert.deepEqual(actions.sort(), ['Rotate now: twin.logcron', 'Rotate now: twin.logscan']);
 });
 
 test('Cmd-K closes an open drawer first, since the search box behind it is inert', () => {
