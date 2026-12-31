@@ -120,7 +120,11 @@ class DeferredJobTests(DeferredHarness):
         invalid.mkdir(mode=0o700)
 
         payload = json.loads(self.deferred("list", "--json").stdout)
-        self.assertEqual(set(payload), {"checker", "jobs_dir", "jobs"})
+        self.assertEqual(set(payload), {"checker", "jobs_dir", "agent_choices", "jobs"})
+        self.assertEqual(payload["agent_choices"], {
+            "models": {"mac": ["haiku", "sonnet", "opus", "fable"], "vanpi": ["astra", "sol", "terra", "luna"]},
+            "default_model": {"mac": "haiku", "vanpi": "sol"},
+            "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium"})
         self.assertEqual(set(payload["checker"]), {"agent_loaded", "last_run", "stale"})
         self.assertIsInstance(payload["checker"]["agent_loaded"], bool)
         self.assertIsInstance(payload["checker"]["stale"], bool)

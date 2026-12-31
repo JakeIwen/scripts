@@ -43,6 +43,14 @@ def with_remote_state(record, pi_dir):
             "relaunch_id": relaunch}
 
 
+def agent_choices(fields):
+    """What `add-agent` accepts, keyed by --host, as deferred.zsh declares it."""
+    mac_models, pi_tiers, efforts = (next(fields).split() for _ in range(3))
+    return {"models": {"mac": mac_models, "vanpi": pi_tiers},
+            "default_model": {"mac": next(fields), "vanpi": next(fields)},
+            "efforts": efforts, "default_effort": next(fields)}
+
+
 def main():
     fields = iter(part.decode("utf-8", errors="replace")
                   for part in sys.stdin.buffer.read().split(b"\0")[:-1])
@@ -59,6 +67,7 @@ def main():
             "stale": stale,
         },
         "jobs_dir": next(fields),
+        "agent_choices": agent_choices(fields),
         "jobs": [],
     }
     for kind in fields:

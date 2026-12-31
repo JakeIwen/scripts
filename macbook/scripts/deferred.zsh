@@ -56,7 +56,13 @@ pi_modules=($repo/macbook/scripts/deferred_pi_state.py $repo/macbook/scripts/def
 pi_control=$repo/macbook/scripts/deferred_pi_control.py   # reads and acts on a vanpi job's state
 list_json=$repo/macbook/scripts/deferred_list_json.py   # turns the list stream into JSON
 agent_hosts=(mac vanpi)   # where an add-agent job runs its prompt
-pi_tiers=(astra sol luna) # pi_agent.py --agent values; a vanpi job's --model
+# The choices an add-agent job may name, owned here: `list --json` hands them to Mac Panel.
+# The Pi tiers must be accepted by `~/.claude/skills/pi-agent/pi_agent.py --agent`.
+pi_tiers=(astra sol terra luna)         # a vanpi job's --model
+mac_models=(haiku sonnet opus fable)    # Mac aliases; a full claude-... model ID is accepted too
+efforts=(low medium high xhigh max)
+default_mac_model=haiku default_pi_model=sol default_effort=medium
+model_limit=64
 refused_status=6          # cancel: a vanpi run may still be active (--abandon overrides)
 relaunch_refused_status=7 # retry/run-now: a vanpi attempt is unresolved and --relaunch did not name it
 reschedule_refused_status=8 # reschedule: a vanpi job that has launched moves on only by retry or run-now
@@ -236,19 +242,24 @@ cmd_add() {
   agent_loaded || print -u2 -- "warning: $label is not loaded, so nothing will run it; run: ${script:t} install"
 }
 
+mac_model_ok() {  # MODEL: an alias or a full claude- ID, either optionally [1m]; the form only, not that it exists
+  local base=${1%'[1m]'}
+  (( ${#1} <= model_limit )) && { (( ${mac_models[(Ie)$base]} )) || [[ $base == claude-[a-z0-9.-]## ]] }
+}
+
 one_line_path() {  # VALUE: non-empty, one line, at most 1024 characters
   [[ -n $1 && $1 != *$'\n'* && ${#1} -le 1024 ]]
 }
 
 cmd_add_agent() {
-  local host= model= effort=medium topic_var=NTFY_MACBOOK_URL ready= cwd= run_timeout= prompt pi_prompt= timeout= attempts=
+  local host= model= effort=$default_effort topic_var=NTFY_MACBOOK_URL ready= cwd= run_timeout= prompt pi_prompt= timeout= attempts=
   local -a add_opts
   while [[ ${1-} == --* ]]; do
     case $1 in
       --host) (( ${agent_hosts[(Ie)${2-}]} )) || die "--host needs ${(j: or :)agent_hosts}"; host=$2; shift 2 ;;
       --ready) [[ -n ${2-} ]] || die "--ready needs a command"; ready=$2; shift 2 ;;
-      --model) [[ ${2-} == [A-Za-z0-9._\[\]-]## ]] || die "--model needs a model name"; model=$2; shift 2 ;;
-      --effort) [[ ${2-} == (low|medium|high|xhigh|max) ]] || die "--effort needs low, medium, high, xhigh or max"; effort=$2; shift 2 ;;
+      --model) [[ -n ${2-} ]] || die "--model needs a model name"; model=$2; shift 2 ;;
+      --effort) (( ${efforts[(Ie)${2-}]} )) || die "--effort needs ${(j:, :)efforts}"; effort=$2; shift 2 ;;
       --topic-var) [[ ${2-} == [A-Z_][A-Z0-9_]# ]] || die "--topic-var needs a variable name"; topic_var=$2; shift 2 ;;
       --cwd) [[ -n ${2-} ]] || die "--cwd needs a directory"; cwd=$2; shift 2 ;;
       --run-timeout) [[ ${2-} == <1-> ]] || die "--run-timeout needs minutes"; run_timeout=$2; shift 2 ;;
@@ -269,7 +280,7 @@ cmd_add_agent() {
   valid_name $2 || die "name must be lowercase letters, digits and dashes"
   host=${host:-mac}
   if [[ $host == vanpi ]]; then
-    model=${model:-sol} cwd=${cwd:-'~'}   # the Pi's home; stored as typed, never resolved here
+    model=${model:-$default_pi_model} cwd=${cwd:-'~'}   # the Pi's home; stored as typed, never resolved here
     (( ${pi_tiers[(Ie)$model]} )) || die "--model for --host vanpi is the pi-agent tier: ${(j:, :)pi_tiers}"
     one_line_path $cwd || die "--cwd for --host vanpi must be one line, at most 1024 characters"
     # pi_agent.py rewrites a path under this Mac's home to the Pi's home, so such a path is ambiguous.
@@ -282,7 +293,9 @@ cmd_add_agent() {
     run_timeout=${run_timeout:-120}
   else
     [[ -z $run_timeout ]] || die "--run-timeout applies only to --host vanpi"
-    model=${model:-haiku} cwd=${cwd:-$PWD}
+    model=${model:-$default_mac_model} cwd=${cwd:-$PWD}
+    mac_model_ok $model ||
+      die "--model on this Mac needs ${(j:, :)mac_models} or a full claude- model ID, either optionally ending [1m]"
     [[ -d $cwd ]] || die "working directory $cwd does not exist"
     cwd=${cwd:A}
   fi
@@ -336,6 +349,12 @@ emit_list_json_records() {
   emit_json_field "$last_run"
   emit_json_field $stale
   emit_json_field "$jobs_dir"
+  emit_json_field "$mac_models"
+  emit_json_field "$pi_tiers"
+  emit_json_field "$efforts"
+  emit_json_field $default_mac_model
+  emit_json_field $default_pi_model
+  emit_json_field $default_effort
   for dir in $jobs_dir/*(N/); do
     if ! job_runnable $dir; then
       emit_json_field I

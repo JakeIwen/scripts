@@ -13,8 +13,15 @@ from panel_paths import ROOT
 from panel_test_support import FakeRunner, json_command
 
 
+def choices():
+    return {'models': {'mac': ['haiku', 'sonnet', 'opus', 'fable'], 'vanpi': ['astra', 'sol', 'terra', 'luna']},
+            'default_model': {'mac': 'haiku', 'vanpi': 'sol'},
+            'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'default_effort': 'medium'}
+
+
 def inventory():
     return {'checker': {'agent_loaded': True, 'last_run': None, 'stale': False}, 'jobs_dir': '/fixture/jobs',
+            'agent_choices': choices(),
             'jobs': [{'id': 'test-job', 'valid': True, 'name': 'Test', 'due': '2026-10-20T15:00',
                       'state': 'pending', 'attempts': 0, 'max_attempts': 3, 'timeout': 900,
                       'description': 'Example', 'created': 'today', 'origin': 'test', 'last_log': None,
@@ -367,6 +374,33 @@ class DeferredTests(unittest.TestCase):
             self.assertEqual(adapter.mutate(body).body, {'message': 'rescheduled'})
         finally:
             adapter.tasks.close()
+
+    def test_a_listing_without_agent_choices_lists_but_adds_no_agent_job(self):
+        value = inventory()
+        del value['agent_choices']
+        value['jobs'][0].update(agent=True, host='mac', model='haikuu', effort='huge')
+        runner = FakeRunner([json_command(value), json_command(value)])
+        adapter = DeferredAdapter(runner)
+        self.addCleanup(adapter.tasks.close)
+        payload = adapter.read()
+        self.assertIsNone(payload['agent_choices'])
+        self.assertEqual(payload['jobs'], value['jobs'])  # a queued job keeps whatever model it holds
+        with self.assertRaises(ApiError) as raised:
+            adapter.mutate({'action': 'add-agent', 'name': 'x', 'due': '2027-01-01 12:00', 'description': '',
+                            'host': 'vanpi', 'prompt': 'x', 'confirmed': True})
+        self.assertEqual(raised.exception.status, 502)
+        self.assertEqual([argv[-2:] for argv, _ in runner.calls], [('list', '--json')] * 2)
+
+    def test_malformed_agent_choices_fail_closed(self):
+        broken = ({'models': {'mac': ['haiku']}}, {'efforts': []}, {'efforts': [1]}, {'default_effort': 'ultra'},
+                  {'default_model': {'mac': 'haiku', 'vanpi': 'nova'}})
+        for changes in broken:
+            value = {**inventory(), 'agent_choices': {**choices(), **changes}}
+            adapter = DeferredAdapter(FakeRunner([json_command(value)]))
+            self.addCleanup(adapter.tasks.close)
+            with self.subTest(changes=changes), self.assertRaises(ApiError) as raised:
+                adapter.read()
+            self.assertEqual(raised.exception.status, 502)
 
     def test_invalid_cli_payload_fails_closed(self):
         adapter = DeferredAdapter(FakeRunner([json_command({'jobs': []})]))
