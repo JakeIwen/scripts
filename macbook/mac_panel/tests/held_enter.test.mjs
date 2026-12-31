@@ -122,6 +122,20 @@ test('a search result for a set that has gone arms nothing, not the set still se
   assert.ok(state['llm-restore'].payload);
 });
 
+test('selecting another set before the button is reached arms neither', async () => {
+  const frame = document.getElementById('llm-restore');
+  const notice = () => frame.querySelector('.notice').textContent;
+  listing = restoreData(['alpha', 'beta']);
+  await refresh('llm-restore');
+  frame.querySelector('.notice').textContent = '';
+  highlight('delete alpha', 'Delete: alpha');
+  press('Enter');
+  frame.querySelector('[data-target="saved:beta"]').click();
+  await until(() => /alpha .*no longer selected/.test(notice()), 'the notice');
+  assert.equal(frame.querySelector('button.armed'), null);
+  assert.ok(frame.querySelector('[data-key="delete-saved:beta"]'), 'beta stays selected');
+});
+
 test('a bookmark that asks for focus lands on the control, and on the info icon only without one', async () => {
   const row = () => document.getElementById('services').querySelector('[data-anchor]');
   const control = () => row().querySelector('[data-key="restart-com.example.svc"]');

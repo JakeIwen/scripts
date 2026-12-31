@@ -12,6 +12,7 @@ export const SNAPSHOT_ANCHOR = 'snapshot-list';
 export const NAME_KEY = 'snapshot-name';
 export const AUTO_KEY = 'pick-auto';
 const AUTO = 'auto';
+const savedKey = name => `saved:${name}`;
 
 // State outlives a render because every refresh rebuilds the section. The preview belongs to one
 // selected source (`stamp` is that source's timestamp and count when it was fetched); a report belongs
@@ -90,6 +91,10 @@ function paintOutput(slot) {
 const pending = new Set();
 let syncLock = () => {};
 
+// Names the source as well as the action: a button armed or staged for one saved set must never match another's.
+const buttonKey = (kind, key) => `${kind}-${key}`;
+export const savedSetButton = (kind, name) => buttonKey(kind, savedKey(name));
+
 // Restore, Delete and Overwrite share one control: while any runs for a row, the others are disabled.
 function restoreControl(key) {
   const wrap = node('div', null, 'actions');
@@ -106,7 +111,7 @@ function restoreControl(key) {
         pending.delete(key);
         syncLock();
       }
-    }, {confirm: confirmText(`${phrase} ${label}`), key: `${kind}-selected`, disabled: pending.has(key)});
+    }, {confirm: confirmText(`${phrase} ${label}`), key: buttonKey(kind, key), disabled: pending.has(key)});
     buttons.push(control);
     return control;
   };
@@ -172,7 +177,7 @@ export function snapshotCard(data) {
 // Search rows select a saved set (no request) so its Delete/Overwrite button exists to be focused or armed.
 // False when the latest listing no longer has it: the earlier selection stays, and arming would hit that set.
 export function selectSavedSet(name) {
-  const key = `saved:${name}`;
+  const key = savedKey(name);
   if (view.choose) view.choose(key);
   else view.key = key;
   return view.key === key;

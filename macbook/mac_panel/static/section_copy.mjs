@@ -308,7 +308,7 @@ export const JOBS_COPY = {
     sessionsInfo: 'Claude Code and Codex sessions detected as open at the last snapshot.',
     lastInfo: 'When the snapshot last ran. It should be within a minute while snapshots are on.',
     restoreInfo: 'Reopens the selected sessions as tabs in a new iTerm window; sessions already open are skipped. The text above is a dry run of exactly what will happen.',
-    gone: name => `The saved snapshot ${name} is no longer there; nothing was armed.`,
+    gone: name => `The saved snapshot ${name} is no longer there or no longer selected; nothing was armed.`,
     changeInfo: 'Delete moves the saved set to saved/.deleted/ and Overwrite first copies it there, then re-saves the sessions open now under the same name. Nothing is erased: move the file back without its timestamp suffix to recover it.',
     takeInfo: 'Saves the sessions open now as a named set that stays until you delete it. Leave the name blank for a timestamp; an existing name is refused.',
   },
