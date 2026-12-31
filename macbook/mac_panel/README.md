@@ -151,7 +151,8 @@ exposes.
 
 ### llm-restore snapshots
 
-- Selecting a row runs its dry run (`--dry-run`, plus `-- NAME` for a saved set).
+- Selecting a row runs its dry run (`--dry-run`, plus `-- PATH`, the listed file of a
+  saved set).
 - **Restore** (120 s timeout) runs the same command without `--dry-run`.
 - **Take snapshot** runs `--save=NAME`. A blank name uses a timestamp. An existing
   name is a 409, never overwritten.
@@ -313,7 +314,7 @@ it; Escape, blur or 8 seconds disarm it; the second click sends the request with
 - Retry and Run now on a job whose listing carries a `relaunch_id` (see [Deferred jobs](#deferred-jobs));
 - metered SSID removal and Low Data Mode; the BTT guard checkpoint; the ntfy test; settings reset;
 - log rotation, Adopt archives and setting retention to zero;
-- llm-restore restore, delete and overwrite; and confirmed automation actions.
+- llm-restore restore, delete and overwrite; applying a usage mode; and confirmed automation actions.
 
 Resources adds six more, all sent as `{action, pid, started, scope, confirmed: true}`:
 Terminate (`terminate`), Force kill (`kill`), Pause (`pause`), Resume (`resume`), Lower
@@ -389,9 +390,9 @@ The Crontab section displays jobs from the whole tracked `macbook/crontab`, incl
 jobs paused with the exact `#off ` prefix. Pause and Resume submit the revision the page
 displayed, edit the tracked file atomically and install it only when no live crontab
 lines would be lost. Their confirmation names how many repo-only lines that install
-also brings live. The llm-restore block has no row actions, because `llmrestore --cron
-off` and `llmrestore --cron on` own that switch; its rows link to the llm-restore cards
-in the LLM section. The codex-release-cleanup block remains editable here.
+also brings live. The llm-restore rows offer Run now but no Pause or Resume, because `llmrestore
+--cron off` and `llmrestore --cron on` own that switch; they link to the llm-restore
+cards in the LLM section. The codex-release-cleanup block remains editable here.
 
 **Install macbook/crontab** appears only while the live crontab differs from the tracked
 file. It is disabled, with the reason, while live-only lines make installation unsafe;
@@ -468,14 +469,15 @@ at `/` and any `[a-z][a-z0-9_]*.mjs|.css` file that exists there.
   columns) and `resources_format.mjs` (bytes, percent, durations; pure).
 - `section_<name>.mjs`: one renderer per section returning `{node, summary, level}`.
 
-Run a second instance with `MAC_PANEL_PORT=8770`:
-`~/.local/share/mac-panel/venv/bin/python macbook/mac_panel/server.py`. Its ownership
+Run a second instance from the checkout to test:
+`MAC_PANEL_PORT=8770 PYTHONPATH=shared/python ~/.local/share/mac-panel/venv/bin/python macbook/mac_panel/server.py`
+(an interactive shell's own `PYTHONPATH` points at the main checkout). Its ownership
 record, scratch files and history live in that checkout's `tmp/mac-panel/port-8770/`;
 `MAC_PANEL_STATE_DIR=<dir>` puts the history elsewhere. The Host allowlist follows the
 port. From a worktree the BTT guard section returns 502, because the guard refuses to
-control another checkout's service. The installed
-LaunchAgent never sets either variable. The instance runs the real tool CLIs, so use it
-to look, not to click actions.
+control another checkout's service. The installed LaunchAgent never sets either
+variable. The instance runs the real tool CLIs, so use it to look, not to click
+actions.
 
 `tests/test_static_page.py` parses every module with Node and checks that each import
 names a served file.

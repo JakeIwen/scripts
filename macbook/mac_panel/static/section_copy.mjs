@@ -205,7 +205,7 @@ export const MODE_COPY = {
   modes: {
     'claude-conserve': {kind: 'auto', text: 'Claude in deficit, GPT in surplus. GPT builds; new sessions start on Astra.'},
     'gpt-conserve': {kind: 'auto', text: 'GPT in deficit, Claude in surplus. Claude builds; new sessions start on Opus.'},
-    'balanced-conserve': {kind: 'auto', text: 'Both in deficit: conserves both. Builders shows which family builds first.'},
+    'balanced-conserve': {kind: 'auto', text: 'Conserves both: both are in deficit, or a surplus is not yet safe to burn. Builders shows which family builds first.'},
     'balanced-burn': {kind: 'auto', text: 'Both in surplus. The family with the larger share of its plan ahead builds first, availability permitting; see Builders.'},
     'gpt-burn': {kind: 'manual', text: 'GPT builds everything, parents included; new sessions start on Astra. Once the GPT weekly is used up, no new GPT workers: redeem a banked reset or switch back to Automatic to carry on with credits.'},
     'claude-burn': {kind: 'manual', text: 'Claude builds and parents. New sessions use Opus, or Fable if you choose it.'},
