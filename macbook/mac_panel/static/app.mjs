@@ -78,10 +78,11 @@ async function checkHealth() {
     const current = await health();
     unreachableSince = null;
     if (instance && current.instance !== instance) {
-      instance = current.instance;
       setConnection('Panel restarted; refreshing', '');
       await renewToken();
       refreshAll();
+      // Recorded last: a failed renewal leaves the restart pending for the next check.
+      instance = current.instance;
       return;
     }
     instance = current.instance;
