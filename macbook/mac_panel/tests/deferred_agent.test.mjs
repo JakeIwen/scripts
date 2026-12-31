@@ -144,9 +144,10 @@ test('the model control follows the host and vanpi-only rows hide on the Mac', (
   assert.equal(byKey(form, 'agent-model-id'), undefined);
 });
 
-test('Full model ID reveals a text field whose value is what gets checked and sent', async () => {
+// The real add form, filled in for a Mac job, with what it posts and the errors it puts under the Model row.
+async function macForm() {
   const {section} = await import('./dom_fixture.mjs');
-  const {register} = await import('../static/panel_sections.mjs');
+  const {register, isLoading} = await import('../static/panel_sections.mjs');
   section('deferred');
   register([{id: 'deferred', endpoint: '/api/deferred', render: () => ({node: new Element(), summary: '', level: 'ok'})}]);
   const posts = [];
@@ -155,27 +156,61 @@ test('Full model ID reveals a text field whose value is what gets checked and se
     return {ok: true, status: 200, json: async () => data([])};
   };
   const form = addAgentForm(CHOICES);
-  form.querySelectorAll = () => [];
-  const model = byKey(form, 'agent-model');
-  const typed = byKey(form, 'agent-model-id');
+  const errors = [];
+  form.querySelectorAll = () => { errors.length = 0; return []; };
+  rowOf(form, 'model').after = element => errors.push(text(element));
+  Object.entries({...mac, model: undefined, effort: undefined, host: undefined}).forEach(([key, value]) => {
+    if (value !== undefined) byKey(form, `agent-${key}`).value = value;
+  });
+  // Arm and confirm. The button ignores clicks while its handler runs, so each submit waits for it to come back.
+  const submit = async () => {
+    errors.length = 0;
+    const button = byKey(form, 'add-agent-job');
+    button.click();
+    button.click();
+    await until(() => !button.disabled);
+  };
+  const sent = async count => until(() => posts.length === count && !isLoading('deferred'));
+  return {form, posts, errors, submit, sent, model: byKey(form, 'agent-model'), typed: byKey(form, 'agent-model-id')};
+}
+
+test('Full model ID reveals a text field whose value is what gets checked and sent', async () => {
+  const {model, typed, posts, submit, sent} = await macForm();
   assert.equal(typed.hidden, true);
   choose(model, FULL_ID);
   assert.equal(typed.hidden, false);
   choose(model, 'sonnet');
   assert.equal(typed.hidden, true);
   choose(model, FULL_ID);
-  byKey(form, 'agent-due').value = mac.due;
-  byKey(form, 'agent-name').value = mac.name;
-  byKey(form, 'agent-prompt').value = mac.prompt;
-  ['description', 'pi_prompt_path', 'cwd', 'ready', 'attempts', 'timeout', 'run_timeout'].forEach(key => {
-    byKey(form, `agent-${key}`).value = '';
-  });
   typed.value = 'claude-newname-7';
-  const submit = byKey(form, 'add-agent-job');
-  submit.click();
-  submit.click();
-  await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(posts.at(-1)?.model, 'claude-newname-7');
+  await submit();
+  await sent(1);
+  assert.equal(posts[0].model, 'claude-newname-7');
+});
+
+test('a blank full model ID is refused on the Model row and nothing is sent', async () => {
+  const {model, typed, posts, errors, submit, sent} = await macForm();
+  choose(model, FULL_ID);
+  for (const blank of ['', '   ', '\t ']) {
+    typed.value = blank;
+    await submit();
+    assert.deepEqual(errors, ['Enter the full model ID.'], JSON.stringify(blank));
+  }
+  // A refused form posts nothing, so the one post a good value then makes is the first.
+  typed.value = 'claude-newname-7';
+  await submit();
+  await sent(1);
+  assert.deepEqual(posts.map(body => body.model), ['claude-newname-7']);
+});
+
+test('a padded full model ID is sent without the padding', async () => {
+  const {model, typed, posts, errors, submit, sent} = await macForm();
+  choose(model, FULL_ID);
+  typed.value = '  claude-sonnet-5-6[1m] ';
+  await submit();
+  assert.deepEqual(errors, []);
+  await sent(1);
+  assert.equal(posts[0].model, 'claude-sonnet-5-6[1m]');
 });
 
 test('a payload without choices says so instead of offering a form', () => {
