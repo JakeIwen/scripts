@@ -137,7 +137,9 @@ export async function refresh(id, {whenIdle = false} = {}) {
     failedLoads.add(id);
     notice(id, error.message, 'error');
     record(id, {summary: 'unavailable', level: Level.ERROR, error: error.message});
-    if (content.querySelector('.loading, .load-error')) {
+    // Only a section that never loaded has nothing to keep. A loaded one may hold typed input beside a
+    // chart's own loading placeholder.
+    if (!loadedAt.has(id)) {
       content.replaceChildren(loadError('Could not load this section.', () => refresh(id)));
     }
   } finally {
