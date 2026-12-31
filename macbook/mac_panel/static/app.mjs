@@ -1,8 +1,8 @@
 // Page entry: one registry feeds the shell, polling and the state registry; also watches the panel's health.
 import {health, renewToken} from './panel_api.mjs';
 import {button, refreshTimes} from './panel_dom.mjs';
-import {loadedAge, onState, refresh, refreshIfIdle, refreshPending, register, sections} from './panel_sections.mjs';
-import {POLL_MS, startPolling} from './polling.mjs';
+import {loadedAge, onState, redraw, refresh, refreshIfIdle, refreshPending, register, sections} from './panel_sections.mjs';
+import {OVERVIEW, POLL_MS, refreshTargets, startPolling, tickTargets} from './polling.mjs';
 import {absoluteText} from './relative_time.mjs';
 import * as amphetamine from './section_amphetamine.mjs';
 import * as automations from './section_automations.mjs';
@@ -20,7 +20,7 @@ import * as services from './section_services.mjs';
 import * as settings from './section_settings.mjs';
 import * as usage from './section_usage.mjs';
 import {setupSearch} from './search_ui.mjs';
-import {buildShell, hostedIn, setConnection} from './shell.mjs';
+import {buildShell, currentSection, hostedIn, setConnection} from './shell.mjs';
 import {drawParked} from './shown_section.mjs';
 
 // `auto` sections poll every 15 s. `endpoint: null` means the section renders from the state registry.
@@ -47,8 +47,8 @@ const SECTIONS = MODULES.map(([id, module, options]) => ({
 }));
 const OVERVIEW_DEBOUNCE_MS = 300;
 
-function refreshAll() {
-  return Promise.all(sections().map(entry => refreshIfIdle(entry.id)));
+function refreshAll(options) {
+  return Promise.all(refreshTargets(sections(), currentSection(), options).map(entry => refreshIfIdle(entry.id)));
 }
 
 // Sections without auto-refresh reload when opened after a poll interval, so an old view is never shown as current.
@@ -56,7 +56,7 @@ function onOpen(id) {
   [id, ...hostedIn(id)].forEach(shown => {
     drawParked(shown);
     const entry = sections().find(item => item.id === shown);
-    if (shown === 'overview' || (!entry.auto && loadedAge(shown) > POLL_MS)) refreshIfIdle(entry.id);
+    if (shown === OVERVIEW || (!entry.auto && loadedAge(shown) > POLL_MS)) refreshIfIdle(entry.id);
   });
 }
 
@@ -64,9 +64,9 @@ function onOpen(id) {
 function keepOverviewCurrent() {
   let timer = null;
   onState(id => {
-    if (id === 'overview') return;
+    if (id === OVERVIEW) return;
     clearTimeout(timer);
-    timer = setTimeout(() => refreshIfIdle(sections()[0].id), OVERVIEW_DEBOUNCE_MS);
+    timer = setTimeout(() => redraw(OVERVIEW), OVERVIEW_DEBOUNCE_MS);
   });
 }
 
@@ -99,14 +99,14 @@ async function checkHealth() {
 
 function tick() {
   checkHealth();
-  sections().filter(entry => entry.auto || refreshPending(entry.id)).forEach(entry => refreshIfIdle(entry.id));
+  tickTargets(sections(), currentSection(), refreshPending).forEach(entry => refreshIfIdle(entry.id));
 }
 
 register(SECTIONS);
 buildShell({ids: SECTIONS.map(entry => entry.id), onOpen, onRefresh: id => refresh(id), fallback: DEFAULT_SECTION});
 setupSearch();
 keepOverviewCurrent();
-document.getElementById('refresh').addEventListener('click', refreshAll);
+document.getElementById('refresh').addEventListener('click', () => refreshAll({manual: true}));
 refreshAll();
 checkHealth();
 startPolling({poll: tick, stamp: () => refreshTimes()});
