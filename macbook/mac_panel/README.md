@@ -345,7 +345,8 @@ to the section that shows it, and its problems show on that section's dot. Cmd-K
 deferred jobs, metered SSIDs and consumers, and actions such as "restart mac-panel". A
 result scrolls to and highlights its row. Each of its actions is its own
 option below it (Up/Down, then Enter, or a click), which navigates to the row, focuses
-its button and idempotently arms it when confirmation is required. Search
+its button and idempotently arms it when confirmation is required. After Enter, further
+Enter presses are ignored until the key is released, so holding it never confirms. Search
 never clicks an action control or runs the action; only the reader's confirming click
 can do that. Every section loads at startup, and the polled ones refresh whether or not
 their tab is open, so the dots stay current; history charts are fetched and drawn only
