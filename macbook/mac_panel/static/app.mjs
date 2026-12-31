@@ -2,6 +2,7 @@
 import {health, renewToken} from './panel_api.mjs';
 import {button, refreshTimes} from './panel_dom.mjs';
 import {loadedAge, onState, refresh, refreshIfIdle, refreshPending, register, sections} from './panel_sections.mjs';
+import {POLL_MS, startPolling} from './polling.mjs';
 import {absoluteText} from './relative_time.mjs';
 import * as amphetamine from './section_amphetamine.mjs';
 import * as automations from './section_automations.mjs';
@@ -43,8 +44,6 @@ const SECTIONS = MODULES.map(([id, module, options]) => ({
   id, title: sectionTitle(id), render: module.render, load: module.load, searchItems: module.searchItems,
   attentionItems: module.attentionItems, cardExtra: module.cardExtra, ...options,
 }));
-const POLL_MS = 15000;
-const TIME_TICK_MS = 5000;
 const OVERVIEW_DEBOUNCE_MS = 300;
 
 function refreshAll() {
@@ -108,5 +107,4 @@ keepOverviewCurrent();
 document.getElementById('refresh').addEventListener('click', refreshAll);
 refreshAll();
 checkHealth();
-setInterval(tick, POLL_MS);
-setInterval(() => refreshTimes(), TIME_TICK_MS);
+startPolling({poll: tick, stamp: () => refreshTimes()});
