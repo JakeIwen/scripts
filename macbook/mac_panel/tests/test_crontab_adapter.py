@@ -6,8 +6,9 @@ import unittest
 from cron_schedule import describe_schedule
 from crontab_adapter import CrontabAdapter, SYNC, program_summary
 from cli_runner import CommandResult
-from panel_contracts import ApiError
+from panel_contracts import ApiError, Section
 from panel_routes import PanelRoutes
+from sampler import samples
 from panel_test_support import FakeRunner, auth, json_command, request, running_server
 
 REVISION = 'a' * 64
@@ -64,6 +65,21 @@ class CrontabTests(unittest.TestCase):
         for command, expected in cases.items():
             with self.subTest(command=command):
                 self.assertEqual(program_summary(command), expected)
+
+    def test_history_sample_stores_the_same_rows_as_a_full_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'job.log'
+            log.write_text('fixture')
+            status = status_payload(str(log))
+            paused = dict(status['jobs'][0], id='0123456789ab', paused=True, log_path=None,
+                          schedule_fields=['@reboot'], command='FOO=1 /usr/bin/python3 -B /x/job.py --apply')
+            status['jobs'].append(paused)
+            full = CrontabAdapter(FakeRunner([json_command(status)])).read()
+            runner = FakeRunner([json_command(status)])
+            value = CrontabAdapter(runner).sample(300)
+            self.assertEqual(runner.calls, [((*SYNC, 'status', '--json'), 30)])
+            self.assertEqual(samples(Section.CRONTAB, value, 10), samples(Section.CRONTAB, full, 10))
+            self.assertNotIn('next_runs', value['jobs'][0])
 
     def test_adapter_reads_validated_cli_status(self):
         with tempfile.TemporaryDirectory() as directory:

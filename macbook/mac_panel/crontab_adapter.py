@@ -130,9 +130,13 @@ def display_log(path):
     return str(target), modified
 
 
+def schedule_expression(job):
+    return ' '.join(job['schedule_fields'])
+
+
 def display_job(job, now=None):
     now = time.time() if now is None else now
-    expression = ' '.join(job['schedule_fields'])
+    expression = schedule_expression(job)
     block, switch = job['managed_block'], job['managed_switch']
     log_path, log_modified = display_log(job['log_path'])
     return CronJob(id=job['id'], expression=expression,
@@ -163,8 +167,18 @@ class CrontabAdapter:
         self.runner = runner
         self.tasks = tasks or BackgroundTasks()
 
+    def status(self):
+        return validate_status(json_result(self.runner.run((*SYNC, 'status', '--json'))))
+
+    def sample(self, _cadence):
+        """Only the fields history stores; schedule projections and summaries are for the page."""
+        return {'jobs': [{'id': job['id'], 'paused': job['paused'], 'command': job['command'],
+                          'expression': schedule_expression(job),
+                          'log_modified': display_log(job['log_path'])[1]}
+                         for job in self.status()['jobs']]}
+
     def read(self):
-        value = validate_status(json_result(self.runner.run((*SYNC, 'status', '--json'))))
+        value = self.status()
         live_only, repo_only = value['live_only'], value['repo_only']
         return CrontabPayload(
             tasks=self.tasks.list(Section.CRONTAB), revision=value['revision'], uncommitted=value['uncommitted'],
